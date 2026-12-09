@@ -24,7 +24,6 @@ const allAccessibilityCases = YAML.parse(
 const activeAdapterCases = [];
 const activeAccessibilityCases = [];
 const skippedReports = [];
-let legacyBareAccessibilityMessages = [];
 
 for (const tc of allAdapterCases) {
   const key = `core/adapter_conformance.yaml#${tc.name}`;
@@ -48,9 +47,6 @@ for (const tc of allAccessibilityCases) {
   const key = `core/accessibility.yaml#${tc.name}`;
   const skipReason = STRICT_WIRE_EXCLUDED_CASES[key];
   if (skipReason) {
-    if (tc.name === "test_accessibility_v1_0_legacy_bare_accessibility_dual_read" && Array.isArray(tc.messages)) {
-      legacyBareAccessibilityMessages = tc.messages;
-    }
     skippedReports.push({
       harness: "gen-ui-nsh",
       suite: "core/accessibility.yaml",
@@ -80,7 +76,6 @@ writeFileSync(
     basicCatalogDoc,
     adapterCases: activeAdapterCases,
     accessibilityCases: activeAccessibilityCases,
-    legacyBareAccessibilityMessages,
   }),
   "utf8",
 );

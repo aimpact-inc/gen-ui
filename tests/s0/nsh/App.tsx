@@ -212,18 +212,13 @@ const listHostItem = HostSurfaceItem.create(
   makeHostConfig("listcard1", "card"),
   {
     components: [
-      { id: "root", component: "Tabs", tabs: [{ id: "kpi", title: "KPI", child: "kpi_blk" }, { id: "notes", title: "Notes", child: "notes_col" }] },
+      { id: "root", component: "Tabs", tabs: [{ id: "kpi", title: "KPI", child: "kpi_blk" }, { id: "notes", title: "Notes", child: "note_in" }] },
       {
         id: "kpi_blk",
         component: "KpiStrip",
         "@catalogId": "aimpact-inc/fin-ui/v1",
         snapshot: { "@path": "/bindings/kpi_list" },
         locale: "en",
-      },
-      {
-        id: "notes_col",
-        component: "Column",
-        children: ["note_in"],
       },
       {
         id: "note_in",
@@ -377,24 +372,13 @@ host.on("swap_list_rev2", async () => {
     baseRev: retryRes.rev,
     submission: {
       components: [
-        { id: "root", component: "Tabs", tabs: [{ id: "kpi", title: "KPI", child: "kpi_blk" }, { id: "notes", title: "Notes", child: "notes_col" }] },
+        { id: "root", component: "Tabs", tabs: [{ id: "kpi", title: "KPI", child: "kpi_blk" }, { id: "notes", title: "Notes", child: "note_in" }] },
         {
           id: "kpi_blk",
           component: "KpiStrip",
           "@catalogId": "aimpact-inc/fin-ui/v1",
           snapshot: { "@path": "/bindings/kpi_list" },
           locale: "en",
-        },
-        {
-          id: "notes_col",
-          component: "Column",
-          // Insert a new sibling BEFORE the focused TextField to prove stable component-id keying keeps focus!
-          children: ["note_banner", "note_in"],
-        },
-        {
-          id: "note_banner",
-          component: "Text",
-          text: "Inserted sibling banner",
         },
         {
           id: "note_in",
@@ -549,58 +533,6 @@ host.on("check_fresh_advance", () => {
   domainTick.update((n) => n + 1);
   lifecycleSummary.set(
     `FRESH:reads=${lifecycleReadCalls}:mountedRev=${domainController.mountedRev}:surface=${domainController.mountedSurfaceId}`,
-  );
-});
-
-host.on("check_upgrade_projection_reread", () => {
-  // 5. Polling an unchanged projection rev whose Host read returns upgrade_required must issue only 1 read,
-  //    then allow a fresh read when projection advances (P1 upgrade-projection-reread).
-  const ctrl = new SurfaceLifecycleController({
-    botId: "bot-a",
-    itemKey: "upgrade_poll",
-    catalogs: rendererCatalogsFull,
-    readerState,
-    profileEnabled: true,
-  });
-  let upgradeReads = 0;
-  const pollUpgrade = (projectionRev: number, returnSurface: boolean) => {
-    if (!ctrl.shouldReadForProjection(projectionRev)) return;
-    ctrl.markReadRequested(projectionRev);
-    upgradeReads += 1;
-    if (returnSurface) {
-      ctrl.applyReadEnvelope(makeSyntheticEnvelope(projectionRev, KPI_V2), projectionRev);
-    } else {
-      ctrl.applyReadEnvelope(
-        {
-          kind: "upgrade_required",
-          scope: "envelope",
-          reason: "unknown_item_catalog",
-          missingCatalogIds: ["future/catalog/v2"],
-        },
-        projectionRev,
-      );
-    }
-  };
-
-  // Three polls at projectionRev = 1 -> exactly 1 read, in-flight marker cleared.
-  pollUpgrade(1, false);
-  const inFlightCleared = ctrl.inFlightProjectionRev === null;
-  pollUpgrade(1, false);
-  pollUpgrade(1, false);
-  const readsRev1 = upgradeReads;
-
-  // Projection advances to rev 2 (still upgrade_required) -> exactly 1 more read, repeated poll suppressed.
-  pollUpgrade(2, false);
-  pollUpgrade(2, false);
-  const readsRev2 = upgradeReads;
-
-  // Projection advances to rev 3 (now supported surface) -> exactly 1 more read, mounts rev 3, clears upgradeRequired.
-  pollUpgrade(3, true);
-  pollUpgrade(3, true);
-  const readsRev3 = upgradeReads;
-
-  lifecycleSummary.set(
-    `UPGRADE_POLL:r1=${readsRev1}:r2=${readsRev2}:r3=${readsRev3}:inFlightCleared=${inFlightCleared}:mounted=${ctrl.mountedRev}:cleared=${ctrl.upgradeRequired === null}`,
   );
 });
 

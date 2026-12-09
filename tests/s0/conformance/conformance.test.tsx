@@ -42,7 +42,6 @@ interface AppStateSnapshot {
   outbound: Array<Record<string, unknown>>;
   activeSubscriptions: number;
   surfaceRemoved: boolean;
-  hasAnySurface: boolean;
   themeAbsent: boolean;
   disposed: Record<string, boolean>;
 }
@@ -751,72 +750,4 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
       }
     });
   }
-
-  test("strict-wire negative: rejects legacy bare accessibility before MessageProcessor normalizes it", async () => {
-    const legacyCaseMessages = (casesBundle as { legacyBareAccessibilityMessages?: unknown[] })
-      .legacyBareAccessibilityMessages;
-    expect(Array.isArray(legacyCaseMessages) && legacyCaseMessages.length > 0).toBe(true);
-
-    // 1. Pinned upstream createSurface carrying legacy bare `accessibility` must fail closed before normalization.
-    const app = await open("./App.tsx", {
-      ...VIEWPORT,
-      host: {
-        params: {
-          basicCatalogDoc,
-          extraCatalogs: [],
-        },
-        handlers: {
-          state: () => null,
-        },
-      },
-    });
-
-    await app.host.send("process_messages", legacyCaseMessages);
-    await app.wait(0);
-    const state1 = await fetchState(app);
-    expect(state1.errors.length).toBe(1);
-    expect(state1.errors[0]?.code).toBe("LEGACY_WIRE_KEY");
-    expect(String(state1.errors[0]?.message ?? "")).toContain("accessibility");
-    expect(state1.outbound.length).toBe(1);
-    expect((state1.outbound[0]?.error as Record<string, unknown> | undefined)?.code).toBe("LEGACY_WIRE_KEY");
-    expect(state1.hasAnySurface).toBe(false);
-    expect(state1.viewTree).toBeNull();
-    expect(app.accessibility("id:a2ui-conf-legacy_text")).toBeNull();
-    expect(app.layout("id:a2ui-conf-legacy_text")).toBeNull();
-
-    // 2. Also reject legacy bare `accessibility` on updateComponents after a valid canonical surface exists.
-    await app.host.send("process_messages", [
-      {
-        version: "1.0",
-        createSurface: {
-          surfaceId: "strict_surface",
-          catalogId: "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
-          components: [
-            { id: "root", component: "Column", children: ["ok_text"] },
-            { id: "ok_text", component: "Text", text: "Canonical", "@accessibility": { label: "Canonical Label" } },
-          ],
-        },
-      },
-    ]);
-    await app.wait(0);
-    expect(app.accessibility("id:a2ui-conf-ok_text")?.label).toBe("Canonical Label");
-
-    await app.host.send("process_messages", [
-      {
-        version: "1.0",
-        updateComponents: {
-          surfaceId: "strict_surface",
-          components: [
-            { id: "ok_text", component: "Text", text: "Hijacked", accessibility: { label: "Legacy Override" } },
-          ],
-        },
-      },
-    ]);
-    await app.wait(0);
-    const state2 = await fetchState(app);
-    expect(state2.errors.length).toBe(1);
-    expect(state2.errors[0]?.code).toBe("LEGACY_WIRE_KEY");
-    expect(app.accessibility("id:a2ui-conf-ok_text")?.label).toBe("Canonical Label");
-    expect(app.texts()).not.toContain("Hijacked");
-  });
 });

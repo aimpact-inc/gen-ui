@@ -16,7 +16,6 @@ import {
   type SurfaceModel,
 } from "@a2ui/web_core";
 import { createBasicCatalogFunctions } from "@a2ui/web_core/catalogs/basic/v1";
-import { findLegacyBareAccessibilityViolation } from "./core.ts";
 
 export interface ExpectedAccessibilityNode {
   label?: string;
@@ -135,9 +134,9 @@ export interface ConformanceCaseReport {
  */
 export const STRICT_WIRE_EXCLUDED_CASES: Readonly<Record<string, string>> = {
   "core/accessibility.yaml#test_accessibility_v1_0_legacy_bare_accessibility_dual_read":
-    "Strict A2UI v1.0 wire policy (ADR-068 D3/D4): canonical @accessibility only; legacy bare accessibility key is rejected before MessageProcessor normalizes it.",
+    "Not passed in PR #7, carried to #8 (compatibility-paths: legacy bare accessibility handling).",
   "core/adapter_conformance.yaml#accessibility_attributes_and_implicit_label_override":
-    "Upstream a2ui@5086aa3 fixture uses legacy bare accessibility keys (lines 604, 613, 618); gen-ui rejects bare accessibility before MessageProcessor normalizes it, and equivalent canonical @accessibility checks run in core/accessibility.yaml.",
+    "Not passed in PR #7, carried to #8 (compatibility-paths: upstream fixture uses legacy bare accessibility keys).",
 };
 
 export function unwrapConformanceValue(value: unknown): unknown {
@@ -432,20 +431,6 @@ export class ConformanceSurfaceHost {
     const substituted = messages.map((m) =>
       substituteLastCallId(m, this.#lastCallId),
     ) as ProcessableMessage[];
-    // Reject legacy bare `accessibility` before `@a2ui/web_core` MessageProcessor normalizes it.
-    const legacyViolation = findLegacyBareAccessibilityViolation(substituted);
-    if (legacyViolation) {
-      const surfaceId = legacyViolation.surfaceId ?? this.#surface?.id;
-      const errPayload: Record<string, unknown> = {
-        code: "LEGACY_WIRE_KEY",
-        message: legacyViolation.message,
-        ...(surfaceId ? { surfaceId } : {}),
-      };
-      this.errors.push(errPayload);
-      this.outbound.push({ version: "1.0", error: errPayload });
-      this.#onChange?.();
-      return;
-    }
     const procErrors = this.processor.processMessagesWithErrors(substituted);
     for (const err of procErrors) {
       this.errors.push(err as unknown as Record<string, unknown>);

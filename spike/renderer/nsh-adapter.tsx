@@ -136,30 +136,12 @@ function resolveNodeAtPath(
   return current;
 }
 
-/**
- * Stable render identity for a component instance:
- * - Template/repeater instances carry their stable `dataPath` (`itemKey:componentId@dataPath`).
- * - Static components carry `itemKey:componentId` (independent of sibling index so inserting
- *   a sibling before an input never remounts the input or drops keyboard focus).
- */
-export function stableInstanceId(itemKey: string, node: ComponentNode<ComponentApi>): string {
-  if (node.dataPath && node.dataPath !== "/") {
-    return `${itemKey}:${node.componentId}@${node.dataPath}`;
-  }
-  return `${itemKey}:${node.componentId}`;
-}
-
 export function makeNodeTestID(itemKey: string, node: ComponentNode<ComponentApi>): string {
   if (node.dataPath && node.dataPath !== "/") {
     const suffix = node.dataPath.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
     return `a2ui-${itemKey}-${node.componentId}-${suffix}`;
   }
   return `a2ui-${itemKey}-${node.componentId}`;
-}
-
-interface ChildSlot {
-  readonly stableId: string;
-  readonly nodePath: string;
 }
 
 export interface NshAdapterContext {
@@ -178,7 +160,7 @@ export interface NshAdapterContext {
   readonly uiTick: () => number;
   readonly useTextFieldDrafts: boolean;
   readonly onInputBlur?: (componentId: string) => void;
-  readonly trackViewRef: (stableId: string) => (ref: unknown) => void;
+  readonly trackViewRef: (nodePath: string) => (ref: unknown) => void;
 }
 
 function nodePropsAt(ctx: NshAdapterContext, nodePath: string): Record<string, unknown> {
@@ -193,14 +175,11 @@ function isNodeVisibleAt(ctx: NshAdapterContext, nodePath: string): boolean {
   return isVisibleForSelection(vw, ctx.getFilters());
 }
 
-function childSlotsOf(ctx: NshAdapterContext, nodePath: string): ChildSlot[] {
+function childPathsOf(ctx: NshAdapterContext, nodePath: string): string[] {
   const node = ctx.getNode(nodePath);
   if (!node) return [];
   const kids = getDirectAdapterChildren(node, ctx.getTabIndex, ctx.isModalOpen);
-  return kids.map((child, idx) => ({
-    stableId: stableInstanceId(ctx.itemKey, child),
-    nodePath: `${nodePath}/children/${idx}`,
-  }));
+  return kids.map((_, idx) => `${nodePath}/children/${idx}`);
 }
 
 function invokeNodeAction(
@@ -226,26 +205,25 @@ function invokeNodeAction(
 
 function NshNodeBody(props: {
   ctx: NshAdapterContext;
-  getNodePath: () => string;
+  nodePath: string;
   initialNode: ComponentNode<ComponentApi>;
   onTriggerActivate?: () => void;
 }): JSX.Element {
-  const { ctx, getNodePath, initialNode, onTriggerActivate } = props;
+  const { ctx, nodePath, initialNode, onTriggerActivate } = props;
   const id = initialNode.componentId;
   const tid = makeNodeTestID(ctx.itemKey, initialNode);
-  const stableId = stableInstanceId(ctx.itemKey, initialNode);
 
   const visible = () => {
     ctx.uiTick();
-    return isNodeVisibleAt(ctx, getNodePath());
+    return isNodeVisibleAt(ctx, nodePath);
   };
   const resolvedProps = () => {
     ctx.uiTick();
-    return nodePropsAt(ctx, getNodePath());
+    return nodePropsAt(ctx, nodePath);
   };
   const a11y = () => extractCanonicalA11y(resolvedProps());
 
-  const refCb = ctx.trackViewRef(stableId);
+  const refCb = ctx.trackViewRef(nodePath);
 
   // Pending placeholder mounts a lightweight non-crashing View until component definition arrives.
   if (initialNode.state === "pending") {
@@ -289,8 +267,8 @@ function NshNodeBody(props: {
             accessibilityLiveRegion={a11y().accessibilityLiveRegion}
             accessibilityElementsHidden={a11y().accessibilityElementsHidden}
           >
-            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
-              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
+            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
+              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
             </Each>
           </View>
         </If>
@@ -308,8 +286,8 @@ function NshNodeBody(props: {
             accessibilityLiveRegion={a11y().accessibilityLiveRegion}
             accessibilityElementsHidden={a11y().accessibilityElementsHidden}
           >
-            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
-              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
+            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
+              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
             </Each>
           </View>
         </If>
@@ -327,8 +305,8 @@ function NshNodeBody(props: {
             accessibilityLiveRegion={a11y().accessibilityLiveRegion}
             accessibilityElementsHidden={a11y().accessibilityElementsHidden}
           >
-            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
-              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
+            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
+              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
             </Each>
           </View>
         </If>
@@ -351,8 +329,8 @@ function NshNodeBody(props: {
                 {String(unwrapResolved(resolvedProps().title) ?? "")}
               </Text>
             </If>
-            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
-              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
+            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
+              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
             </Each>
           </View>
         </If>
@@ -395,8 +373,8 @@ function NshNodeBody(props: {
                 )}
               </Each>
             </Tabs>
-            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
-              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
+            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
+              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
             </Each>
           </View>
         </If>
@@ -417,14 +395,14 @@ function NshNodeBody(props: {
           >
             <NshNode
               ctx={ctx}
-              getNodePath={() => `${getNodePath()}/children/0`}
+              nodePath={`${nodePath}/children/0`}
               onTriggerActivate={() => {
                 ctx.setModalOpen(id, true);
                 ctx.bumpUi();
               }}
             />
-            <If when={ctx.isModalOpen(id) && childSlotsOf(ctx, getNodePath()).length > 1}>
-              <NshNode ctx={ctx} getNodePath={() => `${getNodePath()}/children/1`} />
+            <If when={ctx.isModalOpen(id) && childPathsOf(ctx, nodePath).length > 1}>
+              <NshNode ctx={ctx} nodePath={`${nodePath}/children/1`} />
             </If>
           </View>
         </If>
@@ -446,8 +424,8 @@ function NshNodeBody(props: {
             }}
             class="rounded bg-muted px-2 py-1"
           >
-            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
-              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
+            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
+              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
             </Each>
           </Button>
         </If>
@@ -825,22 +803,18 @@ function NshNodeBody(props: {
 
 function NshNode(props: {
   ctx: NshAdapterContext;
-  getNodePath: () => string;
+  nodePath: string;
   onTriggerActivate?: () => void;
 }): JSX.Element {
-  const { ctx, getNodePath, onTriggerActivate } = props;
+  const { ctx, nodePath, onTriggerActivate } = props;
   const activeSlot = () => {
     ctx.uiTick();
-    const node = ctx.getNode(getNodePath());
+    const node = ctx.getNode(nodePath);
     if (!node) return [];
     // Unknown-type and cyclic nodes render nothing in NSH (occupiesLayout: false).
     if (node.state === "unknown-type" || node.state === "cyclic") return [];
-    const stableId = stableInstanceId(ctx.itemKey, node);
     const typeTag = node.state === "pending" ? "pending" : node.type;
-    // Key strictly by stable component/data identity and type (never by positional nodePath)
-    // so sibling insertions keep surviving inputs mounted with native focus intact, while
-    // type changes under the same id mount a brand-new native ViewRef.
-    return [{ key: `${stableId}::${typeTag}`, node }];
+    return [{ key: `${ctx.itemKey}:${nodePath}:${node.componentId}:${typeTag}`, node }];
   };
 
   return (
@@ -848,7 +822,7 @@ function NshNode(props: {
       {(slot) => (
         <NshNodeBody
           ctx={ctx}
-          getNodePath={getNodePath}
+          nodePath={nodePath}
           initialNode={slot().node}
           onTriggerActivate={onTriggerActivate}
         />
@@ -874,7 +848,7 @@ export function A2uiNshSurface(props: {
   const openModals = new Set<string>();
   const refToId = new WeakMap<object, number>();
   let nextViewId = 1;
-  const viewIdByStableId = new Map<string, number>();
+  const viewIdByPath = new Map<string, number>();
 
   const getTabIndex = (componentId: string) =>
     props.readerState.getTab(props.botId, props.itemKey, componentId);
@@ -897,8 +871,7 @@ export function A2uiNshSurface(props: {
     if (!root) return { viewIdentities, mountedNodes };
     const visit = (node: ComponentNode<ComponentApi>, nodePath: string) => {
       if (node.state === "unknown-type" || node.state === "cyclic") return;
-      const sid = stableInstanceId(props.itemKey, node);
-      const vid = viewIdByStableId.get(sid) ?? null;
+      const vid = viewIdByPath.get(nodePath) ?? null;
       if (vid !== null) {
         viewIdentities[nodePath] = vid;
         viewIdentities[node.componentId] = vid;
@@ -938,7 +911,7 @@ export function A2uiNshSurface(props: {
     );
   };
 
-  const trackViewRef = (stableId: string) => {
+  const trackViewRef = (nodePath: string) => {
     return (ref: unknown) => {
       if (ref && typeof ref === "object") {
         let vid = refToId.get(ref);
@@ -946,7 +919,7 @@ export function A2uiNshSurface(props: {
           vid = nextViewId++;
           refToId.set(ref, vid);
         }
-        viewIdByStableId.set(stableId, vid);
+        viewIdByPath.set(nodePath, vid);
       }
     };
   };
@@ -987,7 +960,7 @@ export function A2uiNshSurface(props: {
         </Text>
       </If>
       <If when={!upgradeMsg() && hasRoot()}>
-        <NshNode ctx={ctx} getNodePath={() => "root"} />
+        <NshNode ctx={ctx} nodePath="root" />
       </If>
     </View>
   );
