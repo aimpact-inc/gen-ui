@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aimpact.dev/gen-ui/fixtures/catalogs/bazi-ui/v1/catalog.json",
+  "protocolVersion": "1.0",
+  "title": "bazi-ui S0 Catalog Fixture",
+  "description": "A2UI v1.0 catalog fixture wrapping the pinned bazi-ui PaipanGrid component (astrozi-ai/bazi@063e941).",
+  "catalogId": "astrozi-ai/bazi-ui/v1",
+  "metadata": {
+    "extensions": {
+      "com_aimpact_genui": {
+        "sourceRepo": "astrozi-ai/bazi",
+        "sourceRev": "063e94140c9cf22b652256b64d1a3de13aa4bc90",
+        "packagePath": "packages/bazi-ui"
+      }
+    }
+  },
+  "components": {
+    "PaipanGrid": {
+      "type": "object",
+      "description": "7 x 10 Four Pillars Paipan sheet rendered by @iching/bazi-ui PaipanGrid from a Host-verified engine selection.",
+      "metadata": {
+        "extensions": {
+          "com_aimpact_genui": {
+            "hostBound": true,
+            "dataProp": "selection",
+            "evidence": ["/year/year", "/year/age"],
+            "citable": true
+          }
+        }
+      },
+      "properties": {
+        "component": { "const": "PaipanGrid" },
+        "selection": { "$ref": "common_types.json#/$defs/DataBinding" },
+        "title": { "type": "string" },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "selection"]
+    }
+  },
+  "functions": {},
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        { "$ref": "#/components/PaipanGrid" }
+      ],
+      "discriminator": { "propertyName": "component" }
+    },
+    "anyFunction": {
+      "not": {}
+    },
+    "VisibleWhen": {
+      "type": "object",
+      "description": "Conditional visibility rule keyed by a FilterBar filterId and allowed literal values.",
+      "properties": {
+        "filter": { "type": "string", "minLength": 1 },
+        "in": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        }
+      },
+      "required": ["filter", "in"],
+      "additionalProperties": false
+    }
+  }
+}

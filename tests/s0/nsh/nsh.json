@@ -1,0 +1,58 @@
+{
+  "name": "gen-ui S0 NSH Gates",
+  "id": "io.aimpact.genui.s0gates",
+  "theme": {
+    "cssVars": {
+      "theme": {
+        "text-grid": "11px",
+        "text-grid-head": "10px",
+        "text-glyph": "18px",
+        "text-shensha": "10px",
+        "text-fortune": "10px",
+        "text-fortune-small": "9px",
+        "text-fortune-label": "9px",
+        "text-fortune-god": "8px",
+        "text-fortune-meta": "8px",
+        "text-fortune-age": "7px",
+        "wood": "#4caf50",
+        "fire": "#f44336",
+        "earth": "#8d6e63",
+        "metal": "#ffc107",
+        "water": "#2196f3"
+      },
+      "light": {
+        "background": "#faf9f5",
+        "foreground": "#21201c",
+        "muted": "#efede6",
+        "muted-foreground": "#5f5d57",
+        "primary": "#b5532f",
+        "primary-foreground": "#ffffff",
+        "border": "#e3e0d7",
+        "price-up": "#008932",
+        "price-down": "#d70015",
+        "grid-cell": "#ffffff",
+        "grid-cell-foreground": "#374151",
+        "grid-header": "#f8f5f0",
+        "grid-header-foreground": "#1f2937",
+        "grid-row-header": "#f5f0eb",
+        "grid-secondary": "#78716c",
+        "fortune-label": "#f5f0eb",
+        "fortune-label-foreground": "#374151",
+        "fortune-cell": "#ffffff",
+        "fortune-border": "#e8e0d8",
+        "fortune-active": "#fbcb0a1f",
+        "fortune-active-foreground": "#78716c",
+        "fortune-body": "#374151",
+        "fortune-muted": "#78716c",
+        "fortune-more": "#fbcb0a",
+        "fortune-more-foreground": "#3d0b5b"
+      }
+    }
+  },
+  "dependencies": {
+    "fin-ui": {
+      "github": "aimpact-inc/fin-ui",
+      "rev": "cc032eb"
+    }
+  }
+}

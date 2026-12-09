@@ -1,0 +1,139 @@
+import { describe, expect, open, test } from "nsh/test";
+
+const DESKTOP = { platform: "macos" as const, width: 1100, height: 900, host: {} };
+
+describe("ADR-068 D8 S0 NSH Gates (hardened QuickJS)", () => {
+  test("Gate 1 (Runtime): mounts real fin-ui KpiStrip and real bazi-ui PaipanGrid under hardened runtime", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("test_hardening");
+    expect(app.shows("text:HARDENED:true:true")).toBe(true);
+
+    const texts = app.texts();
+    // Real fin-ui@cc032eb KpiStrip rendered values
+    expect(texts).toContain("USD");
+    expect(texts).toContain("Revenue");
+    expect(texts).toContain("125.5M");
+    expect(texts).toContain("▲ +12.3%");
+    expect(texts).toContain("Gross Margin");
+    expect(texts).toContain("45.6%");
+    expect(texts).toContain("Diluted EPS");
+    expect(texts).toContain("3.42");
+
+    // Real astrozi-ai/bazi@063e941 PaipanGrid rendered values
+    expect(texts).toContain("年柱");
+    expect(texts).toContain("日柱");
+    expect(texts).toContain("城头土");
+    expect(texts).toContain("涧下水");
+    expect(texts).toContain("白蜡金");
+    expect(texts).toContain("8岁2个月");
+    expect(texts).toContain("逢8字年3月换大运");
+  });
+
+  test("Gate 2 (Reader actions): reader actions mutate only /ui; verified values and rev stay unchanged", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    expect(app.shows("text:mode=summary")).toBe(true);
+    expect(app.texts()).toContain("125.5M");
+
+    // Reader action updates /ui/mode
+    await app.press("id:choice-domain1-mode_picker-detail");
+    expect(app.shows("text:mode=detail")).toBe(true);
+    expect(app.texts()).toContain("125.5M");
+
+    // Attempts to write /bindings/* or /status/* from renderer are rejected; rev stays 1
+    await app.host.send("attempt_host_path_write");
+    expect(app.shows("text:BLOCKED:true:rev=1")).toBe(true);
+    expect(app.texts()).toContain("125.5M");
+  });
+
+  test("Gate 4 (Revision & Lifecycle): real NSH List rev swap keeps next row Y, active tab, and keyboard focus", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "list");
+    await app.waitFor("id:row-card");
+    await app.waitFor("id:next-row");
+
+    const cardBefore = app.layout("id:row-card");
+    const nextBefore = app.layout("id:next-row");
+    expect(cardBefore).not.toBeNull();
+    expect(nextBefore).not.toBeNull();
+    expect(cardBefore!.height).toBeGreaterThan(0);
+    expect(nextBefore!.y).toBeGreaterThan(cardBefore!.y);
+
+    // Switch tab to Notes and focus the Input inside it
+    await app.press("role:tab[Notes]");
+    expect(app.accessibility("role:tab[Notes]")?.selected).toBe(true);
+    expect(app.shows("text:Rev 1 summary")).toBe(true);
+
+    await app.type("id:tab-note-input", "abc");
+    expect(app.value("id:tab-note-input")).toBe("abc");
+
+    // Swap rev 1 -> rev 2 without clicking a button that would steal focus
+    await app.host.send("swap_list_rev2");
+    await app.waitFor("text:Rev 2 summary");
+
+    // 1. Next row's Y coordinate and card height are preserved identically
+    const cardAfter = app.layout("id:row-card");
+    const nextAfter = app.layout("id:next-row");
+    expect(cardAfter!.height).toBe(cardBefore!.height);
+    expect(nextAfter!.y).toBe(nextBefore!.y);
+
+    // 2. Active tab stays Notes
+    expect(app.accessibility("role:tab[Notes]")?.selected).toBe(true);
+
+    // 3. Keyboard focus remained on the Input across the rev swap (typing goes straight into it)
+    await app.keyboard.press("x");
+    expect(app.value("id:tab-note-input")).toBe("abcx");
+    expect(app.shows("text:LIST_REV:3:blurs=0")).toBe(true);
+
+    // Switching back to KPI tab shows the rev 2 updated verified fin-ui figures
+    await app.press("role:tab[KPI]");
+    expect(app.texts()).toContain("142.8M");
+  });
+
+  test("Gate 4 (D2 Filter example): keeps selected option across retry rev and resets when removed", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "filter");
+    await app.waitFor("text:Annual view v1");
+    expect(app.shows("text:PRINT:annual:other=annual:Annual view v1")).toBe(true);
+
+    // Reader switches filter to Quarterly — never sent to Host, never shared with filter_other!
+    await app.press("id:filter-filter1-period-quarterly");
+    await app.host.send("refresh_print_summary");
+    expect(app.shows("text:Quarterly view v1")).toBe(true);
+    expect(app.shows("text:Annual view v1")).toBe(false);
+    expect(app.shows("text:PRINT:quarterly:other=annual:Quarterly view v1")).toBe(true);
+    expect(app.host.calls()).toHaveLength(0);
+    expect(app.host.posts()).toHaveLength(0);
+
+    // Single-block retry produces rev 2 (updates KpiStrip to 142.8M, keeps Quarterly option) -> stays Quarterly!
+    await app.host.send("filter_retry_rev2");
+    await app.waitFor("text:142.8M");
+    expect(app.shows("text:Quarterly view v1")).toBe(true);
+    expect(app.shows("text:PRINT:quarterly:other=annual:Quarterly view v1")).toBe(true);
+
+    // Next rev 3 removes Quarterly option -> resets to default Annual on both screen and print!
+    await app.host.send("filter_drop_quarterly_rev3");
+    await app.waitFor("text:Annual view v3");
+    expect(app.shows("text:Quarterly view v1")).toBe(false);
+    expect(app.shows("text:PRINT:annual:other=annual:Annual view v3")).toBe(true);
+  });
+
+  test("Gate 4 (Lifecycle): same-rev re-read, unmount/remount, and stale projection result cause no error or loop", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("check_lifecycle_invariants");
+    await app.waitFor("text:LIFECYCLE:sameSkipped=true:noDupCreate=true:deleted=true:remounted=true:staleReads=1:freshReads=2");
+    expect(app.texts()).toContain("125.5M");
+  });
+
+  test("Gate 5 (Upgrade): unknown single domain block renders UpgradeRequired in place while fin-ui sibling renders", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "upgrade");
+    await app.waitFor("text:Update required to view PaipanGrid");
+    const texts = app.texts();
+    // Sibling real fin-ui KpiStrip still renders normally
+    expect(texts).toContain("Revenue");
+    expect(texts).toContain("125.5M");
+    // Unknown PaipanGrid was substituted with UpgradeRequired in place
+    expect(texts).toContain("Update required to view PaipanGrid");
+    expect(texts).not.toContain("城头土");
+  });
+});
