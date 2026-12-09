@@ -1,0 +1,26 @@
+{
+  "name": "gen-ui",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "A2UI v1.0 generative UI renderer and Host admission spike (ADR-068 S0 gates)",
+  "scripts": {
+    "s0:setup": "node tests/s0/setup-upstream.mjs",
+    "test:s0:node": "node tests/s0/host/run-host-tests.mjs",
+    "test:s0:bun": "bun tests/s0/host/run-host-tests.mjs",
+    "test:s0:workerd": "node tests/s0/workerd/run-workerd.mjs",
+    "test:s0:nsh": "node tests/s0/nsh/run-nsh.mjs",
+    "test:s0:conformance": "node tests/s0/conformance/run-conformance.mjs",
+    "test:s0": "npm run s0:setup && npm run test:s0:node && npm run test:s0:bun && npm run test:s0:workerd && npm run test:s0:conformance && npm run test:s0:nsh"
+  },
+  "dependencies": {
+    "@a2ui/web_core": "0.17.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "workerd": "1.20261207.1",
+    "yaml": "2.9.1"
+  }
+}

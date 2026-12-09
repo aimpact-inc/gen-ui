@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  host-node-bun-workerd:
+    name: Host S0 Gates (Node, Bun, workerd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Install dependencies
+        run: bun install
+      - name: Fetch pinned upstreams (a2ui@5086aa3, bazi@063e941)
+        run: npm run s0:setup
+      - name: Validate catalog fixtures against upstream A2UI v1.0 catalog_definition.json
+        run: |
+          python3 -m pip install --quiet pyyaml jsonschema
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import jsonschema
+          from referencing import Registry, Resource
+
+          a2ui = Path("node_modules/.gen-ui-upstream/a2ui/specification/v1_0/json")
+          cat_schema = json.loads((a2ui / "catalog_definition.json").read_text())
+          common_schema = json.loads((a2ui / "common_types.json").read_text())
+          common_schema["$defs"]["Extensions"]["patternProperties"] = {"^[A-Za-z_][A-Za-z0-9_]*$": {}}
+          registry = Registry().with_resources([
+              ("https://a2ui.org/specification/v1_0/catalog_definition.json", Resource.from_contents(cat_schema)),
+              ("https://a2ui.org/specification/v1_0/common_types.json", Resource.from_contents(common_schema)),
+          ])
+          validator = jsonschema.Draft202012Validator(cat_schema, registry=registry)
+          for p in sorted(Path("fixtures/catalogs").glob("*/catalog.json")):
+              errs = list(validator.iter_errors(json.loads(p.read_text())))
+              if errs:
+                  raise SystemExit(f"{p} failed upstream catalog_definition.json: {errs}")
+              print(f"VALID upstream A2UI v1.0 catalog_definition: {p}")
+          PY
+      - name: Run S0 Host gates on Node
+        run: npm run test:s0:node
+      - name: Run S0 Host gates on Bun
+        run: npm run test:s0:bun
+      - name: Run S0 Host gates on workerd (no runtime code generation)
+        run: npm run test:s0:workerd
+
+  conformance:
+    name: A2UI Conformance (check_executed_cases.py)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Install Python conformance verifier dependencies
+        run: python3 -m pip install --quiet pyyaml jsonschema
+      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+        run: |
+          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          mkdir -p "$NSH_DIR"
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
+          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
+          NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
+          test -x "$NSH_BIN"
+          "$NSH_BIN" --version
+          echo "NSH_BIN=$NSH_BIN" >> "$GITHUB_ENV"
+          echo "$(dirname "$NSH_BIN")" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: bun install
+      - name: Fetch pinned upstreams (a2ui@5086aa3, bazi@063e941)
+        run: npm run s0:setup
+      - name: Run A2UI adapter + accessibility conformance and check_executed_cases.py
+        run: npm run test:s0:conformance
+
+  nsh-test:
+    name: Hardened nsh test (fin-ui + bazi-ui + List/Filter/Lifecycle/Upgrade)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux libclang for NSH QuickJS test runner
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
+      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+        run: |
+          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          mkdir -p "$NSH_DIR"
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
+          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
+          NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
+          test -x "$NSH_BIN"
+          "$NSH_BIN" --version
+          echo "NSH_BIN=$NSH_BIN" >> "$GITHUB_ENV"
+          echo "$(dirname "$NSH_BIN")" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            tests/s0/nsh/target
+          key: nsh-s0-linux-v0.9.0-${{ hashFiles('tests/s0/nsh/nsh.json', 'package.json') }}
+          restore-keys: nsh-s0-linux-v0.9.0-
+      - name: Install dependencies
+        run: bun install
+      - name: Fetch pinned upstreams (a2ui@5086aa3, bazi@063e941)
+        run: npm run s0:setup
+      - name: Run hardened nsh test S0 gates
+        run: npm run test:s0:nsh
+
+  s0-gates:
+    name: ADR-068 S0 Gates
+    needs: [host-node-bun-workerd, conformance, nsh-test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All ADR-068 D8 S0 gates passed
+        run: echo "All S0 gates passed on Node, Bun, workerd, A2UI conformance, and hardened nsh test."

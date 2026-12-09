@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aimpact.dev/gen-ui/fixtures/catalogs/fin-ui/v1/catalog.json",
+  "protocolVersion": "1.0",
+  "title": "fin-ui S0 Catalog Fixture",
+  "description": "A2UI v1.0 catalog fixture wrapping the pinned fin-ui KpiStrip component (aimpact-inc/fin-ui@cc032eb).",
+  "catalogId": "aimpact-inc/fin-ui/v1",
+  "metadata": {
+    "extensions": {
+      "com_aimpact_genui": {
+        "sourceRepo": "aimpact-inc/fin-ui",
+        "sourceRev": "cc032ebefcf6c71911ecdde69a236fe6aef0af57"
+      }
+    }
+  },
+  "components": {
+    "KpiStrip": {
+      "type": "object",
+      "description": "Headline financial figures rendered by fin-ui KpiStrip from a Host-verified snapshot.",
+      "metadata": {
+        "extensions": {
+          "com_aimpact_genui": {
+            "hostBound": true,
+            "dataProp": "snapshot",
+            "evidence": ["/items/*/value", "/items/*/change/value"],
+            "citable": true,
+            "asOf": "/asOf"
+          }
+        }
+      },
+      "properties": {
+        "component": { "const": "KpiStrip" },
+        "snapshot": { "$ref": "common_types.json#/$defs/DataBinding" },
+        "title": { "type": "string" },
+        "locale": {
+          "type": "string",
+          "enum": ["en", "zh-Hans", "zh-Hant"]
+        },
+        "convention": {
+          "type": "string",
+          "enum": ["green_up", "red_up"]
+        },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "snapshot"]
+    }
+  },
+  "functions": {},
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        { "$ref": "#/components/KpiStrip" }
+      ],
+      "discriminator": { "propertyName": "component" }
+    },
+    "anyFunction": {
+      "not": {}
+    },
+    "VisibleWhen": {
+      "type": "object",
+      "description": "Conditional visibility rule keyed by a FilterBar filterId and allowed literal values.",
+      "properties": {
+        "filter": { "type": "string", "minLength": 1 },
+        "in": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        }
+      },
+      "required": ["filter", "in"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aimpact.dev/gen-ui/fixtures/catalogs/standard/v1/catalog.json",
+  "protocolVersion": "1.0",
+  "title": "gen-ui S0 Standard Catalog Fixture",
+  "description": "Minimal S0 standard catalog fixture covering layout, report narrative/callout/filter, reader inputs, model-filled card blocks, and UpgradeRequired.",
+  "catalogId": "aimpact-inc/gen-ui/standard/v1",
+  "components": {
+    "Column": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "Column" },
+        "children": { "$ref": "common_types.json#/$defs/ChildList" },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "children"]
+    },
+    "Row": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "Row" },
+        "children": { "$ref": "common_types.json#/$defs/ChildList" },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "children"]
+    },
+    "Card": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "Card" },
+        "title": { "type": "string" },
+        "child": { "$ref": "common_types.json#/$defs/Child" },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "child"]
+    },
+    "Tabs": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "Tabs" },
+        "tabs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "title": { "type": "string", "minLength": 1 },
+              "child": { "$ref": "common_types.json#/$defs/Child" }
+            },
+            "required": ["id", "title", "child"],
+            "additionalProperties": false
+          }
+        },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "tabs"]
+    },
+    "List": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "List" },
+        "children": { "$ref": "common_types.json#/$defs/ChildList" },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "children"]
+    },
+    "Text": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "Text" },
+        "text": { "$ref": "common_types.json#/$defs/DynamicString" },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "text"]
+    },
+    "Narrative": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "Narrative" },
+        "title": { "type": "string" },
+        "text": { "type": "string", "minLength": 1 },
+        "citations": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "text"]
+    },
+    "Callout": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "Callout" },
+        "title": { "type": "string" },
+        "text": { "type": "string", "minLength": 1 },
+        "tone": {
+          "type": "string",
+          "enum": ["default", "positive", "warning", "negative"]
+        },
+        "citations": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "text"]
+    },
+    "FilterBar": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "FilterBar" },
+        "filterId": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "defaultValue": { "type": "string", "minLength": 1 },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "value": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 }
+            },
+            "required": ["value", "label"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["component", "filterId", "label", "defaultValue", "options"]
+    },
+    "ChoicePicker": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "ChoicePicker" },
+        "label": { "type": "string", "minLength": 1 },
+        "value": { "$ref": "common_types.json#/$defs/DataBinding" },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "value": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 }
+            },
+            "required": ["value", "label"],
+            "additionalProperties": false
+          }
+        },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "label", "value", "options"]
+    },
+    "TextField": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "TextField" },
+        "label": { "type": "string", "minLength": 1 },
+        "value": { "$ref": "common_types.json#/$defs/DataBinding" },
+        "placeholder": { "type": "string" },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "label", "value"]
+    },
+    "Button": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "Button" },
+        "label": { "type": "string", "minLength": 1 },
+        "action": { "$ref": "common_types.json#/$defs/Action" },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component", "label", "action"]
+    },
+    "MetricTiles": {
+      "type": "object",
+      "description": "Model-filled metric tiles allowed only in card presentation (ADR-068 D3.6).",
+      "properties": {
+        "component": { "const": "MetricTiles" },
+        "title": { "type": "string" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": { "type": "string", "minLength": 1 },
+              "value": { "type": "string", "minLength": 1 }
+            },
+            "required": ["label", "value"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["component", "items"]
+    },
+    "UpgradeRequired": {
+      "type": "object",
+      "description": "In-place fallback substituted by Host when a single domain block belongs to a catalog unsupported by the renderer (ADR-068 D4).",
+      "properties": {
+        "component": { "const": "UpgradeRequired" },
+        "missingCatalogId": { "type": "string" },
+        "missingComponent": { "type": "string" },
+        "message": { "type": "string" },
+        "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
+      },
+      "required": ["component"]
+    }
+  },
+  "functions": {},
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        { "$ref": "#/components/Column" },
+        { "$ref": "#/components/Row" },
+        { "$ref": "#/components/Card" },
+        { "$ref": "#/components/Tabs" },
+        { "$ref": "#/components/List" },
+        { "$ref": "#/components/Text" },
+        { "$ref": "#/components/Narrative" },
+        { "$ref": "#/components/Callout" },
+        { "$ref": "#/components/FilterBar" },
+        { "$ref": "#/components/ChoicePicker" },
+        { "$ref": "#/components/TextField" },
+        { "$ref": "#/components/Button" },
+        { "$ref": "#/components/MetricTiles" },
+        { "$ref": "#/components/UpgradeRequired" }
+      ],
+      "discriminator": { "propertyName": "component" }
+    },
+    "anyFunction": {
+      "not": {}
+    },
+    "VisibleWhen": {
+      "type": "object",
+      "description": "Conditional visibility rule keyed by a FilterBar filterId and allowed literal values.",
+      "properties": {
+        "filter": { "type": "string", "minLength": 1 },
+        "in": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        }
+      },
+      "required": ["filter", "in"],
+      "additionalProperties": false
+    }
+  }
+}
