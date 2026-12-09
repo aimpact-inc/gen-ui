@@ -4,7 +4,6 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { ensureAllUpstreams, REPO_ROOT } from "../setup-upstream.mjs";
-import { STRICT_WIRE_EXCLUDED_CASES } from "../../../spike/renderer/conformance-adapter.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const upstreams = ensureAllUpstreams();
@@ -21,44 +20,37 @@ const allAccessibilityCases = YAML.parse(
   readFileSync(resolve(conformanceRoot, "core/accessibility.yaml"), "utf8"),
 );
 
+// Upstream cases whose fixtures carry the legacy bare `accessibility` key. Strict A2UI v1.0 (ADR-068 D3/D4)
+// rejects that form, so the harness runs them as negative cases: the legacy batch must be rejected before the
+// pinned processor sees it, and its canonical `@accessibility` twin must render the expected accessibility tree.
+const LEGACY_REJECTION_CASES = new Set([
+  "core/accessibility.yaml#test_accessibility_v1_0_legacy_bare_accessibility_dual_read",
+  "core/adapter_conformance.yaml#accessibility_attributes_and_implicit_label_override",
+]);
+
 const activeAdapterCases = [];
 const activeAccessibilityCases = [];
-const skippedReports = [];
+const legacyRejectionCases = [];
 
-for (const tc of allAdapterCases) {
-  const key = `core/adapter_conformance.yaml#${tc.name}`;
-  const skipReason = STRICT_WIRE_EXCLUDED_CASES[key];
-  if (skipReason) {
-    skippedReports.push({
-      harness: "gen-ui-nsh",
-      suite: "core/adapter_conformance.yaml",
-      case: tc.name,
-      status: "skipped",
-      reason: skipReason,
-      assertions: [],
-      unsupportedChecks: [],
-    });
-  } else {
-    activeAdapterCases.push(tc);
+for (const [suite, cases, active] of [
+  ["core/adapter_conformance.yaml", allAdapterCases, activeAdapterCases],
+  ["core/accessibility.yaml", allAccessibilityCases, activeAccessibilityCases],
+]) {
+  for (const tc of cases) {
+    if (LEGACY_REJECTION_CASES.has(`${suite}#${tc.name}`)) {
+      const steps = tc.steps ?? [{ messages: tc.messages, expectAccessibilityTree: tc.assertions?.accessibilityTree }];
+      legacyRejectionCases.push({
+        suite,
+        name: tc.name,
+        steps: steps.map((st) => ({ messages: st.messages, expectAccessibilityTree: st.expectAccessibilityTree })),
+      });
+    } else {
+      active.push(tc);
+    }
   }
 }
-
-for (const tc of allAccessibilityCases) {
-  const key = `core/accessibility.yaml#${tc.name}`;
-  const skipReason = STRICT_WIRE_EXCLUDED_CASES[key];
-  if (skipReason) {
-    skippedReports.push({
-      harness: "gen-ui-nsh",
-      suite: "core/accessibility.yaml",
-      case: tc.name,
-      status: "skipped",
-      reason: skipReason,
-      assertions: [],
-      unsupportedChecks: [],
-    });
-  } else {
-    activeAccessibilityCases.push(tc);
-  }
+if (legacyRejectionCases.length !== LEGACY_REJECTION_CASES.size) {
+  throw new Error(`[conformance] Legacy rejection cases missing from the pinned corpus: ${[...LEGACY_REJECTION_CASES].join(", ")}`);
 }
 
 const manifestDir = resolve(REPO_ROOT, "node_modules/.gen-ui-conformance-manifest");
@@ -76,6 +68,7 @@ writeFileSync(
     basicCatalogDoc,
     adapterCases: activeAdapterCases,
     accessibilityCases: activeAccessibilityCases,
+    legacyRejectionCases,
   }),
   "utf8",
 );
@@ -101,7 +94,7 @@ for (const line of `${nshResult.stdout ?? ""}\n${nshResult.stderr ?? ""}`.split(
   }
 }
 
-const allReports = [...executedReports, ...skippedReports];
+const allReports = executedReports;
 writeFileSync(caseReportPath, JSON.stringify(allReports, null, 2) + "\n", "utf8");
 
 // Emit strict upstream executed-case manifest JSONL (additionalProperties: false).

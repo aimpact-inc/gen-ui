@@ -2,15 +2,6 @@
 # Follows upstream a2ui-project/a2ui@5086aa3 conformance/allowed_skips.yaml schema.
 # Native `accessibilityTree` assertions run through the real mounted NSH adapter on every active case;
 # DOM-only `axeCore` rules and NSH-unobservable accessibility fields are reported per case as unsupported.
-# Legacy bare `accessibility` handling (compatibility-paths) is not passed in PR #7 and is carried to #8.
-gen-ui-nsh:
-  - suites:
-      - "core/accessibility.yaml"
-    cases:
-      - "test_accessibility_v1_0_legacy_bare_accessibility_dual_read"
-    why: "Not passed in PR #7, carried to #8 (compatibility-paths: legacy bare accessibility handling)."
-  - suites:
-      - "core/adapter_conformance.yaml"
-    cases:
-      - "accessibility_attributes_and_implicit_label_override"
-    why: "Not passed in PR #7, carried to #8 (compatibility-paths: upstream fixture uses legacy bare accessibility keys)."
+# The two upstream cases with legacy bare `accessibility` run as negative cases (see run-conformance.mjs),
+# so no case is skipped.
+gen-ui-nsh: []

@@ -128,16 +128,74 @@ export interface ConformanceCaseReport {
   readonly unsupportedChecks: readonly UnsupportedCheckReport[];
 }
 
+export interface BatchRejection {
+  readonly code: "VALIDATION_FAILED";
+  readonly path: string;
+  readonly message: string;
+}
+
+const V1_0_OPERATION_KEYS = new Set([
+  "createSurface",
+  "updateComponents",
+  "updateDataModel",
+  "deleteSurface",
+  "callRendererFunction",
+  "agentFunctionResponse",
+]);
+
 /**
- * Exact upstream conformance cases intentionally excluded under ADR-068 D3/D4 strict A2UI v1.0 wire rules.
- * Kept in sync with `tests/s0/conformance/allowed_skips.yaml`.
+ * Accepts only a flat list of A2UI v1.0 agent-to-renderer messages, each `{version: "1.0", <one operation>}`,
+ * whose components carry no legacy bare `accessibility` key.
+ *
+ * The pinned `@a2ui/web_core@0.17.0` processor also accepts nested arrays, `{messages}` wrappers and
+ * pre-1.0 versions, and rewrites a bare `accessibility` into canonical `@accessibility`; any input it would
+ * have to normalize is rejected here, whole, before the processor sees any of it (ADR-068 D3/D4).
  */
-export const STRICT_WIRE_EXCLUDED_CASES: Readonly<Record<string, string>> = {
-  "core/accessibility.yaml#test_accessibility_v1_0_legacy_bare_accessibility_dual_read":
-    "Not passed in PR #7, carried to #8 (compatibility-paths: legacy bare accessibility handling).",
-  "core/adapter_conformance.yaml#accessibility_attributes_and_implicit_label_override":
-    "Not passed in PR #7, carried to #8 (compatibility-paths: upstream fixture uses legacy bare accessibility keys).",
-};
+export function validateAgentToRendererBatch(
+  input: unknown,
+): { readonly ok: true; readonly messages: ProcessableMessage[] } | { readonly ok: false; readonly errors: BatchRejection[] } {
+  const reject = (path: string, message: string) => ({
+    ok: false as const,
+    errors: [{ code: "VALIDATION_FAILED" as const, path, message }],
+  });
+  if (!Array.isArray(input)) {
+    return reject("", "Expected a flat list of A2UI v1.0 messages; wrapped or single-message batches are not supported");
+  }
+  const errors: BatchRejection[] = [];
+  input.forEach((msg, idx) => {
+    if (!isRecord(msg)) {
+      errors.push({ code: "VALIDATION_FAILED", path: `/${idx}`, message: "Each batch entry must be an A2UI v1.0 message object" });
+      return;
+    }
+    if (msg.version !== "1.0") {
+      errors.push({ code: "VALIDATION_FAILED", path: `/${idx}/version`, message: 'Only A2UI "1.0" messages are supported' });
+    }
+    const opKeys = Object.keys(msg).filter((k) => k !== "version");
+    if (opKeys.length !== 1 || !V1_0_OPERATION_KEYS.has(opKeys[0]!)) {
+      errors.push({
+        code: "VALIDATION_FAILED",
+        path: `/${idx}`,
+        message: `Expected exactly one A2UI v1.0 operation, got ${JSON.stringify(opKeys)}`,
+      });
+      return;
+    }
+    const op = opKeys[0]!;
+    if (op !== "createSurface" && op !== "updateComponents") return;
+    const body = msg[op];
+    const components = isRecord(body) ? body.components : undefined;
+    if (!Array.isArray(components)) return;
+    components.forEach((comp, compIdx) => {
+      if (isRecord(comp) && Object.hasOwn(comp, "accessibility")) {
+        errors.push({
+          code: "VALIDATION_FAILED",
+          path: `/${idx}/${op}/components/${compIdx}/accessibility`,
+          message: 'Legacy bare "accessibility" is not supported; use "@accessibility"',
+        });
+      }
+    });
+  });
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, messages: input as ProcessableMessage[] };
+}
 
 export function unwrapConformanceValue(value: unknown): unknown {
   if (value instanceof ResolvedBinding) return unwrapConformanceValue(value.value);
@@ -427,8 +485,14 @@ export class ConformanceSurfaceHost {
     this.outbound.length = 0;
   }
 
-  processMessages(messages: readonly ProcessableMessage[]): void {
-    const substituted = messages.map((m) =>
+  processMessages(batch: unknown): void {
+    const validated = validateAgentToRendererBatch(batch);
+    if (!validated.ok) {
+      this.errors.push(...validated.errors.map((e) => ({ ...e })));
+      this.#onChange?.();
+      return;
+    }
+    const substituted = validated.messages.map((m) =>
       substituteLastCallId(m, this.#lastCallId),
     ) as ProcessableMessage[];
     const procErrors = this.processor.processMessagesWithErrors(substituted);
@@ -477,6 +541,10 @@ export class ConformanceSurfaceHost {
 
   getDataModelRoot(): unknown {
     return this.#surface?.dataModel.get("/");
+  }
+
+  surfaceIds(): string[] {
+    return Array.from(this.processor.model.surfacesMap.keys());
   }
 
   hasSurface(surfaceId: string): boolean {

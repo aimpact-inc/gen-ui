@@ -1,5 +1,5 @@
 import { host, mount, openUrl, signal, Text, View } from "nsh";
-import { peekValue, type ComponentApi, type ComponentNode, type ProcessableMessage } from "@a2ui/web_core";
+import { peekValue, type ComponentApi, type ComponentNode } from "@a2ui/web_core";
 import { ReaderStateStore, unwrapResolved } from "../../../spike/renderer/core.ts";
 import {
   A2uiNshSurface,
@@ -96,9 +96,9 @@ host.on("clear_step_buffers", () => {
   session.clearStepBuffers();
 });
 
-host.on("process_messages", (messages: unknown) => {
+host.on("process_messages", (batch: unknown) => {
   session.clearStepBuffers();
-  session.processMessages((messages ?? []) as ProcessableMessage[]);
+  session.processMessages(batch);
   revTick.update((n) => n + 1);
 });
 
@@ -144,6 +144,7 @@ host.on("snapshot_state", (payload: unknown) => {
     outbound: session.outbound,
     activeSubscriptions: session.activeSubscriptionCount,
     surfaceRemoved: !session.hasSurface("adapter_surface"),
+    surfaceIds: session.surfaceIds(),
     themeAbsent: session.isThemeAbsent(),
     disposed,
   });
