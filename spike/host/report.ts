@@ -95,6 +95,7 @@ export class HostSurfaceItem {
   #retiredHostBoundIds = new Set<string>();
   #statusByComponentId: Record<string, BlockStatus> = {};
   #uiInitial: Record<string, unknown> = {};
+  readonly #inFlightRetries = new Map<string, Promise<RetryResult>>();
 
   private constructor(config: HostItemConfig) {
     this.#config = config;
@@ -219,9 +220,24 @@ export class HostSurfaceItem {
   /**
    * Host-owned single-block retry (ADR-068 D2, D8):
    * - Never calls a model, never opens a Turn, never consumes edit quota, never touches siblings.
+   * - Coalesces overlapping retries for the same `componentId` so concurrent calls share one attempt.
    * - Handles attempt cap, `binding_unavailable`, and block deleted/replaced during async rerun.
    */
-  async retryBlock(componentId: string, rerun: RerunHandler): Promise<RetryResult> {
+  retryBlock(componentId: string, rerun: RerunHandler): Promise<RetryResult> {
+    const inFlight = this.#inFlightRetries.get(componentId);
+    if (inFlight) {
+      return inFlight;
+    }
+    const task = this.#executeRetryBlock(componentId, rerun).finally(() => {
+      if (this.#inFlightRetries.get(componentId) === task) {
+        this.#inFlightRetries.delete(componentId);
+      }
+    });
+    this.#inFlightRetries.set(componentId, task);
+    return task;
+  }
+
+  async #executeRetryBlock(componentId: string, rerun: RerunHandler): Promise<RetryResult> {
     const identity = this.#hostBoundByComponentId.get(componentId);
     if (!identity) {
       return {
@@ -277,6 +293,24 @@ export class HostSurfaceItem {
       };
     }
 
+    const liveBinding = this.#bindings.get(liveIdentity.bindingName);
+    if (!liveBinding) {
+      return {
+        ok: false,
+        code: "block_replaced",
+        currentRev: this.#rev,
+        message: `Binding "${liveIdentity.bindingName}" disappeared while retry ${attemptId} was in flight`,
+      };
+    }
+    if (liveBinding.attempts.length >= this.#maxAttempts) {
+      return {
+        ok: false,
+        code: "attempt_limit",
+        currentRev: this.#rev,
+        message: `Block "${componentId}" reached attempt limit (${this.#maxAttempts})`,
+      };
+    }
+
     if (rerunResult === null) {
       return {
         ok: false,
@@ -316,7 +350,6 @@ export class HostSurfaceItem {
 
     const nextStatus = adapter.deriveStatus(rerunResult.snapshotRoot);
     const nextDigest = snapshotDigest(rerunResult.snapshotRoot);
-    const liveBinding = this.#bindings.get(liveIdentity.bindingName)!;
     const updatedBinding: AdmittedBindingRecord = {
       ...liveBinding,
       sourceId: rerunResult.sourceId,

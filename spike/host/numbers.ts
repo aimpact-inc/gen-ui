@@ -94,8 +94,6 @@ function evidenceMatchesToken(token: ExtractedNumberToken, evidence: EvidenceNum
     case "scaled":
       if (evidence.unit === "plain") {
         candidates.push(evidence.value / token.scale);
-        // Also allow comparing directly when evidence is already stored in the scaled unit.
-        candidates.push(evidence.value);
       }
       break;
     case "none":

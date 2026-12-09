@@ -450,57 +450,89 @@ host.on("refresh_print_summary", () => {
   updatePrintSummary();
 });
 
-host.on("check_lifecycle_invariants", () => {
+let lifecycleReadCalls = 0;
+
+function makeSyntheticEnvelope(rev: number, snapshotRoot: KpiSnapshot) {
+  const env = domainHostItem.item.readForRenderer(domainController.supportedCatalogIds());
+  if (env.kind !== "surface") throw new Error("Expected surface envelope");
+  return {
+    ...env,
+    rev,
+    createSurface: {
+      ...env.createSurface,
+      createSurface: {
+        ...env.createSurface.createSurface,
+        surfaceId: `domain1.r${rev}`,
+        dataModel: {
+          ...env.createSurface.createSurface.dataModel,
+          bindings: {
+            ...env.createSurface.createSurface.dataModel.bindings,
+            kpi_main: snapshotRoot,
+          },
+        },
+      },
+    },
+  };
+}
+
+function pollDomainProjection(projectionRev: number, hostReturnedRev: number, snapshotRoot: KpiSnapshot): void {
+  if (!domainController.shouldReadForProjection(projectionRev)) return;
+  domainController.markReadRequested(projectionRev);
+  lifecycleReadCalls += 1;
+  domainController.applyReadEnvelope(makeSyntheticEnvelope(hostReturnedRev, snapshotRoot), projectionRev);
+}
+
+host.on("check_same_rev_and_remount", () => {
   // 1. Re-reading the same rev raises no error and skips duplicate createSurface.
   const createCountBefore = domainController.events.filter((e) => e.type === "createSurface").length;
   domainController.applyReadEnvelope(domainHostItem.item.readForRenderer(domainController.supportedCatalogIds()), 1);
   const createCountAfterSame = domainController.events.filter((e) => e.type === "createSurface").length;
   const sameRevSkipped = domainController.events.some((e) => e.type === "sameRevSkipped");
 
-  // 2. Unmount emits deleteSurface, remount after unmount recreates surface without error.
+  // 2. Unmount emits deleteSurface; immediately remount rev 1 and assert recreated rev 1 surface directly.
   mountedDomain.set(false);
   domainController.unmount();
+  const unmountedClean = domainController.mountedRev === null && domainController.mountedSurfaceId === null;
   const deletedOnUnmount = domainController.events.some((e) => e.type === "deleteSurface" && e.surfaceId === "domain1.r1");
+
   domainController.applyReadEnvelope(domainHostItem.item.readForRenderer(domainController.supportedCatalogIds()), 1);
   mountedDomain.set(true);
   domainTick.update((n) => n + 1);
 
-  // 3. Stale result older than projection causes NO re-read loop!
-  let readCalls = 0;
-  const pollForProjection = (projectionRev: number, hostReturnedRev: number) => {
-    if (!domainController.shouldReadForProjection(projectionRev)) return;
-    domainController.markReadRequested(projectionRev);
-    readCalls += 1;
-    const env = domainHostItem.item.readForRenderer(domainController.supportedCatalogIds());
-    if (env.kind === "surface") {
-      domainController.applyReadEnvelope(
-        {
-          ...env,
-          rev: hostReturnedRev,
-          createSurface: {
-            ...env.createSurface,
-            createSurface: {
-              ...env.createSurface.createSurface,
-              surfaceId: `domain1.r${hostReturnedRev}`,
-            },
-          },
-        },
-        projectionRev,
-      );
-    }
-  };
-  // Projection says rev 2, but lagging read returns rev 1: must drop and NOT loop on repeated polls!
-  pollForProjection(2, 1);
-  pollForProjection(2, 1);
-  pollForProjection(2, 1);
-  const readsAtStaleProj2 = readCalls;
-
-  // When projection advances to 3 and Host returns 3, issues exactly one fresh read!
-  pollForProjection(3, 3);
-  const readsAtFreshProj3 = readCalls;
+  const createCountAfterRemount = domainController.events.filter((e) => e.type === "createSurface").length;
+  const remountedRev1 =
+    domainController.mountedRev === 1 &&
+    domainController.mountedSurfaceId === "domain1.r1" &&
+    createCountAfterRemount === createCountBefore + 1;
 
   lifecycleSummary.set(
-    `LIFECYCLE:sameSkipped=${sameRevSkipped}:noDupCreate=${createCountBefore === createCountAfterSame}:deleted=${deletedOnUnmount}:remounted=${domainController.mountedRev === 1 || domainController.mountedRev === 3}:staleReads=${readsAtStaleProj2}:freshReads=${readsAtFreshProj3}`,
+    `REMOUNT:sameSkipped=${sameRevSkipped}:noDupCreate=${createCountBefore === createCountAfterSame}:unmounted=${unmountedClean}:deleted=${deletedOnUnmount}:remountedRev1=${remountedRev1}:mountedRev=${domainController.mountedRev}`,
+  );
+});
+
+host.on("check_stale_newer_than_mounted", () => {
+  // 3. Projection advances to rev 3 while mountedRev is 1, and lagging Host returns rev 2 (1 < 2 < 3):
+  //    must drop rev 2 (even though 2 > mounted 1), clear in-flight marker, keep mountedRev === 1,
+  //    and NOT issue a second read on repeated polls at projectionRev = 3.
+  lifecycleReadCalls = 0;
+  pollDomainProjection(3, 2, KPI_V2);
+  const inFlightClearedAfterStale = domainController.inFlightProjectionRev === null;
+  pollDomainProjection(3, 2, KPI_V2);
+  pollDomainProjection(3, 2, KPI_V2);
+  domainTick.update((n) => n + 1);
+
+  const staleEvent = domainController.events.findLast((e) => e.type === "staleDropped");
+  lifecycleSummary.set(
+    `STALE:reads=${lifecycleReadCalls}:mountedRev=${domainController.mountedRev}:surface=${domainController.mountedSurfaceId}:droppedRev=${staleEvent?.rev ?? "none"}:inFlightCleared=${inFlightClearedAfterStale}`,
+  );
+});
+
+host.on("check_fresh_advance", () => {
+  // 4. When projection advances to rev 4 and Host returns rev 4, issues exactly one fresh read and mounts rev 4.
+  pollDomainProjection(4, 4, KPI_V2);
+  domainTick.update((n) => n + 1);
+  lifecycleSummary.set(
+    `FRESH:reads=${lifecycleReadCalls}:mountedRev=${domainController.mountedRev}:surface=${domainController.mountedSurfaceId}`,
   );
 });
 

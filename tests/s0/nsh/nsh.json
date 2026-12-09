@@ -52,7 +52,7 @@
   "dependencies": {
     "fin-ui": {
       "github": "aimpact-inc/fin-ui",
-      "rev": "cc032eb"
+      "rev": "cc032ebefcf6c71911ecdde69a236fe6aef0af57"
     }
   }
 }

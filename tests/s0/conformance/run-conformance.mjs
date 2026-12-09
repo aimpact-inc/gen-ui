@@ -1,10 +1,12 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { ensureAllUpstreams, REPO_ROOT } from "../setup-upstream.mjs";
-import { NshAdapterConformanceSession } from "../../../spike/renderer/conformance-adapter.ts";
+import { STRICT_WIRE_EXCLUDED_CASES } from "../../../spike/renderer/conformance-adapter.ts";
 
+const HERE = dirname(fileURLToPath(import.meta.url));
 const upstreams = ensureAllUpstreams();
 const a2uiRoot = upstreams.a2ui;
 const conformanceRoot = resolve(a2uiRoot, "conformance");
@@ -12,84 +14,136 @@ const basicCatalogDoc = JSON.parse(
   readFileSync(resolve(a2uiRoot, "catalogs/basic/v1/catalog.json"), "utf8"),
 );
 
-const adapterCases = YAML.parse(
+const allAdapterCases = YAML.parse(
   readFileSync(resolve(conformanceRoot, "core/adapter_conformance.yaml"), "utf8"),
 );
-const accessibilityCases = YAML.parse(
+const allAccessibilityCases = YAML.parse(
   readFileSync(resolve(conformanceRoot, "core/accessibility.yaml"), "utf8"),
 );
+
+const activeAdapterCases = [];
+const activeAccessibilityCases = [];
+const skippedReports = [];
+
+for (const tc of allAdapterCases) {
+  const key = `core/adapter_conformance.yaml#${tc.name}`;
+  const skipReason = STRICT_WIRE_EXCLUDED_CASES[key];
+  if (skipReason) {
+    skippedReports.push({
+      harness: "gen-ui-nsh",
+      suite: "core/adapter_conformance.yaml",
+      case: tc.name,
+      status: "skipped",
+      reason: skipReason,
+      assertions: [],
+      unsupportedChecks: [],
+    });
+  } else {
+    activeAdapterCases.push(tc);
+  }
+}
+
+for (const tc of allAccessibilityCases) {
+  const key = `core/accessibility.yaml#${tc.name}`;
+  const skipReason = STRICT_WIRE_EXCLUDED_CASES[key];
+  if (skipReason) {
+    skippedReports.push({
+      harness: "gen-ui-nsh",
+      suite: "core/accessibility.yaml",
+      case: tc.name,
+      status: "skipped",
+      reason: skipReason,
+      assertions: [],
+      unsupportedChecks: [],
+    });
+  } else {
+    activeAccessibilityCases.push(tc);
+  }
+}
 
 const manifestDir = resolve(REPO_ROOT, "node_modules/.gen-ui-conformance-manifest");
 rmSync(manifestDir, { recursive: true, force: true });
 mkdirSync(manifestDir, { recursive: true });
+
+const casesInputPath = resolve(manifestDir, "cases-input.json");
 const manifestPath = resolve(manifestDir, `gen-ui-nsh-${process.pid}.jsonl`);
+const caseReportPath = resolve(manifestDir, "case-report.json");
 const matrixPath = resolve(manifestDir, "matrix.md");
 
-const records = [];
-const unsupportedAxeRecords = [];
-let failures = 0;
-
-for (const tc of adapterCases) {
-  const session = new NshAdapterConformanceSession(basicCatalogDoc, tc.catalogs ?? [], {
-    strictMode: tc.strictMode,
-  });
-  try {
-    await session.runAdapterCase(tc);
-    records.push({
-      harness: "gen-ui-nsh",
-      suite: "core/adapter_conformance.yaml",
-      case: tc.name,
-      status: "passed",
-    });
-    console.log(`[conformance] PASS core/adapter_conformance.yaml#${tc.name}`);
-  } catch (err) {
-    failures += 1;
-    const msg = err instanceof Error ? err.message : String(err);
-    records.push({
-      harness: "gen-ui-nsh",
-      suite: "core/adapter_conformance.yaml",
-      case: tc.name,
-      status: "failed",
-    });
-    console.error(`[conformance] FAIL core/adapter_conformance.yaml#${tc.name} :: ${msg}`);
-  }
-}
-
-for (const tc of accessibilityCases) {
-  const session = new NshAdapterConformanceSession(basicCatalogDoc);
-  try {
-    await session.runAccessibilityCase(tc);
-    unsupportedAxeRecords.push(...session.unsupportedChecks);
-    records.push({
-      harness: "gen-ui-nsh",
-      suite: "core/accessibility.yaml",
-      case: tc.name,
-      status: "passed",
-    });
-    console.log(`[conformance] PASS core/accessibility.yaml#${tc.name}`);
-  } catch (err) {
-    failures += 1;
-    const msg = err instanceof Error ? err.message : String(err);
-    records.push({
-      harness: "gen-ui-nsh",
-      suite: "core/accessibility.yaml",
-      case: tc.name,
-      status: "failed",
-    });
-    console.error(`[conformance] FAIL core/accessibility.yaml#${tc.name} :: ${msg}`);
-  }
-}
-
-writeFileSync(manifestPath, records.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
-console.log(
-  `[conformance] Recorded ${records.length} executed cases (${unsupportedAxeRecords.length} DOM-only axeCore checks logged unsupported per ADR-068 D4)`,
+writeFileSync(
+  casesInputPath,
+  JSON.stringify({
+    basicCatalogDoc,
+    adapterCases: activeAdapterCases,
+    accessibilityCases: activeAccessibilityCases,
+  }),
+  "utf8",
 );
 
-if (failures > 0) {
+const nshBin = process.env.NSH_BIN || "nsh";
+const nshResult = spawnSync(nshBin, ["test", "conformance.test.tsx"], {
+  cwd: HERE,
+  encoding: "utf8",
+  maxBuffer: 16 * 1024 * 1024,
+});
+
+if (nshResult.error) {
+  console.error(`[conformance] Failed to spawn NSH runner (${nshBin}): ${nshResult.error.message}`);
   process.exit(1);
 }
 
-// Verify executed-case manifest using upstream a2ui-project/a2ui@5086aa3 check_executed_cases.py (ADR-068 D4).
+const executedReports = [];
+for (const line of `${nshResult.stdout ?? ""}\n${nshResult.stderr ?? ""}`.split(/\r?\n/)) {
+  if (line.startsWith("CONFORMANCE_CASE_JSON:")) {
+    executedReports.push(JSON.parse(line.slice("CONFORMANCE_CASE_JSON:".length)));
+  } else if (line.trim().length > 0) {
+    process.stdout.write(`${line}\n`);
+  }
+}
+
+const allReports = [...executedReports, ...skippedReports];
+writeFileSync(caseReportPath, JSON.stringify(allReports, null, 2) + "\n", "utf8");
+
+// Emit strict upstream executed-case manifest JSONL (additionalProperties: false).
+const manifestRecords = allReports.map((r) => ({
+  harness: r.harness,
+  suite: r.suite,
+  case: r.case,
+  status: r.status,
+  ...(r.reason ? { reason: r.reason } : {}),
+}));
+writeFileSync(
+  manifestPath,
+  manifestRecords.map((r) => JSON.stringify(r)).join("\n") + "\n",
+  "utf8",
+);
+
+// Report assertion results and unsupported checks per case (never collapsed to a total count).
+let failedCases = 0;
+for (const r of allReports) {
+  if (r.status === "failed") failedCases += 1;
+  const assertionSummary =
+    r.assertions.length > 0
+      ? r.assertions.map((a) => `${a.kind}:${a.status}${a.detail ? `(${a.detail})` : ""}`).join(", ")
+      : r.status === "skipped"
+        ? `skipped(${r.reason})`
+        : "none";
+  const unsupportedSummary =
+    r.unsupportedChecks.length > 0
+      ? r.unsupportedChecks.map((u) => `step[${u.step}].${u.kind}[${u.rules.join(",")}]`).join("; ")
+      : "none";
+  console.log(
+    `[conformance] ${r.status.toUpperCase()} ${r.suite}#${r.case} | assertions: ${assertionSummary} | unsupported: ${unsupportedSummary}`,
+  );
+}
+console.log(`[conformance] Detailed per-case report written to ${caseReportPath}`);
+
+if (nshResult.status !== 0 || failedCases > 0) {
+  process.exit(nshResult.status || 1);
+}
+
+// Verify executed-case manifest directly via upstream a2ui-project/a2ui@5086aa3 check_executed_cases.py.
+// Propagate the pinned checker's exact exit status with no retry or fallback.
 const checkerScript = resolve(conformanceRoot, "scripts/check_executed_cases.py");
 const allowedSkipsPath = resolve(REPO_ROOT, "tests/s0/conformance/allowed_skips.yaml");
 const checkerArgs = [
@@ -112,19 +166,17 @@ const checkerArgs = [
   matrixPath,
 ];
 
-function runPythonChecker() {
-  // Use python3 directly when pyyaml+jsonschema are installed (e.g. CI), else uv --project conformance.
-  try {
-    execFileSync("python3", ["-c", "import yaml, jsonschema"], { stdio: "ignore" });
-    return execFileSync("python3", checkerArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  } catch {
-    return execFileSync("uv", ["run", "--project", conformanceRoot, "python", ...checkerArgs], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  }
+const pythonBin = process.env.GEN_UI_CONFORMANCE_PYTHON || "python3";
+const checkResult = spawnSync(pythonBin, checkerArgs, {
+  encoding: "utf8",
+});
+if (checkResult.stdout) process.stdout.write(checkResult.stdout);
+if (checkResult.stderr) process.stderr.write(checkResult.stderr);
+if (checkResult.error) {
+  console.error(`[conformance] Failed to invoke Python checker (${pythonBin}): ${checkResult.error.message}`);
+  process.exit(1);
 }
-
-const checkOutput = runPythonChecker();
-process.stdout.write(checkOutput);
+if (checkResult.status !== 0) {
+  process.exit(checkResult.status ?? 1);
+}
 process.stdout.write(readFileSync(matrixPath, "utf8"));

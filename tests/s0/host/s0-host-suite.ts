@@ -1016,6 +1016,54 @@ export async function runS0HostSuite(
     });
     assert(reportCreated.ok, `Valid report create failed: ${JSON.stringify(reportCreated)}`);
 
+    // Wrong-unit scaled citations against a million-unit snapshot (125.5M) must fail closed (P1 scaled-evidence).
+    for (const [label, badText] of [
+      ["report_wrong_unit_125_5B", "Revenue reached 125.5B."],
+      ["report_wrong_unit_126B", "Revenue reached 126B."],
+      ["report_wrong_unit_125_5K", "Revenue reached 125.5K."],
+    ] as const) {
+      const badUnitCreate = HostSurfaceItem.create(baseConfig(`r_${label}`, "report"), {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk", "nar1"] },
+          {
+            id: "kpi_blk",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_b" },
+          },
+          {
+            id: "nar1",
+            component: "Narrative",
+            text: badText,
+            citations: ["kpi_blk"],
+          },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assertHasErrorCode(badUnitCreate, "evidence_unsupported", label, parityLog);
+    }
+
+    // Equivalent unit conversion (125.5M == 0.1255B) remains supported.
+    const validScaledConvert = HostSurfaceItem.create(baseConfig("r_valid_0_1255B", "report"), {
+      components: [
+        { id: "root", component: "Column", children: ["kpi_blk", "nar1"] },
+        {
+          id: "kpi_blk",
+          component: "KpiStrip",
+          "@catalogId": "aimpact-inc/fin-ui/v1",
+          snapshot: { "@path": "/bindings/kpi_b" },
+        },
+        {
+          id: "nar1",
+          component: "Narrative",
+          text: "Revenue reached 0.1255B.",
+          citations: ["kpi_blk"],
+        },
+      ],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(validScaledConvert.ok, `Equivalent unit conversion 0.1255B should pass: ${JSON.stringify(validScaledConvert)}`);
+
     // Reject citing a failed/non-ready block
     const failedCiteCreate = HostSurfaceItem.create(
       baseConfig("r_fail_cite", "report", {
@@ -1343,6 +1391,114 @@ export async function runS0HostSuite(
     assertEqual(raceItem.snapshot().rev, 2, "discarded mid-retry result must not bump rev");
     assert(!raceItem.snapshot().hostBoundByComponentId.has("kpi_blk"), "deleted block must not be resurrected");
     assert(raceItem.snapshot().hostBoundByComponentId.has("kpi_blk_new"), "replacement block must stay intact");
+
+    // 5. Reject two Host-bound KPI blocks sharing the same report binding (P1 retry-state: no shared mutable binding).
+    const sharedBindingCreate = HostSurfaceItem.create(baseConfig("r_shared_bind", "report"), {
+      components: [
+        { id: "root", component: "Column", children: ["kpi_a", "kpi_b"] },
+        {
+          id: "kpi_a",
+          component: "KpiStrip",
+          "@catalogId": "aimpact-inc/fin-ui/v1",
+          snapshot: { "@path": "/bindings/kpi_shared" },
+        },
+        {
+          id: "kpi_b",
+          component: "KpiStrip",
+          "@catalogId": "aimpact-inc/fin-ui/v1",
+          snapshot: { "@path": "/bindings/kpi_shared" },
+        },
+      ],
+      bindings: { kpi_shared: { ref: "kpi-v1" } },
+    });
+    assertHasErrorCode(sharedBindingCreate, "binding_shape", "report_shared_binding_rejected_create", parityLog);
+
+    const sharedBindingEdit = item.edit({
+      baseRev: item.snapshot().rev,
+      submission: {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk", "kpi_dup", "bazi_blk"] },
+          {
+            id: "kpi_blk",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_b" },
+          },
+          {
+            id: "kpi_dup",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_b" },
+          },
+          {
+            id: "bazi_blk",
+            component: "PaipanGrid",
+            "@catalogId": "astrozi-ai/bazi-ui/v1",
+            selection: { "@path": "/bindings/bazi_b" },
+          },
+        ],
+        bindings: {},
+      },
+    });
+    assertHasErrorCode(sharedBindingEdit, "binding_shape", "report_shared_binding_rejected_edit", parityLog);
+
+    // 6. Overlapping retries for the same block coalesce into a single attempt (maxAttempts=2 -> persisted ["a1", "a2"]).
+    const overlapCreated = HostSurfaceItem.create(
+      baseConfig("r_overlap", "report", {
+        maxAttempts: 2,
+        initialStatusOverrides: new Map([["kpi_blk", "failed"]]),
+      }),
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] },
+          {
+            id: "kpi_blk",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_b" },
+          },
+          {
+            id: "bazi_blk",
+            component: "PaipanGrid",
+            "@catalogId": "astrozi-ai/bazi-ui/v1",
+            selection: { "@path": "/bindings/bazi_b" },
+          },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" }, bazi_b: { ref: "bazi-case-0" } },
+      },
+    );
+    assert(overlapCreated.ok, "overlap report create failed");
+    const overlapItem = overlapCreated.item;
+
+    let releaseOverlap!: () => void;
+    const overlapGate = new Promise<void>((resolve) => {
+      releaseOverlap = resolve;
+    });
+    let overlapRerunCalls = 0;
+    const overlapRerun = async () => {
+      overlapRerunCalls += 1;
+      await overlapGate;
+      return { snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2, sourceId: "mcp:findata-verified" };
+    };
+
+    const p1 = overlapItem.retryBlock("kpi_blk", overlapRerun);
+    const p2 = overlapItem.retryBlock("kpi_blk", overlapRerun);
+    releaseOverlap();
+    const [r1, r2] = await Promise.all([p1, p2]);
+
+    assertEqual(overlapRerunCalls, 1, "overlapping retries for same block must coalesce to one rerun");
+    assert(r1.ok && r1.rev === 2 && r1.attemptId === "a2", `First overlapping retry result: ${JSON.stringify(r1)}`);
+    assert(r2.ok && r2.rev === 2 && r2.attemptId === "a2", `Coalesced overlapping retry result: ${JSON.stringify(r2)}`);
+    const overlapSnap = overlapItem.snapshot();
+    assertEqual(overlapSnap.rev, 2, "overlapping retries must bump rev exactly once");
+    assertEqual(
+      canonicalJson(overlapSnap.bindings.get("kpi_b")!.attempts.map((a) => a.attemptId)),
+      canonicalJson(["a1", "a2"]),
+      "persisted attempts must be strictly [a1, a2]",
+    );
+    const afterCap = await overlapItem.retryBlock("kpi_blk", overlapRerun);
+    assert(!afterCap.ok && afterCap.code === "attempt_limit", `Expected attempt_limit after coalesced a2, got ${JSON.stringify(afterCap)}`);
+    assertEqual(overlapRerunCalls, 1, "attempt_limit after coalesced retry must not invoke rerun");
   });
 
   // ---------------------------------------------------------------------------

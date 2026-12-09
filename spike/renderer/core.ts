@@ -165,7 +165,7 @@ export class SurfaceLifecycleController {
   #components: readonly ComponentInstance[] = [];
   #upgradeRequired: Extract<RendererReadEnvelope, { kind: "upgrade_required" }> | null = null;
   #staleDroppedProjectionRev: number | null = null;
-  #lastRequestedProjectionRev: number | null = null;
+  #inFlightProjectionRev: number | null = null;
 
   constructor(options: SurfaceControllerOptions) {
     this.botId = options.botId;
@@ -214,15 +214,25 @@ export class SurfaceLifecycleController {
   shouldReadForProjection(projectionRev: number): boolean {
     if (this.#mountedRev !== null && this.#mountedRev >= projectionRev) return false;
     if (this.#staleDroppedProjectionRev === projectionRev) return false;
-    if (this.#lastRequestedProjectionRev === projectionRev) return false;
+    if (this.#inFlightProjectionRev === projectionRev) return false;
     return true;
   }
 
   markReadRequested(projectionRev: number): void {
-    this.#lastRequestedProjectionRev = projectionRev;
+    this.#inFlightProjectionRev = projectionRev;
+  }
+
+  get inFlightProjectionRev(): number | null {
+    return this.#inFlightProjectionRev;
   }
 
   applyReadEnvelope(envelope: RendererReadEnvelope, projectionRev: number): boolean {
+    // The read for `projectionRev` has settled; clear the in-flight marker so subsequent polls
+    // rely on `#mountedRev` or `#staleDroppedProjectionRev`, never on a sticky request marker.
+    if (this.#inFlightProjectionRev === projectionRev) {
+      this.#inFlightProjectionRev = null;
+    }
+
     if (envelope.kind === "upgrade_required") {
       this.#upgradeRequired = envelope;
       this.events.push({ type: "upgradeRequired", detail: envelope.reason });
@@ -310,7 +320,8 @@ export class SurfaceLifecycleController {
       this.#mountedSurfaceId = null;
       this.#mountedRev = null;
       this.#surface = null;
-      this.#lastRequestedProjectionRev = null;
+      this.#inFlightProjectionRev = null;
+      this.#staleDroppedProjectionRev = null;
       const errors = this.processor.processMessagesWithErrors([
         { version: "1.0", deleteSurface: { surfaceId: prevId } } as unknown as ProcessableMessage,
       ]);

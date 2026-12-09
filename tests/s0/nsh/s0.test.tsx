@@ -63,8 +63,8 @@ describe("ADR-068 D8 S0 NSH Gates (hardened QuickJS)", () => {
     expect(app.accessibility("role:tab[Notes]")?.selected).toBe(true);
     expect(app.shows("text:Rev 1 summary")).toBe(true);
 
-    await app.type("id:tab-note-input", "abc");
-    expect(app.value("id:tab-note-input")).toBe("abc");
+    await app.type("id:a2ui-listcard1-note_in", "abc");
+    expect(app.value("id:a2ui-listcard1-note_in")).toBe("abc");
 
     // Swap rev 1 -> rev 2 without clicking a button that would steal focus
     await app.host.send("swap_list_rev2");
@@ -81,7 +81,7 @@ describe("ADR-068 D8 S0 NSH Gates (hardened QuickJS)", () => {
 
     // 3. Keyboard focus remained on the Input across the rev swap (typing goes straight into it)
     await app.keyboard.press("x");
-    expect(app.value("id:tab-note-input")).toBe("abcx");
+    expect(app.value("id:a2ui-listcard1-note_in")).toBe("abcx");
     expect(app.shows("text:LIST_REV:3:blurs=0")).toBe(true);
 
     // Switching back to KPI tab shows the rev 2 updated verified fin-ui figures
@@ -119,9 +119,25 @@ describe("ADR-068 D8 S0 NSH Gates (hardened QuickJS)", () => {
 
   test("Gate 4 (Lifecycle): same-rev re-read, unmount/remount, and stale projection result cause no error or loop", async () => {
     const app = await open("./App.tsx", DESKTOP);
-    await app.host.send("check_lifecycle_invariants");
-    await app.waitFor("text:LIFECYCLE:sameSkipped=true:noDupCreate=true:deleted=true:remounted=true:staleReads=1:freshReads=2");
+
+    // 1. Assert same-rev skip and recreated rev 1 surface immediately after unmount/remount.
+    await app.host.send("check_same_rev_and_remount");
+    await app.waitFor(
+      "text:REMOUNT:sameSkipped=true:noDupCreate=true:unmounted=true:deleted=true:remountedRev1=true:mountedRev=1",
+    );
     expect(app.texts()).toContain("125.5M");
+
+    // 2. Deliver stale rev 2 response for projection rev 3 (2 > mounted rev 1):
+    //    must keep mounted rev 1 unchanged (still 125.5M, not 142.8M) and issue no second read.
+    await app.host.send("check_stale_newer_than_mounted");
+    await app.waitFor("text:STALE:reads=1:mountedRev=1:surface=domain1.r1:droppedRev=2:inFlightCleared=true");
+    expect(app.texts()).toContain("125.5M");
+    expect(app.texts()).not.toContain("142.8M");
+
+    // 3. Advancing projection to rev 4 with matching rev 4 response issues one fresh read and mounts rev 4.
+    await app.host.send("check_fresh_advance");
+    await app.waitFor("text:FRESH:reads=2:mountedRev=4:surface=domain1.r4");
+    expect(app.texts()).toContain("142.8M");
   });
 
   test("Gate 5 (Upgrade): unknown single domain block renders UpgradeRequired in place while fin-ui sibling renders", async () => {

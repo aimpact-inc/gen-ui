@@ -36,7 +36,6 @@ export type BlockStatus = "ready" | "partial" | "empty" | "degraded";
 export interface EvidenceNumber {
   value: number;
   unit: "plain" | "percent" | "ratio";
-  scale?: number;
 }
 
 const VALID_UNITS = new Set(["one", "thousand", "ten_thousand", "million", "hundred_million", "trillion"]);
@@ -161,8 +160,9 @@ export function extractKpiEvidence(snapshot: KpiSnapshot): EvidenceNumber[] {
       if (item.kind === "percent") {
         evidence.push({ value: item.value, unit: "percent" });
       } else if (item.kind === "amount") {
-        evidence.push({ value: item.value, unit: "plain" });
-        if (scale !== 1) evidence.push({ value: item.value * scale, unit: "plain" });
+        // Emit only the unit-normalized base amount (e.g. 125.5 in millions -> 125_500_000)
+        // so scaled citations such as 125.5B are rejected against a million-unit snapshot.
+        evidence.push({ value: item.value * scale, unit: "plain" });
       } else {
         evidence.push({ value: item.value, unit: "plain" });
       }

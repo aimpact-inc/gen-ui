@@ -638,7 +638,13 @@ export function admitModelSubmission(
   const nextBindings = new Map<string, AdmittedBindingRecord>();
   const hostBoundByComponentId = new Map<string, { component: string; catalogId: string; bindingName: string }>();
   const statusByComponentId: Record<string, AdmittedBindingRecord["status"]> = {};
-  const bindingTypeInSubmit = new Map<string, { component: string; catalogId: string }>();
+  const bindingOwnerInSubmit = new Map<string, { componentId: string; component: string; catalogId: string }>();
+  const priorBindingOwner = new Map<string, string>();
+  if (options.prior) {
+    for (const [compId, ident] of options.prior.hostBoundIdentities.entries()) {
+      priorBindingOwner.set(ident.bindingName, compId);
+    }
+  }
 
   // Preserve untouched prior bindings so cross-Turn bindings are never re-resolved.
   if (options.prior) {
@@ -689,17 +695,38 @@ export function admitModelSubmission(
       }
     }
 
-    // Check consistent component type for a shared binding within this submission.
-    const seenType = bindingTypeInSubmit.get(bindingName);
-    if (seenType && (seenType.component !== entry.comp.component || seenType.catalogId !== entry.catalog.catalogId)) {
+    // Enforce 1:1 binding ownership across Host-bound blocks so single-block retry never mutates a sibling.
+    const seenOwner = bindingOwnerInSubmit.get(bindingName);
+    if (seenOwner) {
+      if (seenOwner.component !== entry.comp.component || seenOwner.catalogId !== entry.catalog.catalogId) {
+        errors.push({
+          code: "binding_shape",
+          pointer: joinPointer(ptr, hb.dataProp),
+          message: `Binding "${bindingName}" cannot be used by mismatched component type "${entry.comp.component}"`,
+        });
+      } else {
+        errors.push({
+          code: "binding_shape",
+          pointer: joinPointer(ptr, hb.dataProp),
+          message: `Binding "${bindingName}" cannot be shared across multiple Host-bound blocks ("${seenOwner.componentId}" and "${entry.comp.id}")`,
+        });
+      }
+      continue;
+    }
+    const existingPriorOwner = priorBindingOwner.get(bindingName);
+    if (existingPriorOwner !== undefined && existingPriorOwner !== entry.comp.id) {
       errors.push({
         code: "binding_shape",
         pointer: joinPointer(ptr, hb.dataProp),
-        message: `Binding "${bindingName}" cannot be used by mismatched component type "${entry.comp.component}"`,
+        message: `Binding "${bindingName}" is owned by Host-bound block "${existingPriorOwner}" and cannot be shared with "${entry.comp.id}"`,
       });
       continue;
     }
-    bindingTypeInSubmit.set(bindingName, { component: entry.comp.component, catalogId: entry.catalog.catalogId });
+    bindingOwnerInSubmit.set(bindingName, {
+      componentId: entry.comp.id,
+      component: entry.comp.component,
+      catalogId: entry.catalog.catalogId,
+    });
 
     let bindingRecord = nextBindings.get(bindingName);
     if (bindingRecord) {

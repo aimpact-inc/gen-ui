@@ -7,6 +7,14 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, "../..");
 export const UPSTREAM_ROOT = resolve(REPO_ROOT, "node_modules/.gen-ui-upstream");
 
+const baziCatalog = JSON.parse(
+  readFileSync(resolve(REPO_ROOT, "fixtures/catalogs/bazi-ui/catalog.json"), "utf8"),
+);
+const baziCatalogRev = baziCatalog?.metadata?.extensions?.com_aimpact_genui?.sourceRev;
+if (typeof baziCatalogRev !== "string" || !/^[0-9a-f]{40}$/.test(baziCatalogRev)) {
+  throw new Error(`Invalid bazi-ui catalog sourceRev: ${String(baziCatalogRev)}`);
+}
+
 export const PINNED_UPSTREAMS = {
   a2ui: {
     repo: "https://github.com/a2ui-project/a2ui.git",
@@ -15,7 +23,7 @@ export const PINNED_UPSTREAMS = {
   },
   bazi: {
     repo: "https://github.com/astrozi-ai/bazi.git",
-    commit: "063e94140c9cf22b652256b64d1a3de13aa4bc90",
+    commit: baziCatalogRev,
     sparsePaths: [
       "packages/bazi-ui",
       "packages/bazi/src/view/__tests__/fixtures/paipan.golden.json",
@@ -27,12 +35,28 @@ function runGit(cwd, args) {
   return execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" }).trim();
 }
 
+function verifyCachedCheckout(dest, expectedCommit) {
+  if (!existsSync(resolve(dest, ".git"))) return false;
+  try {
+    const head = runGit(dest, ["rev-parse", "HEAD"]);
+    if (head !== expectedCommit) return false;
+    const status = runGit(dest, ["status", "--porcelain"]);
+    return status === "";
+  } catch {
+    return false;
+  }
+}
+
 export function ensureUpstream(name) {
   const spec = PINNED_UPSTREAMS[name];
   if (!spec) throw new Error(`Unknown upstream pin: ${name}`);
   const dest = resolve(UPSTREAM_ROOT, name);
-  const stampPath = resolve(dest, ".gen-ui-pin");
-  if (existsSync(stampPath) && readFileSync(stampPath, "utf8").trim() === spec.commit) {
+  const stampPath = resolve(UPSTREAM_ROOT, `${name}.pin`);
+  if (
+    existsSync(stampPath) &&
+    readFileSync(stampPath, "utf8").trim() === spec.commit &&
+    verifyCachedCheckout(dest, spec.commit)
+  ) {
     return dest;
   }
   rmSync(dest, { recursive: true, force: true });
