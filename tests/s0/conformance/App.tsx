@@ -144,7 +144,7 @@ host.on("snapshot_state", (payload: unknown) => {
     outbound: session.outbound,
     activeSubscriptions: session.activeSubscriptionCount,
     surfaceRemoved: !session.hasSurface("adapter_surface"),
-    surfaceIds: session.surfaceIds(),
+    surfaceIds: Array.from(session.processor.model.surfacesMap.keys()),
     themeAbsent: session.isThemeAbsent(),
     disposed,
   });

@@ -543,10 +543,6 @@ export class ConformanceSurfaceHost {
     return this.#surface?.dataModel.get("/");
   }
 
-  surfaceIds(): string[] {
-    return Array.from(this.processor.model.surfacesMap.keys());
-  }
-
   hasSurface(surfaceId: string): boolean {
     return this.processor.model.getSurface(surfaceId) !== undefined;
   }
