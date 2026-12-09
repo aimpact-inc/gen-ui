@@ -33,11 +33,6 @@ export interface MountedAdapterNodeInfo {
   readonly state: ComponentNode<ComponentApi>["state"];
   readonly testID: string;
   readonly viewId: number | null;
-  readonly live?: "none" | "polite" | "assertive";
-  readonly appliedA11yLabel?: string;
-  readonly appliedA11yDescription?: string;
-  readonly appliedA11yHidden?: boolean;
-  readonly hints?: readonly string[];
 }
 
 export interface NshAdapterDiagnostics {
@@ -141,12 +136,30 @@ function resolveNodeAtPath(
   return current;
 }
 
+/**
+ * Stable render identity for a component instance:
+ * - Template/repeater instances carry their stable `dataPath` (`itemKey:componentId@dataPath`).
+ * - Static components carry `itemKey:componentId` (independent of sibling index so inserting
+ *   a sibling before an input never remounts the input or drops keyboard focus).
+ */
+export function stableInstanceId(itemKey: string, node: ComponentNode<ComponentApi>): string {
+  if (node.dataPath && node.dataPath !== "/") {
+    return `${itemKey}:${node.componentId}@${node.dataPath}`;
+  }
+  return `${itemKey}:${node.componentId}`;
+}
+
 export function makeNodeTestID(itemKey: string, node: ComponentNode<ComponentApi>): string {
   if (node.dataPath && node.dataPath !== "/") {
     const suffix = node.dataPath.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
     return `a2ui-${itemKey}-${node.componentId}-${suffix}`;
   }
   return `a2ui-${itemKey}-${node.componentId}`;
+}
+
+interface ChildSlot {
+  readonly stableId: string;
+  readonly nodePath: string;
 }
 
 export interface NshAdapterContext {
@@ -165,8 +178,7 @@ export interface NshAdapterContext {
   readonly uiTick: () => number;
   readonly useTextFieldDrafts: boolean;
   readonly onInputBlur?: (componentId: string) => void;
-  readonly trackViewRef: (nodePath: string, node: ComponentNode<ComponentApi>, testID: string, a11y: NativeA11yProps, hints?: readonly string[]) => (ref: unknown) => void;
-  readonly recordAppliedNode: (nodePath: string, node: ComponentNode<ComponentApi>, testID: string, a11y: NativeA11yProps, hints?: readonly string[]) => void;
+  readonly trackViewRef: (stableId: string) => (ref: unknown) => void;
 }
 
 function nodePropsAt(ctx: NshAdapterContext, nodePath: string): Record<string, unknown> {
@@ -181,11 +193,14 @@ function isNodeVisibleAt(ctx: NshAdapterContext, nodePath: string): boolean {
   return isVisibleForSelection(vw, ctx.getFilters());
 }
 
-function childPathsOf(ctx: NshAdapterContext, nodePath: string): string[] {
+function childSlotsOf(ctx: NshAdapterContext, nodePath: string): ChildSlot[] {
   const node = ctx.getNode(nodePath);
   if (!node) return [];
   const kids = getDirectAdapterChildren(node, ctx.getTabIndex, ctx.isModalOpen);
-  return kids.map((_, idx) => `${nodePath}/children/${idx}`);
+  return kids.map((child, idx) => ({
+    stableId: stableInstanceId(ctx.itemKey, child),
+    nodePath: `${nodePath}/children/${idx}`,
+  }));
 }
 
 function invokeNodeAction(
@@ -211,45 +226,33 @@ function invokeNodeAction(
 
 function NshNodeBody(props: {
   ctx: NshAdapterContext;
-  nodePath: string;
+  getNodePath: () => string;
   initialNode: ComponentNode<ComponentApi>;
   onTriggerActivate?: () => void;
 }): JSX.Element {
-  const { ctx, nodePath, initialNode, onTriggerActivate } = props;
+  const { ctx, getNodePath, initialNode, onTriggerActivate } = props;
   const id = initialNode.componentId;
   const tid = makeNodeTestID(ctx.itemKey, initialNode);
+  const stableId = stableInstanceId(ctx.itemKey, initialNode);
 
   const visible = () => {
     ctx.uiTick();
-    return isNodeVisibleAt(ctx, nodePath);
-  };
-  const liveNode = () => {
-    ctx.uiTick();
-    return ctx.getNode(nodePath) ?? initialNode;
+    return isNodeVisibleAt(ctx, getNodePath());
   };
   const resolvedProps = () => {
     ctx.uiTick();
-    return nodePropsAt(ctx, nodePath);
+    return nodePropsAt(ctx, getNodePath());
   };
-  const a11y = () => {
-    const p = resolvedProps();
-    const attrs = extractCanonicalA11y(p);
-    ctx.recordAppliedNode(nodePath, liveNode(), tid, attrs, extractInfoHints(p));
-    return attrs;
-  };
+  const a11y = () => extractCanonicalA11y(resolvedProps());
+
+  const refCb = ctx.trackViewRef(stableId);
 
   // Pending placeholder mounts a lightweight non-crashing View until component definition arrives.
   if (initialNode.state === "pending") {
-    const initA11y = extractCanonicalA11y(peekValue(initialNode.props));
-    ctx.recordAppliedNode(nodePath, initialNode, tid, initA11y);
-    return <View testID={tid} ref={ctx.trackViewRef(nodePath, initialNode, tid, initA11y)} />;
+    return <View testID={tid} ref={refCb} />;
   }
 
   const initialType = initialNode.type;
-  const initProps = peekValue(initialNode.props);
-  const initA11y = extractCanonicalA11y(initProps);
-  const initHints = extractInfoHints(initProps);
-  const refCb = ctx.trackViewRef(nodePath, initialNode, tid, initA11y, initHints);
 
   const domainRenderer = ctx.domainRenderers.get(initialType);
   if (domainRenderer) {
@@ -286,8 +289,8 @@ function NshNodeBody(props: {
             accessibilityLiveRegion={a11y().accessibilityLiveRegion}
             accessibilityElementsHidden={a11y().accessibilityElementsHidden}
           >
-            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
-              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
+            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
+              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
             </Each>
           </View>
         </If>
@@ -305,8 +308,8 @@ function NshNodeBody(props: {
             accessibilityLiveRegion={a11y().accessibilityLiveRegion}
             accessibilityElementsHidden={a11y().accessibilityElementsHidden}
           >
-            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
-              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
+            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
+              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
             </Each>
           </View>
         </If>
@@ -324,8 +327,8 @@ function NshNodeBody(props: {
             accessibilityLiveRegion={a11y().accessibilityLiveRegion}
             accessibilityElementsHidden={a11y().accessibilityElementsHidden}
           >
-            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
-              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
+            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
+              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
             </Each>
           </View>
         </If>
@@ -348,8 +351,8 @@ function NshNodeBody(props: {
                 {String(unwrapResolved(resolvedProps().title) ?? "")}
               </Text>
             </If>
-            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
-              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
+            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
+              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
             </Each>
           </View>
         </If>
@@ -392,8 +395,8 @@ function NshNodeBody(props: {
                 )}
               </Each>
             </Tabs>
-            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
-              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
+            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
+              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
             </Each>
           </View>
         </If>
@@ -414,14 +417,14 @@ function NshNodeBody(props: {
           >
             <NshNode
               ctx={ctx}
-              nodePath={`${nodePath}/children/0`}
+              getNodePath={() => `${getNodePath()}/children/0`}
               onTriggerActivate={() => {
                 ctx.setModalOpen(id, true);
                 ctx.bumpUi();
               }}
             />
-            <If when={ctx.isModalOpen(id) && childPathsOf(ctx, nodePath).length > 1}>
-              <NshNode ctx={ctx} nodePath={`${nodePath}/children/1`} />
+            <If when={ctx.isModalOpen(id) && childSlotsOf(ctx, getNodePath()).length > 1}>
+              <NshNode ctx={ctx} getNodePath={() => `${getNodePath()}/children/1`} />
             </If>
           </View>
         </If>
@@ -443,8 +446,8 @@ function NshNodeBody(props: {
             }}
             class="rounded bg-muted px-2 py-1"
           >
-            <Each of={childPathsOf(ctx, nodePath)} key={(cp) => cp}>
-              {(cp) => <NshNode ctx={ctx} nodePath={cp()} />}
+            <Each of={childSlotsOf(ctx, getNodePath())} key={(slot) => slot.stableId}>
+              {(slot) => <NshNode ctx={ctx} getNodePath={() => slot().nodePath} />}
             </Each>
           </Button>
         </If>
@@ -822,20 +825,22 @@ function NshNodeBody(props: {
 
 function NshNode(props: {
   ctx: NshAdapterContext;
-  nodePath: string;
+  getNodePath: () => string;
   onTriggerActivate?: () => void;
 }): JSX.Element {
-  const { ctx, nodePath, onTriggerActivate } = props;
+  const { ctx, getNodePath, onTriggerActivate } = props;
   const activeSlot = () => {
     ctx.uiTick();
-    const node = ctx.getNode(nodePath);
+    const node = ctx.getNode(getNodePath());
     if (!node) return [];
     // Unknown-type and cyclic nodes render nothing in NSH (occupiesLayout: false).
     if (node.state === "unknown-type" || node.state === "cyclic") return [];
+    const stableId = stableInstanceId(ctx.itemKey, node);
     const typeTag = node.state === "pending" ? "pending" : node.type;
-    // Keying by (componentId, typeTag) preserves native ViewRef identity across same-type rev swaps
-    // while mounting a fresh native ViewRef when a component changes type under the same id.
-    return [{ key: `${ctx.itemKey}:${nodePath}:${node.componentId}:${typeTag}`, node }];
+    // Key strictly by stable component/data identity and type (never by positional nodePath)
+    // so sibling insertions keep surviving inputs mounted with native focus intact, while
+    // type changes under the same id mount a brand-new native ViewRef.
+    return [{ key: `${stableId}::${typeTag}`, node }];
   };
 
   return (
@@ -843,7 +848,7 @@ function NshNode(props: {
       {(slot) => (
         <NshNodeBody
           ctx={ctx}
-          nodePath={nodePath}
+          getNodePath={getNodePath}
           initialNode={slot().node}
           onTriggerActivate={onTriggerActivate}
         />
@@ -861,7 +866,7 @@ export function A2uiNshSurface(props: {
   revTick: () => number;
   useTextFieldDrafts?: boolean;
   onInputBlur?: (componentId: string) => void;
-  diagnosticsRef?: { current: NshAdapterDiagnostics | null };
+  diagnosticsRef?: { current: (() => NshAdapterDiagnostics) | null };
 }): JSX.Element {
   const uiTick = signal(0);
   const bumpUi = () => uiTick.update((n) => n + 1);
@@ -869,19 +874,7 @@ export function A2uiNshSurface(props: {
   const openModals = new Set<string>();
   const refToId = new WeakMap<object, number>();
   let nextViewId = 1;
-  const viewIdByPath = new Map<string, number>();
-  const viewIdByCompId = new Map<string, number>();
-  const mountedByPath = new Map<string, MountedAdapterNodeInfo>();
-
-  const syncDiagnostics = () => {
-    if (!props.diagnosticsRef) return;
-    const viewIdentities: Record<string, number> = {};
-    for (const [k, v] of viewIdByCompId.entries()) viewIdentities[k] = v;
-    for (const [k, v] of viewIdByPath.entries()) viewIdentities[k] = v;
-    const mountedNodes: Record<string, MountedAdapterNodeInfo> = {};
-    for (const [k, v] of mountedByPath.entries()) mountedNodes[k] = v;
-    props.diagnosticsRef.current = { viewIdentities, mountedNodes };
-  };
+  const viewIdByStableId = new Map<string, number>();
 
   const getTabIndex = (componentId: string) =>
     props.readerState.getTab(props.botId, props.itemKey, componentId);
@@ -896,6 +889,38 @@ export function A2uiNshSurface(props: {
     if (open) openModals.add(componentId);
     else openModals.delete(componentId);
   };
+
+  const readDiagnostics = (): NshAdapterDiagnostics => {
+    const viewIdentities: Record<string, number> = {};
+    const mountedNodes: Record<string, MountedAdapterNodeInfo> = {};
+    const root = props.controller.rootNode;
+    if (!root) return { viewIdentities, mountedNodes };
+    const visit = (node: ComponentNode<ComponentApi>, nodePath: string) => {
+      if (node.state === "unknown-type" || node.state === "cyclic") return;
+      const sid = stableInstanceId(props.itemKey, node);
+      const vid = viewIdByStableId.get(sid) ?? null;
+      if (vid !== null) {
+        viewIdentities[nodePath] = vid;
+        viewIdentities[node.componentId] = vid;
+      }
+      mountedNodes[nodePath] = {
+        path: nodePath,
+        componentId: node.componentId,
+        type: node.type,
+        state: node.state,
+        testID: makeNodeTestID(props.itemKey, node),
+        viewId: vid,
+      };
+      const kids = getDirectAdapterChildren(node, getTabIndex, (cid) => openModals.has(cid));
+      kids.forEach((child, idx) => visit(child, `${nodePath}/children/${idx}`));
+    };
+    visit(root, "root");
+    return { viewIdentities, mountedNodes };
+  };
+
+  if (props.diagnosticsRef) {
+    props.diagnosticsRef.current = readDiagnostics;
+  }
 
   const getNode = (nodePath: string) => {
     props.revTick();
@@ -913,37 +938,7 @@ export function A2uiNshSurface(props: {
     );
   };
 
-  const recordAppliedNode = (
-    nodePath: string,
-    node: ComponentNode<ComponentApi>,
-    testID: string,
-    a11y: NativeA11yProps,
-    hints?: readonly string[],
-  ) => {
-    const existingViewId = viewIdByPath.get(nodePath) ?? null;
-    mountedByPath.set(nodePath, {
-      path: nodePath,
-      componentId: node.componentId,
-      type: node.type,
-      state: node.state,
-      testID,
-      viewId: existingViewId,
-      live: a11y.accessibilityLiveRegion,
-      appliedA11yLabel: a11y.accessibilityLabel,
-      appliedA11yDescription: a11y.accessibilityDescription,
-      appliedA11yHidden: a11y.accessibilityElementsHidden,
-      hints,
-    });
-    syncDiagnostics();
-  };
-
-  const trackViewRef = (
-    nodePath: string,
-    node: ComponentNode<ComponentApi>,
-    testID: string,
-    a11y: NativeA11yProps,
-    hints?: readonly string[],
-  ) => {
+  const trackViewRef = (stableId: string) => {
     return (ref: unknown) => {
       if (ref && typeof ref === "object") {
         let vid = refToId.get(ref);
@@ -951,9 +946,7 @@ export function A2uiNshSurface(props: {
           vid = nextViewId++;
           refToId.set(ref, vid);
         }
-        viewIdByPath.set(nodePath, vid);
-        viewIdByCompId.set(node.componentId, vid);
-        recordAppliedNode(nodePath, node, testID, a11y, hints);
+        viewIdByStableId.set(stableId, vid);
       }
     };
   };
@@ -978,7 +971,6 @@ export function A2uiNshSurface(props: {
     useTextFieldDrafts: props.useTextFieldDrafts ?? true,
     onInputBlur: props.onInputBlur,
     trackViewRef,
-    recordAppliedNode,
   };
 
   const hasRoot = () => Boolean(getNode("root"));
@@ -995,7 +987,7 @@ export function A2uiNshSurface(props: {
         </Text>
       </If>
       <If when={!upgradeMsg() && hasRoot()}>
-        <NshNode ctx={ctx} nodePath="root" />
+        <NshNode ctx={ctx} getNodePath={() => "root"} />
       </If>
     </View>
   );

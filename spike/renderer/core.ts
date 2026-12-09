@@ -35,6 +35,50 @@ export function unwrapResolved(value: unknown): unknown {
   return value;
 }
 
+export interface LegacyWireKeyViolation {
+  readonly surfaceId?: string;
+  readonly componentId: string;
+  readonly key: "accessibility";
+  readonly message: string;
+}
+
+/**
+ * Rejects the legacy bare `accessibility` component envelope key before `@a2ui/web_core`
+ * `MessageProcessor` can normalize it into canonical `@accessibility`.
+ */
+export function findLegacyBareAccessibilityViolation(
+  messages: readonly unknown[],
+): LegacyWireKeyViolation | null {
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) continue;
+    const rec = msg as Record<string, unknown>;
+    const containers = [
+      rec.createSurface as Record<string, unknown> | undefined,
+      rec.updateComponents as Record<string, unknown> | undefined,
+    ];
+    for (const container of containers) {
+      if (!container || typeof container !== "object" || Array.isArray(container)) continue;
+      const surfaceId = typeof container.surfaceId === "string" ? container.surfaceId : undefined;
+      const components = container.components;
+      if (!Array.isArray(components)) continue;
+      for (const comp of components) {
+        if (!comp || typeof comp !== "object" || Array.isArray(comp)) continue;
+        const compRec = comp as Record<string, unknown>;
+        if ("accessibility" in compRec) {
+          const componentId = typeof compRec.id === "string" ? compRec.id : "<unknown>";
+          return {
+            surfaceId,
+            componentId,
+            key: "accessibility",
+            message: `Legacy bare "accessibility" key on component "${componentId}" is rejected under strict A2UI v1.0; use canonical "@accessibility"`,
+          };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function buildCatalogFromJson(
   doc: CatalogDefinition,
   extraFunctions: readonly FunctionImplementation[] = [],
@@ -165,6 +209,7 @@ export class SurfaceLifecycleController {
   #components: readonly ComponentInstance[] = [];
   #upgradeRequired: Extract<RendererReadEnvelope, { kind: "upgrade_required" }> | null = null;
   #staleDroppedProjectionRev: number | null = null;
+  #handledUpgradeProjectionRev: number | null = null;
   #inFlightProjectionRev: number | null = null;
 
   constructor(options: SurfaceControllerOptions) {
@@ -214,6 +259,7 @@ export class SurfaceLifecycleController {
   shouldReadForProjection(projectionRev: number): boolean {
     if (this.#mountedRev !== null && this.#mountedRev >= projectionRev) return false;
     if (this.#staleDroppedProjectionRev === projectionRev) return false;
+    if (this.#handledUpgradeProjectionRev !== null && projectionRev <= this.#handledUpgradeProjectionRev) return false;
     if (this.#inFlightProjectionRev === projectionRev) return false;
     return true;
   }
@@ -228,14 +274,16 @@ export class SurfaceLifecycleController {
 
   applyReadEnvelope(envelope: RendererReadEnvelope, projectionRev: number): boolean {
     // The read for `projectionRev` has settled; clear the in-flight marker so subsequent polls
-    // rely on `#mountedRev` or `#staleDroppedProjectionRev`, never on a sticky request marker.
+    // rely on `#mountedRev`, `#staleDroppedProjectionRev`, or `#handledUpgradeProjectionRev`.
     if (this.#inFlightProjectionRev === projectionRev) {
       this.#inFlightProjectionRev = null;
     }
 
     if (envelope.kind === "upgrade_required") {
       this.#upgradeRequired = envelope;
-      this.events.push({ type: "upgradeRequired", detail: envelope.reason });
+      this.#handledUpgradeProjectionRev = projectionRev;
+      this.#staleDroppedProjectionRev = null;
+      this.events.push({ type: "upgradeRequired", rev: projectionRev, detail: envelope.reason });
       return true;
     }
 
@@ -266,8 +314,14 @@ export class SurfaceLifecycleController {
       return false;
     }
 
+    const legacyViolation = findLegacyBareAccessibilityViolation([envelope.createSurface]);
+    if (legacyViolation) {
+      throw new Error(legacyViolation.message);
+    }
+
     this.#upgradeRequired = null;
     this.#staleDroppedProjectionRev = null;
+    this.#handledUpgradeProjectionRev = null;
 
     const createMsg: A2uiCreateSurfaceMessage = envelope.createSurface;
     const nextSurfaceId = createMsg.createSurface.surfaceId;
@@ -322,6 +376,7 @@ export class SurfaceLifecycleController {
       this.#surface = null;
       this.#inFlightProjectionRev = null;
       this.#staleDroppedProjectionRev = null;
+      this.#handledUpgradeProjectionRev = null;
       const errors = this.processor.processMessagesWithErrors([
         { version: "1.0", deleteSurface: { surfaceId: prevId } } as unknown as ProcessableMessage,
       ]);

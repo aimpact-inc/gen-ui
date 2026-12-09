@@ -1,12 +1,17 @@
 # Allowed skips for the gen-ui NSH conformance harness (ADR-068 D3/D4).
 # Follows upstream a2ui-project/a2ui@5086aa3 conformance/allowed_skips.yaml schema.
 # Native `accessibilityTree` assertions run through the real mounted NSH adapter on every active case;
-# DOM-only `axeCore` rules are reported per case as unsupported (NSH has no browser DOM).
-# The single legacy bare-`accessibility` dual-read transition case is deliberately excluded by exact case
-# because gen-ui enforces strict canonical A2UI v1.0 `@accessibility` wire reads only.
+# DOM-only `axeCore` rules and NSH-unobservable accessibility fields are reported per case as unsupported.
+# Both pinned upstream cases below carry the legacy bare `accessibility` key, which gen-ui rejects
+# before `@a2ui/web_core` MessageProcessor can normalize it into canonical `@accessibility`.
 gen-ui-nsh:
   - suites:
       - "core/accessibility.yaml"
     cases:
       - "test_accessibility_v1_0_legacy_bare_accessibility_dual_read"
-    why: "Strict A2UI v1.0 wire policy (ADR-068 D3/D4): canonical @accessibility only; legacy bare accessibility dual-read is intentionally excluded."
+    why: "Strict A2UI v1.0 wire policy (ADR-068 D3/D4): canonical @accessibility only; legacy bare accessibility key is rejected before MessageProcessor normalizes it."
+  - suites:
+      - "core/adapter_conformance.yaml"
+    cases:
+      - "accessibility_attributes_and_implicit_label_override"
+    why: "Upstream a2ui@5086aa3 fixture uses legacy bare accessibility keys (lines 604, 613, 618); gen-ui rejects bare accessibility before MessageProcessor normalizes it, and equivalent canonical @accessibility checks run in core/accessibility.yaml."

@@ -30,11 +30,6 @@ interface MountedNodeDiag {
   state: string;
   testID: string;
   viewId: number | null;
-  live?: string;
-  appliedA11yLabel?: string;
-  appliedA11yDescription?: string;
-  appliedA11yHidden?: boolean;
-  hints?: string[];
 }
 
 interface AppStateSnapshot {
@@ -47,6 +42,7 @@ interface AppStateSnapshot {
   outbound: Array<Record<string, unknown>>;
   activeSubscriptions: number;
   surfaceRemoved: boolean;
+  hasAnySurface: boolean;
   themeAbsent: boolean;
   disposed: Record<string, boolean>;
 }
@@ -54,6 +50,10 @@ interface AppStateSnapshot {
 const VIEWPORT = { platform: "macos" as const, width: 1000, height: 900 };
 const AXE_UNSUPPORTED_REASON =
   "DOM-only axe-core rule; native NSH has no browser DOM (ADR-068 D4)";
+const LIVE_REGION_UNSUPPORTED_REASON =
+  "NSH 0.9.0 test runner AccessibilityNode does not expose accessibilityLiveRegion; cannot be observed at rendered NSH boundary";
+const HIDDEN_LABEL_UNSUPPORTED_REASON =
+  "NSH 0.9.0 test runner omits hidden nodes from AccessibilityNode; label cannot be observed while accessibilityElementsHidden is true";
 
 async function fetchState(app: App, disposedCheckIds: string[] = []): Promise<AppStateSnapshot> {
   const before = app.host.posts().length;
@@ -213,7 +213,10 @@ function assertAccessibilityTreeOnNativeApp(
   state: AppStateSnapshot,
   expectedTree: Record<string, ExpectedAccessibilityNode>,
   where: string,
-): void {
+  stepIdx: number,
+  unsupportedChecks: UnsupportedCheckReport[],
+): string[] {
+  const checkedAttrs: string[] = [];
   for (const [compId, expected] of Object.entries(expectedTree)) {
     const tid = `id:a2ui-conf-${compId}`;
     const nativeA11y = app.accessibility(tid);
@@ -238,20 +241,24 @@ function assertAccessibilityTreeOnNativeApp(
           );
         }
       }
+      checkedAttrs.push(`${compId}.hidden=true`);
     } else if (expected.hidden === false) {
       if (nativeA11y === null) {
         throw new Error(`${where}.${compId}.hidden: expected visible in NSH accessibility tree, got null`);
       }
+      checkedAttrs.push(`${compId}.hidden=false`);
     }
 
     if (expected.label !== undefined) {
       if (expected.hidden === true) {
-        // Hidden nodes are omitted from NSH's accessibility tree; verify applied label prop updated on mounted node.
-        if (diag.appliedA11yLabel !== expected.label) {
-          throw new Error(
-            `${where}.${compId}.label (hidden): expected applied label "${expected.label}", got "${String(diag.appliedA11yLabel)}"`,
-          );
-        }
+        // NSH 0.9.0 omits hidden elements from AccessibilityNode; report label check unsupported while hidden
+        // instead of reading resolved A2UI props back as a fake oracle.
+        unsupportedChecks.push({
+          step: stepIdx,
+          kind: "accessibilityHiddenLabel",
+          rules: [`${compId}.label=${expected.label}`],
+          reason: HIDDEN_LABEL_UNSUPPORTED_REASON,
+        });
       } else {
         if (!nativeA11y) {
           throw new Error(`${where}.${compId}.label: NSH accessibility node is null`);
@@ -263,6 +270,7 @@ function assertAccessibilityTreeOnNativeApp(
             `${where}.${compId}.label: expected "${expected.label}", got "${actualLabel}" (node=${JSON.stringify(nativeA11y)})`,
           );
         }
+        checkedAttrs.push(`${compId}.label`);
       }
     }
 
@@ -275,6 +283,7 @@ function assertAccessibilityTreeOnNativeApp(
           `${where}.${compId}.description: expected "${expected.description}", got "${String(nativeA11y.description)}"`,
         );
       }
+      checkedAttrs.push(`${compId}.description`);
     }
 
     if (expected.role !== undefined) {
@@ -284,6 +293,7 @@ function assertAccessibilityTreeOnNativeApp(
       if (nativeA11y.role !== expected.role) {
         throw new Error(`${where}.${compId}.role: expected "${expected.role}", got "${String(nativeA11y.role)}"`);
       }
+      checkedAttrs.push(`${compId}.role`);
     }
 
     if (expected.checked !== undefined) {
@@ -296,17 +306,21 @@ function assertAccessibilityTreeOnNativeApp(
           `${where}.${compId}.checked: expected ${expected.checked}, got ${String(nativeA11y.checked)}`,
         );
       }
+      checkedAttrs.push(`${compId}.checked`);
     }
 
     if (expected.live !== undefined) {
-      // NSH 0.9.0 accepts accessibilityLiveRegion on mounted elements; AccessibilityNode snapshots omit it.
-      if (diag.live !== expected.live) {
-        throw new Error(
-          `${where}.${compId}.live: expected applied accessibilityLiveRegion "${expected.live}", got "${String(diag.live)}"`,
-        );
-      }
+      // NSH 0.9.0 AccessibilityNode does not expose accessibilityLiveRegion, so we cannot observe it
+      // at the rendered NSH boundary; report it honestly as unsupported instead of reading resolved props.
+      unsupportedChecks.push({
+        step: stepIdx,
+        kind: "accessibilityLiveRegion",
+        rules: [`${compId}.live=${expected.live}`],
+        reason: LIVE_REGION_UNSUPPORTED_REASON,
+      });
     }
   }
+  return checkedAttrs;
 }
 
 async function performNativeUserInput(
@@ -377,6 +391,7 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
   for (const tc of adapterCases) {
     test(`core/adapter_conformance.yaml#${tc.name}`, async () => {
       const assertions: AssertionOutcome[] = [];
+      const unsupportedChecks: UnsupportedCheckReport[] = [];
       let app: App | null = null;
       try {
         app = await open("./App.tsx", {
@@ -542,11 +557,18 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           }
 
           if (step.expectAccessibilityTree) {
-            assertAccessibilityTreeOnNativeApp(app, state, step.expectAccessibilityTree, `step[${stepIdx}]`);
+            const checkedAttrs = assertAccessibilityTreeOnNativeApp(
+              app,
+              state,
+              step.expectAccessibilityTree,
+              `step[${stepIdx}]`,
+              stepIdx,
+              unsupportedChecks,
+            );
             assertions.push({
               kind: `step[${stepIdx}].accessibilityTree`,
               status: "passed",
-              detail: Object.keys(step.expectAccessibilityTree).join(","),
+              detail: checkedAttrs.join(","),
             });
           }
 
@@ -635,7 +657,7 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           case: tc.name,
           status: "passed",
           assertions,
-          unsupportedChecks: [],
+          unsupportedChecks,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -647,7 +669,7 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           status: "failed",
           error: msg,
           assertions,
-          unsupportedChecks: [],
+          unsupportedChecks,
         });
         throw err;
       }
@@ -688,16 +710,18 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
             });
           }
           if (step.assertions.accessibilityTree) {
-            assertAccessibilityTreeOnNativeApp(
+            const checkedAttrs = assertAccessibilityTreeOnNativeApp(
               app,
               state,
               step.assertions.accessibilityTree,
               `${tc.name}.step[${idx}]`,
+              idx,
+              unsupportedChecks,
             );
             assertions.push({
               kind: `step[${idx}].accessibilityTree`,
               status: "passed",
-              detail: Object.keys(step.assertions.accessibilityTree).join(","),
+              detail: checkedAttrs.join(","),
             });
           }
         }
@@ -727,4 +751,72 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
       }
     });
   }
+
+  test("strict-wire negative: rejects legacy bare accessibility before MessageProcessor normalizes it", async () => {
+    const legacyCaseMessages = (casesBundle as { legacyBareAccessibilityMessages?: unknown[] })
+      .legacyBareAccessibilityMessages;
+    expect(Array.isArray(legacyCaseMessages) && legacyCaseMessages.length > 0).toBe(true);
+
+    // 1. Pinned upstream createSurface carrying legacy bare `accessibility` must fail closed before normalization.
+    const app = await open("./App.tsx", {
+      ...VIEWPORT,
+      host: {
+        params: {
+          basicCatalogDoc,
+          extraCatalogs: [],
+        },
+        handlers: {
+          state: () => null,
+        },
+      },
+    });
+
+    await app.host.send("process_messages", legacyCaseMessages);
+    await app.wait(0);
+    const state1 = await fetchState(app);
+    expect(state1.errors.length).toBe(1);
+    expect(state1.errors[0]?.code).toBe("LEGACY_WIRE_KEY");
+    expect(String(state1.errors[0]?.message ?? "")).toContain("accessibility");
+    expect(state1.outbound.length).toBe(1);
+    expect((state1.outbound[0]?.error as Record<string, unknown> | undefined)?.code).toBe("LEGACY_WIRE_KEY");
+    expect(state1.hasAnySurface).toBe(false);
+    expect(state1.viewTree).toBeNull();
+    expect(app.accessibility("id:a2ui-conf-legacy_text")).toBeNull();
+    expect(app.layout("id:a2ui-conf-legacy_text")).toBeNull();
+
+    // 2. Also reject legacy bare `accessibility` on updateComponents after a valid canonical surface exists.
+    await app.host.send("process_messages", [
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "strict_surface",
+          catalogId: "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+          components: [
+            { id: "root", component: "Column", children: ["ok_text"] },
+            { id: "ok_text", component: "Text", text: "Canonical", "@accessibility": { label: "Canonical Label" } },
+          ],
+        },
+      },
+    ]);
+    await app.wait(0);
+    expect(app.accessibility("id:a2ui-conf-ok_text")?.label).toBe("Canonical Label");
+
+    await app.host.send("process_messages", [
+      {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "strict_surface",
+          components: [
+            { id: "ok_text", component: "Text", text: "Hijacked", accessibility: { label: "Legacy Override" } },
+          ],
+        },
+      },
+    ]);
+    await app.wait(0);
+    const state2 = await fetchState(app);
+    expect(state2.errors.length).toBe(1);
+    expect(state2.errors[0]?.code).toBe("LEGACY_WIRE_KEY");
+    expect(app.accessibility("id:a2ui-conf-ok_text")?.label).toBe("Canonical Label");
+    expect(app.texts()).not.toContain("Hijacked");
+  });
 });

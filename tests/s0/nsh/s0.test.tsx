@@ -66,9 +66,10 @@ describe("ADR-068 D8 S0 NSH Gates (hardened QuickJS)", () => {
     await app.type("id:a2ui-listcard1-note_in", "abc");
     expect(app.value("id:a2ui-listcard1-note_in")).toBe("abc");
 
-    // Swap rev 1 -> rev 2 without clicking a button that would steal focus
+    // Swap rev 1 -> rev 2 (also inserts a new sibling Text BEFORE the focused Input inside notes_col!)
     await app.host.send("swap_list_rev2");
     await app.waitFor("text:Rev 2 summary");
+    expect(app.shows("text:Inserted sibling banner")).toBe(true);
 
     // 1. Next row's Y coordinate and card height are preserved identically
     const cardAfter = app.layout("id:row-card");
@@ -79,7 +80,7 @@ describe("ADR-068 D8 S0 NSH Gates (hardened QuickJS)", () => {
     // 2. Active tab stays Notes
     expect(app.accessibility("role:tab[Notes]")?.selected).toBe(true);
 
-    // 3. Keyboard focus remained on the Input across the rev swap (typing goes straight into it)
+    // 3. Keyboard focus remained on the Input across rev swap + prior sibling insertion (typing goes straight into it)
     await app.keyboard.press("x");
     expect(app.value("id:a2ui-listcard1-note_in")).toBe("abcx");
     expect(app.shows("text:LIST_REV:3:blurs=0")).toBe(true);
@@ -138,6 +139,10 @@ describe("ADR-068 D8 S0 NSH Gates (hardened QuickJS)", () => {
     await app.host.send("check_fresh_advance");
     await app.waitFor("text:FRESH:reads=2:mountedRev=4:surface=domain1.r4");
     expect(app.texts()).toContain("142.8M");
+
+    // 4. upgrade_required suppresses repeated reads at the same projection rev, then allows reads when projection advances.
+    await app.host.send("check_upgrade_projection_reread");
+    await app.waitFor("text:UPGRADE_POLL:r1=1:r2=2:r3=3:inFlightCleared=true:mounted=3:cleared=true");
   });
 
   test("Gate 5 (Upgrade): unknown single domain block renders UpgradeRequired in place while fin-ui sibling renders", async () => {

@@ -25,7 +25,7 @@ const params = (host.params ?? {}) as unknown as ConformanceLaunchParams;
 const revTick = signal(0);
 const mounted = signal(true);
 const readerState = new ReaderStateStore();
-const diagnosticsRef: { current: NshAdapterDiagnostics | null } = { current: null };
+const diagnosticsRef: { current: (() => NshAdapterDiagnostics) | null } = { current: null };
 
 const session = new ConformanceSurfaceHost({
   basicCatalogDoc: params.basicCatalogDoc,
@@ -123,7 +123,7 @@ host.on("snapshot_state", (payload: unknown) => {
     disposed[id] = session.isNodeDisposed(id);
   }
   // Detect any open modal by checking mountedNodes for Modal content paths.
-  const diag = diagnosticsRef.current;
+  const diag = diagnosticsRef.current ? diagnosticsRef.current() : null;
   if (diag) {
     for (const info of Object.values(diag.mountedNodes)) {
       if (info.type === "Modal") {
@@ -144,6 +144,7 @@ host.on("snapshot_state", (payload: unknown) => {
     outbound: session.outbound,
     activeSubscriptions: session.activeSubscriptionCount,
     surfaceRemoved: !session.hasSurface("adapter_surface"),
+    hasAnySurface: session.surface !== null,
     themeAbsent: session.isThemeAbsent(),
     disposed,
   });
