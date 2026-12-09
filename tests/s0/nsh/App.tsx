@@ -38,6 +38,7 @@ import {
 import {
   A2uiNshSurface,
   type DomainComponentRenderer,
+  type NshAdapterDiagnostics,
 } from "../../../spike/renderer/nsh-adapter.tsx";
 
 // ---------------------------------------------------------------------------
@@ -308,13 +309,44 @@ const upgradeController = new SurfaceLifecycleController({
 upgradeController.applyReadEnvelope(domainHostItem.item.readForRenderer(upgradeController.supportedCatalogIds()), 1);
 
 // ---------------------------------------------------------------------------
+// Scene 5: keyed siblings: a revision inserts a sibling before a focused input and a repeated reference
+// ---------------------------------------------------------------------------
+const siblingComponents = (children: string[]) => [
+  { id: "root", component: "Column", children },
+  { id: "banner", component: "Text", text: "Inserted banner" },
+  { id: "tag", component: "Text", text: "Repeated tag" },
+  { id: "sib_in", component: "TextField", label: "Sibling note", value: { "@path": "/ui/sib" } },
+];
+const siblingHostItem = HostSurfaceItem.create(
+  makeHostConfig("sib1", "card"),
+  { components: siblingComponents(["tag", "tag", "sib_in"]), bindings: {} },
+  { sib: "" },
+);
+if (!siblingHostItem.ok) throw new Error(`siblingHostItem create failed: ${JSON.stringify(siblingHostItem.errors)}`);
+
+const siblingController = new SurfaceLifecycleController({
+  botId: "bot-a",
+  itemKey: "sib1",
+  catalogs: rendererCatalogsFull,
+  readerState,
+  profileEnabled: true,
+});
+siblingController.applyReadEnvelope(
+  siblingHostItem.item.readForRenderer(siblingController.supportedCatalogIds()),
+  1,
+);
+const siblingDiagnostics: { current: (() => NshAdapterDiagnostics) | null } = { current: null };
+
+// ---------------------------------------------------------------------------
 // Reactive signals driving scenes & diagnostics
 // ---------------------------------------------------------------------------
-const activeScene = signal<"domain" | "list" | "filter" | "upgrade">("domain");
+const activeScene = signal<"domain" | "list" | "filter" | "upgrade" | "siblings">("domain");
 const domainTick = signal(0);
 const listTick = signal(0);
 const filterTick = signal(0);
 const upgradeTick = signal(0);
+const siblingTick = signal(0);
+const siblingKeys = signal("");
 const blurCount = signal(0);
 const statusLine = signal("ready");
 const printSummary = signal("");
@@ -342,7 +374,7 @@ updatePrintSummary();
 
 // Host events from nsh/test drive rev swaps & lifecycle checks without stealing keyboard focus!
 host.on("scene", (name: unknown) => {
-  activeScene.set(name as "domain" | "list" | "filter" | "upgrade");
+  activeScene.set(name as "domain" | "list" | "filter" | "upgrade" | "siblings");
 });
 
 host.on("test_hardening", () => {
@@ -580,12 +612,36 @@ host.on("check_upgrade_projection_order", () => {
   );
 });
 
+host.on("swap_siblings_rev2", () => {
+  const cur = siblingHostItem.item.snapshot();
+  const editRes = siblingHostItem.item.edit({
+    baseRev: cur.rev,
+    submission: { components: siblingComponents(["banner", "tag", "tag", "sib_in"]), bindings: {} },
+  });
+  if (!editRes.ok) throw new Error(`sibling edit failed: ${JSON.stringify(editRes)}`);
+  siblingController.applyReadEnvelope(
+    siblingHostItem.item.readForRenderer(siblingController.supportedCatalogIds()),
+    editRes.rev,
+  );
+  siblingTick.update((n) => n + 1);
+  statusLine.set(`SIB_REV:${siblingController.mountedRev}:blurs=${blurCount()}`);
+});
+
+host.on("report_sibling_keys", () => {
+  const diag = siblingDiagnostics.current?.();
+  const entries = Object.values(diag?.mountedNodes ?? {})
+    .filter((n) => n.componentId === "tag" || n.componentId === "sib_in")
+    .map((n) => ({ componentId: n.componentId, renderKey: n.renderKey, viewId: n.viewId }));
+  siblingKeys.set(`SIBKEYS:${JSON.stringify(entries)}`);
+});
+
 function App() {
   return (
     <View class="flex-1 bg-background p-4 gap-3">
       <Text testID="status-line" class="text-xs text-muted-foreground">{statusLine()}</Text>
       <Text testID="print-summary" class="text-xs text-muted-foreground">{printSummary()}</Text>
       <Text testID="lifecycle-summary" class="text-xs text-muted-foreground">{lifecycleSummary()}</Text>
+      <Text testID="sibling-keys" class="text-xs text-muted-foreground">{siblingKeys()}</Text>
 
       <If when={activeScene() === "domain" && mountedDomain()}>
         <A2uiNshSurface
@@ -639,6 +695,19 @@ function App() {
           readerState={readerState}
           domainRenderers={domainRenderers}
           revTick={() => filterTick()}
+        />
+      </If>
+
+      <If when={activeScene() === "siblings"}>
+        <A2uiNshSurface
+          botId="bot-a"
+          itemKey="sib1"
+          controller={siblingController}
+          readerState={readerState}
+          domainRenderers={domainRenderers}
+          revTick={() => siblingTick()}
+          onInputBlur={() => blurCount.update((n) => n + 1)}
+          diagnosticsRef={siblingDiagnostics}
         />
       </If>
 
