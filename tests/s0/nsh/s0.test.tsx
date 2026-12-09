@@ -140,6 +140,18 @@ describe("ADR-068 D8 S0 NSH Gates (hardened QuickJS)", () => {
     expect(app.texts()).toContain("142.8M");
   });
 
+  test("Gate 4 (Upgrade projection revision): superseded completion is ignored; handled revision not re-read; advanced revision read once", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("check_upgrade_projection_order");
+    // Both completion orders leave projection 2's upgrade state, issue no read for handled projection 2,
+    // and exactly one read when the projection advances to 3.
+    await app.waitFor(
+      "text:UPGRADE_ORDER:" +
+        "reverse:missing=example/projection-2/v1:reads=1,2:advanced=1,2,3|" +
+        "forward:missing=example/projection-2/v1:reads=1,2:advanced=1,2,3",
+    );
+  });
+
   test("Gate 5 (Upgrade): unknown single domain block renders UpgradeRequired in place while fin-ui sibling renders", async () => {
     const app = await open("./App.tsx", DESKTOP);
     await app.host.send("scene", "upgrade");

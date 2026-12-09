@@ -27,6 +27,7 @@ import {
   type DomainComponentAdapter,
   type RegisteredCatalog,
 } from "../../../spike/host/index.ts";
+import type { RendererReadEnvelope } from "../../../spike/host/types.ts";
 import {
   buildCatalogFromJson,
   projectVisibleForPrint,
@@ -533,6 +534,49 @@ host.on("check_fresh_advance", () => {
   domainTick.update((n) => n + 1);
   lifecycleSummary.set(
     `FRESH:reads=${lifecycleReadCalls}:mountedRev=${domainController.mountedRev}:surface=${domainController.mountedSurfaceId}`,
+  );
+});
+
+// Upgrade projection revision: reads for projections 1 and 2 are both in flight when their upgrade_required
+// completions settle in `order`. Uses only the controller API that the polling renderer drives.
+function runUpgradeProjectionOrderProbe(order: "forward" | "reverse"): string {
+  const controller = new SurfaceLifecycleController({
+    botId: "bot-a",
+    itemKey: `upgrade-order-${order}`,
+    catalogs: rendererCatalogsFinOnly,
+    readerState,
+    profileEnabled: true,
+  });
+  const reads: number[] = [];
+  const poll = (projectionRev: number) => {
+    if (!controller.shouldReadForProjection(projectionRev)) return;
+    controller.markReadRequested(projectionRev);
+    reads.push(projectionRev);
+  };
+  const upgradeFor = (projectionRev: number): RendererReadEnvelope => ({
+    kind: "upgrade_required",
+    scope: "envelope",
+    reason: "unknown_item_catalog",
+    missingCatalogIds: [`example/projection-${projectionRev}/v1`],
+  });
+
+  poll(1);
+  poll(2);
+  const completionOrder = order === "reverse" ? [2, 1] : [1, 2];
+  for (const projectionRev of completionOrder) {
+    controller.applyReadEnvelope(upgradeFor(projectionRev), projectionRev);
+  }
+  const missing = controller.upgradeRequired?.missingCatalogIds.join(",") ?? "none";
+  poll(2);
+  poll(2);
+  const readsAtHandled = reads.join(",");
+  poll(3);
+  return `${order}:missing=${missing}:reads=${readsAtHandled}:advanced=${reads.join(",")}`;
+}
+
+host.on("check_upgrade_projection_order", () => {
+  lifecycleSummary.set(
+    `UPGRADE_ORDER:${runUpgradeProjectionOrderProbe("reverse")}|${runUpgradeProjectionOrderProbe("forward")}`,
   );
 });
 
