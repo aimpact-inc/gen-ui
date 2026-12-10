@@ -122,7 +122,14 @@ export type OutboundMessage =
     }
   | { readonly version: "1.0"; readonly error: SurfaceError };
 
-export type OutboundMessageListener = (message: OutboundMessage) => void;
+export interface OutboundTransportMetadata {
+  readonly a2uiRendererDataModel: {
+    readonly version: "1.0";
+    readonly surfaces: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  };
+}
+
+export type OutboundMessageListener = (message: OutboundMessage, metadata?: OutboundTransportMetadata) => void;
 
 export interface ValidationConfig {
   readonly allowOrphanComponents?: boolean;

@@ -11,6 +11,7 @@ import {
   type ComponentNode,
   type FunctionImplementation,
   type OutboundMessage,
+  type OutboundMessageListener,
   type RendererDiagnostic,
 } from "../../src/index.ts";
 import { createBasicCatalogFunctions } from "../../src/renderer/core/basic-functions.ts";
@@ -24,7 +25,7 @@ function makeBasicRuntime(options?: {
   extraFunctions?: readonly FunctionImplementation[];
   extraCatalogs?: ReadonlyArray<{ definition: Record<string, unknown>; functions?: readonly FunctionImplementation[] }>;
   onAction?: (action: ActionPayload) => void;
-  outboundListener?: (msg: OutboundMessage) => void;
+  outboundListener?: OutboundMessageListener;
 }) {
   const registry = new CatalogRegistry();
   const components = Object.fromEntries(
@@ -333,6 +334,32 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
       ] }],
     } }]);
     expect(runtime.root("s_checks")?.props.validationErrors).toEqual(["failed check", "fallback"]);
+  });
+
+  test("outboundListener carries action and surface error envelopes with opted-in transport data", () => {
+    const outbound: OutboundMessage[] = [];
+    const metadata: unknown[] = [];
+    const actions: ActionPayload[] = [];
+    const { runtime } = makeBasicRuntime({
+      onAction: (action) => actions.push(action),
+      outboundListener: (message, transport) => { outbound.push(message); metadata.push(transport); },
+    });
+    runtime.process([{ version: "1.0", createSurface: {
+      surfaceId: "s_outbound", catalogId: BASIC_ID, sendDataModel: true, dataModel: { draft: "Ada" },
+      components: [
+        { id: "root", component: "Button", child: "label", action: { event: { name: "submit" } } },
+        { id: "label", component: "Text", text: "Submit" },
+      ],
+    } }]);
+    runtime.invokeAction("s_outbound", "root", "action", { metadata: { extensions: { com_test: true } } });
+    expect(actions).toHaveLength(1);
+    expect(outbound).toEqual([{ version: "1.0", action: actions[0] }]);
+    runtime.surface("s_outbound")?.dataModel.set("/draft", "edited");
+    runtime.invokeAction("s_outbound", "root", "action", { metadata: { invalid: true } });
+    expect(outbound[1]).toMatchObject({ version: "1.0", error: { code: "VALIDATION_FAILED", surfaceId: "s_outbound" } });
+    expect(metadata).toEqual(["Ada", "edited"].map((draft) => ({
+      a2uiRendererDataModel: { version: "1.0", surfaces: { s_outbound: { draft } } },
+    })));
   });
 
   test("deleting a surface invalidates its revision and settles pending actions", async () => {

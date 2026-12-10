@@ -7,6 +7,7 @@ import {
   isPlainObject,
   type CompiledCatalog,
   type FunctionContext,
+  type OutboundMessage,
   type OutboundMessageListener,
   type SurfaceError,
 } from "./types.ts";
@@ -58,8 +59,34 @@ export class MessageEngine {
     return Array.from(this.#surfaces.keys());
   }
 
-  processMessages(messages: readonly unknown[]): Record<string, unknown>[] {
-    const errors: Record<string, unknown>[] = [];
+  send(message: OutboundMessage, surface?: ManagedSurface): void {
+    if (!this.#outboundListener) return;
+    const data = surface?.sendDataModel ? surface.dataModel.get("/") : undefined;
+    const metadata = surface && isPlainObject(data) ? {
+      a2uiRendererDataModel: { version: "1.0" as const, surfaces: { [surface.id]: data } },
+    } : undefined;
+    try {
+      const result: unknown = this.#outboundListener(message, metadata);
+      if (result instanceof Promise) result.catch(() => {});
+    } catch {
+      // Transport failures do not interrupt the renderer's local lifecycle.
+    }
+  }
+
+  sendError(error: SurfaceError, surface?: ManagedSurface): void {
+    const { surfaceId = surface?.id, functionCallId, code, message, path } = error;
+    const validation = code === "VALIDATION_FAILED" || code === "UNALLOWED_PARENT" || code === "UNALLOWED_CHILD";
+    if (validation && surfaceId !== undefined) {
+      this.send(errorEnvelope({ code, message, surfaceId, path: path ?? "/" }), surface);
+    } else if (!validation && functionCallId !== undefined) {
+      this.send(errorEnvelope({ code, message, functionCallId, ...(path !== undefined ? { path } : {}) }), surface);
+    } else if (!validation && surfaceId !== undefined) {
+      this.send(errorEnvelope({ code, message, surfaceId, ...(path !== undefined ? { path } : {}) }), surface);
+    }
+  }
+
+  processMessages(messages: readonly unknown[]): readonly ErrorEnvelope[] {
+    const errors: ErrorEnvelope[] = [];
     for (let i = 0; i < messages.length; i += 1) {
       const msg = messages[i];
       if (!isPlainObject(msg) || msg.version !== "1.0") {
@@ -83,10 +110,14 @@ export class MessageEngine {
         errors.push(errorEnvelope({ code: "VALIDATION_FAILED", message: "Unknown A2UI v1.0 message operation." }));
       }
     }
+    for (const { error } of errors) {
+      const surface = error.surfaceId === undefined ? undefined : this.#surfaces.get(error.surfaceId);
+      this.sendError(error, surface);
+    }
     return errors;
   }
 
-  #handleCreateSurface(raw: unknown, errors: Record<string, unknown>[]): void {
+  #handleCreateSurface(raw: unknown, errors: ErrorEnvelope[]): void {
     if (!isPlainObject(raw) || typeof raw.surfaceId !== "string" || raw.surfaceId.length === 0) {
       errors.push(errorEnvelope({ code: "VALIDATION_FAILED", message: "createSurface requires a non-empty string surfaceId." }));
       return;
@@ -136,7 +167,7 @@ export class MessageEngine {
     this.onSurfaceCreated.emit(surface);
   }
 
-  #handleUpdateComponents(raw: unknown, errors: Record<string, unknown>[]): void {
+  #handleUpdateComponents(raw: unknown, errors: ErrorEnvelope[]): void {
     if (!isPlainObject(raw) || typeof raw.surfaceId !== "string" || !Array.isArray(raw.components)) {
       errors.push(errorEnvelope({ code: "VALIDATION_FAILED", message: "updateComponents requires surfaceId and components array." }));
       return;
@@ -155,7 +186,7 @@ export class MessageEngine {
     surface.setComponents(raw.components as ComponentInstance[]);
   }
 
-  #handleUpdateDataModel(raw: unknown, errors: Record<string, unknown>[]): void {
+  #handleUpdateDataModel(raw: unknown, errors: ErrorEnvelope[]): void {
     if (!isPlainObject(raw) || typeof raw.surfaceId !== "string" || !("value" in raw)) {
       errors.push(errorEnvelope({ code: "VALIDATION_FAILED", message: "updateDataModel requires surfaceId and value." }));
       return;
@@ -181,7 +212,7 @@ export class MessageEngine {
     }
   }
 
-  #handleDeleteSurface(raw: unknown, errors: Record<string, unknown>[]): void {
+  #handleDeleteSurface(raw: unknown, errors: ErrorEnvelope[]): void {
     if (!isPlainObject(raw) || typeof raw.surfaceId !== "string") {
       errors.push(errorEnvelope({ code: "VALIDATION_FAILED", message: "deleteSurface requires a string surfaceId." }));
       return;
@@ -207,7 +238,7 @@ export class MessageEngine {
     this.onSurfaceDeleted.emit(raw.surfaceId);
   }
 
-  #handleCallRendererFunction(raw: unknown, errors: Record<string, unknown>[]): void {
+  #handleCallRendererFunction(raw: unknown, errors: ErrorEnvelope[]): void {
     if (!isPlainObject(raw) || typeof raw.functionCallId !== "string" || raw.functionCallId.length === 0) {
       errors.push(errorEnvelope({ code: "INVALID_FUNCTION_CALL", message: "callRendererFunction requires functionCallId." }));
       return;
@@ -221,7 +252,6 @@ export class MessageEngine {
         message: "callRendererFunction requires callFunction with '@call' and 'catalogId'.",
       };
       errors.push(errorEnvelope(err));
-      this.#outboundListener?.({ version: "1.0", error: err });
       return;
     }
     if (callFn.args !== undefined && !isPlainObject(callFn.args)) {
@@ -231,18 +261,17 @@ export class MessageEngine {
         message: "callRendererFunction callFunction.args must be an object.",
       };
       errors.push(errorEnvelope(err));
-      this.#outboundListener?.({ version: "1.0", error: err });
       return;
     }
 
+    let surface: ManagedSurface | undefined;
     const sendResponseError = (code: string, message: string) => {
-      this.#outboundListener?.({
+      this.send({
         version: "1.0",
         rendererFunctionResponse: { functionCallId, error: { code, message } },
-      });
+      }, surface);
     };
 
-    let surface: ManagedSurface | undefined;
     if (raw.surfaceId !== undefined) {
       if (typeof raw.surfaceId !== "string" || !this.#surfaces.has(raw.surfaceId)) {
         sendResponseError("INVALID_FUNCTION_CALL", `Surface not found: ${String(raw.surfaceId)}`);
@@ -293,10 +322,10 @@ export class MessageEngine {
 
     try {
       const value = compiledFn.implementation.execute((callFn.args as Record<string, unknown>) ?? {}, fnContext);
-      this.#outboundListener?.({
+      this.send({
         version: "1.0",
         rendererFunctionResponse: { functionCallId, value: value === undefined ? null : value },
-      });
+      }, surface);
     } catch (err) {
       sendResponseError("EXECUTION_ERROR", err instanceof Error ? err.message : String(err));
     }
@@ -350,14 +379,14 @@ export class MessageEngine {
     };
     this.#pendingCalls.set(functionCallId, pending);
 
-    this.#outboundListener?.({
+    this.send({
       version: "1.0",
       callAgentFunction: {
         surfaceId: surface.id,
         functionCallId,
         callFunction: call,
       },
-    });
+    }, surface);
 
     return {
       functionCallId,
@@ -370,6 +399,8 @@ export class MessageEngine {
   }
 }
 
-function errorEnvelope(error: SurfaceError): Record<string, unknown> {
+type ErrorEnvelope = Extract<OutboundMessage, { error: SurfaceError }>;
+
+function errorEnvelope(error: SurfaceError): ErrorEnvelope {
   return { version: "1.0", error };
 }

@@ -103,11 +103,6 @@ export class ConformanceSession {
       surface.onError.subscribe((err) => {
         const surfaceId = err.surfaceId ?? surface.id;
         this.errors.push({ code: err.code, message: err.message, surfaceId, ...(err.path !== undefined ? { path: err.path } : {}) });
-        const payload: Record<string, unknown> = { code: err.code, message: err.message };
-        if (err.functionCallId !== undefined) payload.functionCallId = err.functionCallId;
-        else payload.surfaceId = surfaceId;
-        if (err.path !== undefined) payload.path = err.path;
-        this.outbound.push({ version: "1.0", error: payload });
       });
       surface.onAction.subscribe((action) => {
         this.actions.push({
@@ -116,16 +111,6 @@ export class ConformanceSession {
           sourceComponentId: action.sourceComponentId,
           context: action.context ?? {},
         });
-        const payload: Record<string, unknown> = {
-          name: action.name,
-          surfaceId: action.surfaceId,
-          sourceComponentId: action.sourceComponentId,
-          timestamp: action.timestamp,
-          context: action.context ?? {},
-        };
-        if (action.userMessage !== undefined) payload.userMessage = action.userMessage;
-        if (action.metadata !== undefined) payload.metadata = action.metadata;
-        this.outbound.push({ version: "1.0", action: payload });
       });
     });
     this.runtime.onSurfaceDeleted((id) => {

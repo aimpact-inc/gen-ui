@@ -21,7 +21,7 @@ export interface SurfaceRuntimeOptions {
   readonly profile: boolean;
   readonly diagnostics: DiagnosticsSink;
   readonly onAction?: (action: ActionPayload) => void;
-  /** Outbound renderer messages (`callAgentFunction`, `rendererFunctionResponse`, errors); without it they are not sent. */
+  /** Sends renderer messages and transport metadata for surfaces that opt in to data model synchronization. */
   readonly outboundListener?: OutboundMessageListener;
   readonly validationConfig?: ValidationConfig;
 }
@@ -93,7 +93,7 @@ export class SurfaceRuntime {
       }
     }
     this.#processing = true;
-    let errors: readonly Record<string, unknown>[];
+    let errors: ReturnType<MessageEngine["processMessages"]>;
     try {
       errors = this.#engine.processMessages(messages);
     } finally {
@@ -103,14 +103,13 @@ export class SurfaceRuntime {
     for (const mounted of this.#mounted.values()) {
       if (!mounted.resolver) this.#resolverOf(mounted).root();
     }
-    for (const message of errors) {
-      const error = (message.error ?? {}) as Record<string, unknown>;
+    for (const { error } of errors) {
       this.#options.diagnostics({
         kind: "a2ui_error",
-        surfaceId: typeof error.surfaceId === "string" ? error.surfaceId : undefined,
-        code: String(error.code),
-        message: String(error.message),
-        ...(typeof error.path === "string" ? { path: error.path } : {}),
+        surfaceId: error.surfaceId,
+        code: error.code,
+        message: error.message,
+        ...(error.path !== undefined ? { path: error.path } : {}),
       });
     }
     this.#notify();
@@ -203,12 +202,13 @@ export class SurfaceRuntime {
           message: error.message,
           ...(error.path !== undefined ? { path: error.path } : {}),
         });
+        this.#engine.sendError(error, surface);
+      }),
+      surface.onAction.subscribe((action) => {
+        this.#engine.send({ version: "1.0", action }, surface);
+        this.#options.onAction?.(action);
       }),
     );
-    if (this.#options.onAction) {
-      const onAction = this.#options.onAction;
-      subscriptions.push(surface.onAction.subscribe((action) => onAction(action)));
-    }
     if (this.#options.profile) this.#guardHostPaths(surface);
     this.#mounted.set(surface.id, { surface, resolver: null, subscriptions });
   }
