@@ -52,12 +52,12 @@ export function runHostlessSurfaceRuntimeSuite(
   const BASIC_ID = fixtures.basicCatalog.catalogId;
   const STD_ID = fixtures.standardCatalog.catalogId;
 
-  function makeSession() {
+  function makeSession(profile = false) {
     const diagnostics: RendererDiagnostic[] = [];
     const registry = buildRegistry([fixtures.basicCatalog, fixtures.standardCatalog]);
     const runtime = new SurfaceRuntime({
       registry,
-      profile: false,
+      profile,
       diagnostics: (d) => diagnostics.push(d),
     });
     const hostless = createHostlessRuntime(runtime, {
@@ -268,6 +268,54 @@ export function runHostlessSurfaceRuntimeSuite(
       `literal dataModel path must be stored unchanged, got ${JSON.stringify(surface.dataModel.get("/document/path"))}`,
     );
     parityLog.push("hlrt:literal_dataModel_path=>ok");
+  });
+
+  runCase("hostless.surface_runtime.does_not_commit_validator_state_when_profile_preflight_rejects", () => {
+    const { runtime, hostless, diagnostics } = makeSession(true);
+    const rejected = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_profile_dm",
+          catalogId: BASIC_ID,
+          sendDataModel: true,
+          components: [{ id: "root", component: "Text", text: "Hello" }],
+        },
+      },
+    ]);
+    assert(!rejected.ok && !rejected.admitted, "profile preflight rejection must not mark batch ok");
+    assert(
+      rejected.runtimeErrors.some(
+        (e) => (e.error as { code?: unknown } | undefined)?.code === "PROFILE_SEND_DATA_MODEL",
+      ),
+      `expected PROFILE_SEND_DATA_MODEL runtime error, got ${JSON.stringify(rejected.runtimeErrors)}`,
+    );
+    assert(
+      diagnostics.some((d) => d.kind === "a2ui_error" && d.code === "PROFILE_SEND_DATA_MODEL"),
+      "expected PROFILE_SEND_DATA_MODEL diagnostic",
+    );
+    assert(runtime.surface("s_profile_dm") === undefined, "SurfaceRuntime must mount nothing on preflight reject");
+    assert(
+      !hostless.admission.hasSurface("s_profile_dm"),
+      "validator must not retain surfaceId when renderer profile preflight rejects batch",
+    );
+
+    const retry = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_profile_dm",
+          catalogId: BASIC_ID,
+          sendDataModel: false,
+          components: [{ id: "root", component: "Text", text: "Hello" }],
+        },
+      },
+    ]);
+    assert(retry.ok && retry.admitted, `corrected retry must succeed: ${JSON.stringify(retry)}`);
+    assert(retry.runtimeErrors.length === 0, `unexpected retry runtimeErrors: ${JSON.stringify(retry.runtimeErrors)}`);
+    assert(runtime.surface("s_profile_dm") !== undefined, "retried surface should mount on SurfaceRuntime");
+    assert(hostless.admission.hasSurface("s_profile_dm"), "retried surface should now be committed in validator");
+    parityLog.push("hlrt:profile_preflight_rollback=>ok");
   });
 
   runCase("hostless.surface_runtime.rejects_renderer_only_agent_rpc_before_mount", () => {

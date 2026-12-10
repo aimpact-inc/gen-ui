@@ -472,6 +472,54 @@ export function runHostlessAndTestkitSuite(
     parityLog.push("hl:rpc_agent_ok=>ok");
   });
 
+  runCase("hostless.does_not_commit_state_when_renderer_profile_preflight_rejects", () => {
+    const calls: unknown[][] = [];
+    const target: HostlessRuntimeTarget = {
+      process(messages) {
+        calls.push([...messages]);
+        for (const msg of messages) {
+          const cs = (msg as { createSurface?: { surfaceId?: string; sendDataModel?: boolean } }).createSurface;
+          if (cs?.sendDataModel === true) {
+            return [
+              {
+                version: "1.0",
+                error: {
+                  code: "PROFILE_SEND_DATA_MODEL",
+                  surfaceId: cs.surfaceId,
+                  message: "sendDataModel must be false under the Host binding profile",
+                },
+              },
+            ];
+          }
+        }
+        return [];
+      },
+    };
+    const wrapped = createHostlessRuntime(target, {
+      catalogs: [fixtures.basicCatalog, fixtures.standardCatalog],
+    });
+    const first = wrapped.process([
+      {
+        version: "1.0",
+        createSurface: { surfaceId: "s_prof", catalogId: BASIC_ID, sendDataModel: true },
+      },
+    ]);
+    assert(!first.ok && !first.admitted, "renderer profile preflight rejection must not return ok");
+    assert(first.runtimeErrors.length === 1, "renderer preflight error must be surfaced in runtimeErrors");
+    assert(!wrapped.admission.hasSurface("s_prof"), "validator must not commit surfaceId on renderer preflight reject");
+
+    const retry = wrapped.process([
+      {
+        version: "1.0",
+        createSurface: { surfaceId: "s_prof", catalogId: BASIC_ID, sendDataModel: false },
+      },
+    ]);
+    assert(retry.ok && retry.admitted, `retry after renderer preflight reject must succeed: ${JSON.stringify(retry)}`);
+    assert(wrapped.admission.hasSurface("s_prof"), "retried surface must commit in validator");
+    assert(calls.length === 2, "both batches should have reached target.process");
+    parityLog.push("hl:profile_preflight_rollback=>ok");
+  });
+
   runCase("testkit.registration.accepts_valid_catalogs_and_rejects_broken_d31", () => {
     for (const [label, doc] of [
       ["standard", fixtures.standardCatalog],

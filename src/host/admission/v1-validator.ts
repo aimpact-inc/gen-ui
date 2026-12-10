@@ -803,10 +803,16 @@ export class A2uiV1MessageValidator {
     return Array.from(s.components.keys());
   }
 
-  validateMessages(
+  /**
+   * Validates `messages` purely against a cloned surface snapshot without committing state.
+   * Call `commit()` only after any downstream renderer whole-batch preflight accepts the batch.
+   */
+  prepareMessages(
     messages: unknown,
     callConfig?: ValidationConfig,
-  ): { readonly ok: true } | { readonly ok: false; readonly errors: A2uiMessageValidationError[] } {
+  ):
+    | { readonly ok: true; readonly commit: () => void }
+    | { readonly ok: false; readonly errors: A2uiMessageValidationError[] } {
     // Per A2UI v1.0: omitted rules inside a per-call ValidationConfig default to strict.
     const cfg: ValidationConfig = callConfig
       ? { ...STRICT_VALIDATION_CONFIG, ...callConfig }
@@ -927,7 +933,21 @@ export class A2uiV1MessageValidator {
     if (errors.length > 0) {
       return { ok: false, errors };
     }
-    this.#surfaces = workingSurfaces;
+    return {
+      ok: true,
+      commit: () => {
+        this.#surfaces = workingSurfaces;
+      },
+    };
+  }
+
+  validateMessages(
+    messages: unknown,
+    callConfig?: ValidationConfig,
+  ): { readonly ok: true } | { readonly ok: false; readonly errors: A2uiMessageValidationError[] } {
+    const res = this.prepareMessages(messages, callConfig);
+    if (!res.ok) return res;
+    res.commit();
     return { ok: true };
   }
 

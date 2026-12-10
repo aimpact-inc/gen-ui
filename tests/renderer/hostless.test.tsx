@@ -14,7 +14,7 @@ import {
 
 const stub: ComponentImplementation = { render: () => null as never };
 
-function makeHostlessSession() {
+function makeHostlessSession(profile = false) {
   const catalogs = [
     basicCatalogJson as unknown as CatalogDefinition,
     standardCatalogJson as unknown as CatalogDefinition,
@@ -29,7 +29,7 @@ function makeHostlessSession() {
   const diagnostics: RendererDiagnostic[] = [];
   const runtime = new SurfaceRuntime({
     registry,
-    profile: false,
+    profile,
     diagnostics: (d) => diagnostics.push(d),
   });
   const hostless = createHostlessRuntime(runtime, {
@@ -255,6 +255,41 @@ describe("hostless pre-mount A2UI v1.0 admission through the public renderer ent
     expect(res.ok).toBe(true);
     expect(res.runtimeErrors).toEqual([]);
     expect(runtime.surface("hl_literal_dm")?.dataModel.get("/document/path")).toBe("/api/constructor");
+  });
+
+  test("does not commit validator surface state when SurfaceRuntime profile preflight rejects sendDataModel", () => {
+    const { runtime, hostless } = makeHostlessSession(true);
+    const rejected = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "hl_prof_dm",
+          catalogId: BASIC_ID,
+          sendDataModel: true,
+          components: [{ id: "root", component: "Text", text: "Hello" }],
+        },
+      },
+    ]);
+    expect(rejected.ok).toBe(false);
+    expect(rejected.runtimeErrors.length).toBeGreaterThan(0);
+    expect(runtime.surface("hl_prof_dm")).toBeUndefined();
+    expect(hostless.admission.hasSurface("hl_prof_dm")).toBe(false);
+
+    const retry = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "hl_prof_dm",
+          catalogId: BASIC_ID,
+          sendDataModel: false,
+          components: [{ id: "root", component: "Text", text: "Hello" }],
+        },
+      },
+    ]);
+    expect(retry.ok).toBe(true);
+    expect(retry.runtimeErrors).toEqual([]);
+    expect(runtime.surface("hl_prof_dm")).toBeDefined();
+    expect(hostless.admission.hasSurface("hl_prof_dm")).toBe(true);
   });
 
   test("admits and mounts a canonical A2UI v1.0 batch", () => {

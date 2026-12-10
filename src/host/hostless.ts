@@ -55,8 +55,38 @@ export type HostlessProcessResult =
       readonly ok: false;
       readonly admitted: false;
       readonly errors: readonly A2uiMessageValidationError[];
-      readonly runtimeErrors: readonly [];
+      readonly runtimeErrors: readonly Record<string, unknown>[];
     };
+
+function didRendererRejectWholeBatch(
+  messages: readonly Record<string, unknown>[],
+  runtimeErrors: readonly Record<string, unknown>[],
+  target: HostlessRuntimeTarget,
+  preExistingDeletedSurfaceIds: readonly string[],
+): boolean {
+  if (runtimeErrors.length === 0) return false;
+  for (const errMsg of runtimeErrors) {
+    const inner = (errMsg as { error?: { code?: unknown } }).error;
+    if (inner?.code === "PROFILE_SEND_DATA_MODEL") {
+      return true;
+    }
+  }
+  if (typeof target.surface === "function") {
+    const createdIds: string[] = [];
+    for (const msg of messages) {
+      const cs = msg.createSurface as { surfaceId?: unknown } | undefined;
+      if (cs && typeof cs.surfaceId === "string") createdIds.push(cs.surfaceId);
+    }
+    if (createdIds.length > 0 || preExistingDeletedSurfaceIds.length > 0) {
+      const noneCreated = createdIds.every((id) => target.surface!(id) === undefined);
+      const noneDeleted = preExistingDeletedSurfaceIds.every((id) => target.surface!(id) !== undefined);
+      if (noneCreated && noneDeleted) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 function normalizeCatalogMap(
   catalogs: ReadonlyMap<string, RegisteredCatalog> | readonly CatalogDefinition[],
@@ -110,18 +140,19 @@ export class HostlessAdmission {
   }
 
   /**
-   * Validates `input` whole before calling `target.process`. Rejected batches never reach
-   * the renderer and never mount or mutate a surface.
+   * Validates `input` whole before calling `target.process` and commits validator surface state
+   * only after the renderer's whole-batch preflight accepts the batch. Rejected batches never
+   * mount, mutate, or leak surface IDs into validator state.
    */
   process(
     target: HostlessRuntimeTarget,
     input: unknown,
     callConfig?: ValidationConfig,
   ): HostlessProcessResult {
-    const validated = this.validate(input, callConfig);
-    if (!validated.ok) {
+    const prepared = this.#validator.prepareMessages(input, callConfig);
+    if (!prepared.ok) {
       if (this.#diagnostics) {
-        for (const err of validated.errors) {
+        for (const err of prepared.errors) {
           this.#diagnostics({
             kind: "a2ui_error",
             ...(err.surfaceId !== undefined ? { surfaceId: err.surfaceId } : {}),
@@ -131,9 +162,23 @@ export class HostlessAdmission {
           });
         }
       }
-      return { ok: false, admitted: false, errors: validated.errors, runtimeErrors: [] };
+      return { ok: false, admitted: false, errors: prepared.errors, runtimeErrors: [] };
     }
-    const runtimeErrors = target.process(validated.messages);
+    const messages = input as readonly Record<string, unknown>[];
+    const preExistingDeletedSurfaceIds: string[] = [];
+    if (typeof target.surface === "function") {
+      for (const msg of messages) {
+        const ds = msg.deleteSurface as { surfaceId?: unknown } | undefined;
+        if (ds && typeof ds.surfaceId === "string" && target.surface(ds.surfaceId) !== undefined) {
+          preExistingDeletedSurfaceIds.push(ds.surfaceId);
+        }
+      }
+    }
+    const runtimeErrors = target.process(messages);
+    if (didRendererRejectWholeBatch(messages, runtimeErrors, target, preExistingDeletedSurfaceIds)) {
+      return { ok: false, admitted: false, errors: [], runtimeErrors };
+    }
+    prepared.commit();
     return { ok: true, admitted: true, errors: [], runtimeErrors };
   }
 }
