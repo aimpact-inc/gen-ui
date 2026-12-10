@@ -276,7 +276,8 @@ function parseList(
   let i = from;
   while (i < lines.length) {
     const line = lines[i]!;
-    if (isBlank(line)) break;
+    // A thematic break or fence line ends the list before it could read as a sibling marker (`- - -`).
+    if (isBlank(line) || isLiteralLine(line)) break;
     const marker = indentOf(line.text) === baseIndent ? listMarker(line.text.slice(baseIndent)) : null;
     if (!marker || marker.ordered !== first.ordered || marker.delimiter !== first.delimiter) break;
     const contentIndent = baseIndent + marker.contentIndent;

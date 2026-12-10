@@ -109,6 +109,16 @@ describe("model-text parser (src/core/text)", () => {
     expect(md("- ```\n<b>\n```")).toEqual(rejectedAt(6));
   });
 
+  test("a thematic break after a list item, or after a nested item, ends the list and stays literal", () => {
+    const after = accepted("- a\n- - -");
+    expect(after.document.blocks).toEqual([
+      { type: "list", ordered: false, items: [{ children: [{ type: "paragraph", content: [{ type: "text", text: "a" }] }] }] },
+      { type: "paragraph", content: [{ type: "text", text: "- - -" }] },
+    ]);
+    expect(after.plainText).toBe("a\n\n- - -");
+    expect(accepted("- a\n  - b\n  - - -").plainText).toBe("a\n  b\n\n- - -");
+  });
+
   test("raw HTML is rejected with text_markup at its source offset", () => {
     expect(md("ok <span>9</span>")).toEqual(rejectedAt(3));
     // A backtick cannot open a code span across paragraphs, so the tag between them is raw HTML.
