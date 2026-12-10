@@ -100,9 +100,10 @@ function runCiPipefailCheck() {
     const tmpDir = mkdtempSync(join(tmpdir(), "gen-ui-ci-pipefail-"));
     try {
       const stubNpm = join(tmpDir, "npm");
+      const markerPath = join(tmpDir, "stub-ran");
       writeFileSync(
         stubNpm,
-        "#!/bin/sh\necho \"[stub] ParityFingerprint: SAME_FP\"\nexit 1\n",
+        `#!/bin/sh\necho ran > "${markerPath}"\necho "[stub] ParityFingerprint: SAME_FP"\nexit 42\n`,
         "utf8",
       );
       chmodSync(stubNpm, 0o755);
@@ -111,9 +112,18 @@ function runCiPipefailCheck() {
         env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH ?? ""}` },
         encoding: "utf8",
       });
-      if (proc.status === 0) {
+      if (proc.error) {
+        throw new Error(`Failed to spawn bash for CI pipefail check: ${proc.error.message}`);
+      }
+      if (proc.signal !== null) {
+        throw new Error(`CI pipefail check terminated by signal ${proc.signal}`);
+      }
+      if (!existsSync(markerPath)) {
+        throw new Error("Stub npm did not execute during host-admission CI pipefail check");
+      }
+      if (proc.status !== 42) {
         throw new Error(
-          "host-admission CI step exited 0 despite nonzero host runner exit with matching ParityFingerprint (missing pipefail)",
+          `host-admission CI step exited ${String(proc.status)} instead of propagating stub exit 42 (missing pipefail)`,
         );
       }
     } finally {

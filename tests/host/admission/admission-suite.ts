@@ -1121,6 +1121,8 @@ export async function runAdmissionSuite(
       "https://example.com/%20ok?q=1&b=%2F#f%201",
       "https://[::1]:8080/a",
       "https://[::ffff:192.0.2.128]/test",
+      "https://[v1.foo]/",
+      "https://[V1.foo]/",
       "mailto:user@example.com",
       "urn:isbn:0451450523",
     ]) {
@@ -1144,6 +1146,14 @@ export async function runAdmissionSuite(
           properties: {
             component: { const: "Box" },
             child: { $ref: "#/$defs/LocalChild" },
+          },
+          required: ["component"],
+        },
+        DirectBox: {
+          type: "object",
+          properties: {
+            component: { const: "DirectBox" },
+            child: { $ref: "common_types.json#/$defs/Child" },
           },
           required: ["component"],
         },
@@ -1176,12 +1186,16 @@ export async function runAdmissionSuite(
       const id = i === 0 ? "root" : `n${i}`;
       chain6000.push(
         i < 5999
-          ? { id, component: "Box", child: `n${i + 1}` }
-          : { id, component: "Box" },
+          ? { id, component: "DirectBox", child: `n${i + 1}` }
+          : { id, component: "DirectBox" },
       );
     }
     const chain6000Res = admitModelSubmission({ components: chain6000 }, localChildOpts);
     assertHasErrorCode(chain6000Res, "schema_invalid", "topo_6000_node_chain_iterative", parityLog);
+    assert(
+      !chain6000Res.ok && chain6000Res.errors.some((e) => /depth/i.test(e.message)),
+      `6,000-node direct Child chain must fail with a depth error, got ${JSON.stringify(chain6000Res)}`,
+    );
   });
 
   // ---------------------------------------------------------------------------

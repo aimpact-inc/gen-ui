@@ -495,7 +495,7 @@ const RFC3986_PATH_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*$/;
 const RFC3986_QUERY_FRAG_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*$/;
 const RFC3986_IPV4_OCTET_RE = /^(?:0|[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])$/;
 const RFC3986_IPV6_H16_RE = /^[0-9A-Fa-f]{1,4}$/;
-const RFC3986_IPVFUTURE_RE = /^v[0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+$/;
+const RFC3986_IPVFUTURE_RE = /^[vV][0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+$/;
 
 function isValidIPv4(addr: string): boolean {
   const octets = addr.split(".");
