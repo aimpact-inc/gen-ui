@@ -213,7 +213,7 @@ export function collectComponentTextFields(
       propKey,
       propKey,
       out,
-      def.textFormat[propKey] === "markdown-subset",
+      Object.hasOwn(def.textFormat, propKey) && def.textFormat[propKey] === "markdown-subset",
     );
   }
 

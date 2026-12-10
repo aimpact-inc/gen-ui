@@ -6,6 +6,7 @@ import {
 import { joinPointer } from "./pointer.ts";
 import {
   isPlainObject,
+  ownGet,
   type AdmissionError,
   type CatalogDefinition,
   type JsonSchema,
@@ -121,26 +122,29 @@ export function resolveSchemaRef(
   if (common) return common;
   if (ref.startsWith("#/$defs/")) {
     const defName = ref.slice("#/$defs/".length);
-    return (
-      catalog?.$defs?.[defName] ??
-      rootSchema?.$defs?.[defName] ??
-      BUILTIN_COMMON_DEFS[defName] ??
-      null
-    );
+    const hit =
+      ownGet(catalog?.$defs, defName) ??
+      ownGet(rootSchema?.$defs, defName) ??
+      ownGet(BUILTIN_COMMON_DEFS, defName);
+    return isPlainObject(hit) ? (hit as JsonSchema) : null;
   }
   if (ref.startsWith("#/components/")) {
     const compName = ref.slice("#/components/".length);
-    return catalog?.components?.[compName] ?? null;
+    const hit = ownGet(catalog?.components, compName);
+    return isPlainObject(hit) ? (hit as JsonSchema) : null;
   }
   if (ref.startsWith("#/functions/")) {
     const fnName = ref.slice("#/functions/".length);
-    return catalog?.functions?.[fnName] ?? null;
+    const hit = ownGet(catalog?.functions, fnName);
+    return isPlainObject(hit) ? (hit as JsonSchema) : null;
   }
   if (ref === "catalog.json#/$defs/anyComponent") {
-    return catalog?.$defs?.anyComponent ?? null;
+    const hit = ownGet(catalog?.$defs, "anyComponent");
+    return isPlainObject(hit) ? (hit as JsonSchema) : null;
   }
   if (ref === "catalog.json#/$defs/anyFunction") {
-    return catalog?.$defs?.anyFunction ?? null;
+    const hit = ownGet(catalog?.$defs, "anyFunction");
+    return isPlainObject(hit) ? (hit as JsonSchema) : null;
   }
   return null;
 }
@@ -963,7 +967,7 @@ export function validateCommonType(
   value: unknown,
   options: { readonly catalog?: CatalogDefinition; readonly pointer?: string } = {},
 ): AdmissionError[] {
-  const schema = BUILTIN_COMMON_DEFS[definitionName];
+  const schema = ownGet(BUILTIN_COMMON_DEFS, String(definitionName));
   if (!schema) {
     return [
       {
@@ -985,12 +989,12 @@ export function collectEffectiveProperties(
   catalog?: CatalogDefinition,
   seen = new Set<JsonSchema>(),
 ): { properties: Record<string, JsonSchema>; required: Set<string> } {
-  const properties: Record<string, JsonSchema> = {};
+  const properties: Record<string, JsonSchema> = Object.create(null);
   const required = new Set<string>();
-  if (seen.has(schema)) return { properties, required };
+  if (!isPlainObject(schema) || seen.has(schema)) return { properties, required };
   seen.add(schema);
 
-  if (schema.$ref) {
+  if (typeof schema.$ref === "string") {
     const target = resolveSchemaRef(schema.$ref, catalog);
     if (target) {
       const sub = collectEffectiveProperties(target, catalog, seen);
@@ -998,18 +1002,23 @@ export function collectEffectiveProperties(
       for (const r of sub.required) required.add(r);
     }
   }
-  if (schema.allOf) {
+  if (Array.isArray(schema.allOf)) {
     for (const branch of schema.allOf) {
+      if (!isPlainObject(branch)) continue;
       const sub = collectEffectiveProperties(branch, catalog, seen);
       Object.assign(properties, sub.properties);
       for (const r of sub.required) required.add(r);
     }
   }
-  if (schema.properties) {
-    Object.assign(properties, schema.properties);
+  if (isPlainObject(schema.properties)) {
+    for (const [k, v] of Object.entries(schema.properties)) {
+      if (isPlainObject(v)) properties[k] = v as JsonSchema;
+    }
   }
-  if (schema.required) {
-    for (const r of schema.required) required.add(r);
+  if (Array.isArray(schema.required)) {
+    for (const r of schema.required) {
+      if (typeof r === "string") required.add(r);
+    }
   }
   return { properties, required };
 }

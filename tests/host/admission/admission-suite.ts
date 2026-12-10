@@ -771,6 +771,160 @@ export async function runAdmissionSuite(
     });
     assertHasErrorCode(badBoundsCatalog, "schema_invalid", "subset_malformed_bounds", parityLog);
 
+    // Catalog validation gaps (PR #11 triggers: non-array allowedParents/Children, null allOf,
+    // prototype $ref names, explicit null caller/activation flags, own __proto__ in textFormat).
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/bad-allowed-parents/v1",
+        protocolVersion: "1.0",
+        components: {
+          Bad: {
+            type: "object",
+            allowedParents: 123 as unknown as string[],
+            properties: { component: { const: "Bad" } },
+            required: ["component"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "cat_allowed_parents_non_array",
+      parityLog,
+    );
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/bad-allowed-children/v1",
+        protocolVersion: "1.0",
+        components: {
+          Bad: {
+            type: "object",
+            allowedChildren: null as unknown as string[],
+            properties: { component: { const: "Bad" } },
+            required: ["component"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "cat_allowed_children_null",
+      parityLog,
+    );
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/bad-allof-null/v1",
+        protocolVersion: "1.0",
+        components: {
+          Bad: {
+            type: "object",
+            allOf: [null as unknown as JsonSchema],
+            properties: { component: { const: "Bad" } },
+            required: ["component"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "cat_allof_null_member",
+      parityLog,
+    );
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/bad-proto-ref/v1",
+        protocolVersion: "1.0",
+        components: {
+          Bad: {
+            type: "object",
+            properties: {
+              component: { const: "Bad" },
+              x: { $ref: "common_types.json#/$defs/constructor" },
+            },
+            required: ["component"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "cat_proto_common_ref",
+      parityLog,
+    );
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/bad-proto-local-ref/v1",
+        protocolVersion: "1.0",
+        $defs: {},
+        components: {
+          Bad: {
+            type: "object",
+            properties: {
+              component: { const: "Bad" },
+              x: { $ref: "#/$defs/toString" },
+            },
+            required: ["component"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "cat_proto_local_ref",
+      parityLog,
+    );
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/bad-null-caller/v1",
+        protocolVersion: "1.0",
+        components: {},
+        functions: {
+          ping: {
+            type: "object",
+            returnType: "boolean",
+            allowedCallers: null as unknown as "rendererOnly",
+            properties: { "@call": { const: "ping" } },
+            required: ["@call"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "cat_null_allowed_callers",
+      parityLog,
+    );
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/bad-null-activation/v1",
+        protocolVersion: "1.0",
+        components: {},
+        functions: {
+          ping: {
+            type: "object",
+            returnType: "boolean",
+            requiresUserActivation: null as unknown as boolean,
+            properties: { "@call": { const: "ping" } },
+            required: ["@call"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "cat_null_requires_user_activation",
+      parityLog,
+    );
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/bad-proto-textformat/v1",
+        protocolVersion: "1.0",
+        components: {
+          Bad: {
+            type: "object",
+            metadata: {
+              extensions: {
+                com_aimpact_genui: {
+                  textFormat: JSON.parse('{"__proto__":"markdown-subset"}'),
+                },
+              },
+            },
+            properties: { component: { const: "Bad" }, text: { type: "string" } },
+            required: ["component"],
+          },
+        },
+      }),
+      "registration_declaration",
+      "cat_proto_textFormat_key",
+      parityLog,
+    );
+
     // Supported keywords `minimum`, `maximum`, and `format` MUST be actively enforced at runtime.
     const strictKeywordsReg = registerCatalog({
       catalogId: "test/strict-keywords/v1",

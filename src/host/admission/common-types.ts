@@ -1,4 +1,4 @@
-import type { JsonSchema } from "./types.ts";
+import { ownGet, type JsonSchema } from "./types.ts";
 
 /**
  * Built-in A2UI v1.0 `common_types.json` `$defs` (pinned to `a2ui-project/a2ui@5086aa3`).
@@ -251,11 +251,11 @@ export const COMMON_TYPES_ABS_PREFIX =
 export function resolveCommonTypeRef(ref: string): JsonSchema | null {
   if (ref.startsWith(COMMON_TYPES_PREFIX)) {
     const name = ref.slice(COMMON_TYPES_PREFIX.length);
-    return BUILTIN_COMMON_DEFS[name] ?? null;
+    return ownGet(BUILTIN_COMMON_DEFS, name) ?? null;
   }
   if (ref.startsWith(COMMON_TYPES_ABS_PREFIX)) {
     const name = ref.slice(COMMON_TYPES_ABS_PREFIX.length);
-    return BUILTIN_COMMON_DEFS[name] ?? null;
+    return ownGet(BUILTIN_COMMON_DEFS, name) ?? null;
   }
   return null;
 }

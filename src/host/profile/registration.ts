@@ -4,6 +4,7 @@ import { isStrictJsonPointer, joinPointer } from "../admission/pointer.ts";
 import { collectEffectiveProperties, resolveSchemaRef } from "../admission/schema-interpreter.ts";
 import {
   isPlainObject,
+  ownGet,
   type AdmissionError,
   type CatalogDefinition,
   type ComAimpactGenuiDeclaration,
@@ -231,7 +232,7 @@ function parseTextFormatMap(
       },
     };
   }
-  const result: Record<string, "markdown-subset"> = {};
+  const result: Record<string, "markdown-subset"> = Object.create(null);
   for (const [propName, fmt] of entries) {
     if (propName.length === 0) {
       return {
@@ -535,7 +536,7 @@ function validateComponentProfileRegistration(
   // Validate every `textFormat` key names an actual string text prop on this component.
   if (decl.textFormat) {
     for (const propName of Object.keys(decl.textFormat)) {
-      const propSchema = props[propName];
+      const propSchema = ownGet(props, propName);
       const isDataProp = decl.hostBound === true && propName === decl.dataProp;
       const isChildProp =
         comp.childRefs.singleRefs.has(propName) || comp.childRefs.listRefs.has(propName);
@@ -560,7 +561,7 @@ function validateComponentProfileRegistration(
   if (decl.hostBound === true) {
     validateHostBoundClosedSchema(comp.schema, catalog, compPtr, errors, true);
 
-    const dataPropSchema = props[decl.dataProp];
+    const dataPropSchema = ownGet(props, decl.dataProp);
     if (!dataPropSchema || !isExactDataBindingSchema(dataPropSchema, catalog)) {
       errors.push({
         code: "registration_data_prop",
@@ -609,7 +610,7 @@ function validateComponentProfileRegistration(
   return {
     ...comp,
     ...(decl.hostBound === true ? { hostBound: decl } : {}),
-    textFormat: decl.textFormat ?? {},
+    textFormat: decl.textFormat ?? (Object.create(null) as Record<string, "markdown-subset">),
   };
 }
 

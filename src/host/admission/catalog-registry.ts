@@ -42,7 +42,7 @@ const VALID_RETURN_TYPES = new Set([
 const VALID_ALLOWED_CALLERS = new Set(["rendererOnly", "agentOnly", "rendererOrAgent"]);
 
 function schemaReferencesCheckable(schema: JsonSchema, seen = new Set<JsonSchema>()): boolean {
-  if (seen.has(schema)) return false;
+  if (!isPlainObject(schema) || seen.has(schema)) return false;
   seen.add(schema);
   if (
     schema.$ref === `${COMMON_TYPES_PREFIX}Checkable` ||
@@ -50,9 +50,9 @@ function schemaReferencesCheckable(schema: JsonSchema, seen = new Set<JsonSchema
   ) {
     return true;
   }
-  if (schema.properties && Object.hasOwn(schema.properties, "@checks")) return true;
-  if (schema.allOf) {
-    return schema.allOf.some((branch) => schemaReferencesCheckable(branch, seen));
+  if (isPlainObject(schema.properties) && Object.hasOwn(schema.properties, "@checks")) return true;
+  if (Array.isArray(schema.allOf)) {
+    return schema.allOf.some((branch) => isPlainObject(branch) && schemaReferencesCheckable(branch, seen));
   }
   return false;
 }
@@ -185,18 +185,25 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
           errors.push({
             code: "schema_invalid",
             pointer: joinPointer(fnPtr, "returnType"),
-            message: `Invalid function returnType "${String(fnDef.returnType)}"`,
+            message: `Invalid function returnType`,
           });
         }
-        const allowedCallers = fnDef.allowedCallers ?? "rendererOnly";
-        if (!VALID_ALLOWED_CALLERS.has(allowedCallers)) {
+        const hasAllowedCallers =
+          Object.hasOwn(rawFnDef, "allowedCallers") && rawFnDef.allowedCallers !== undefined;
+        const allowedCallers = hasAllowedCallers ? rawFnDef.allowedCallers : "rendererOnly";
+        if (typeof allowedCallers !== "string" || !VALID_ALLOWED_CALLERS.has(allowedCallers)) {
           errors.push({
             code: "schema_invalid",
             pointer: joinPointer(fnPtr, "allowedCallers"),
-            message: `Invalid allowedCallers "${String(fnDef.allowedCallers)}"`,
+            message: `Invalid allowedCallers (expected rendererOnly, agentOnly, or rendererOrAgent)`,
           });
         }
-        const requiresUserActivation = fnDef.requiresUserActivation ?? false;
+        const hasRequiresActivation =
+          Object.hasOwn(rawFnDef, "requiresUserActivation") &&
+          rawFnDef.requiresUserActivation !== undefined;
+        const requiresUserActivation = hasRequiresActivation
+          ? rawFnDef.requiresUserActivation
+          : false;
         if (typeof requiresUserActivation !== "boolean") {
           errors.push({
             code: "schema_invalid",
@@ -204,7 +211,7 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
             message: "requiresUserActivation must be a boolean",
           });
         }
-        if (requiresUserActivation && allowedCallers !== "rendererOnly") {
+        if (requiresUserActivation === true && allowedCallers !== "rendererOnly") {
           errors.push({
             code: "schema_invalid",
             pointer: joinPointer(fnPtr, "allowedCallers"),
@@ -212,14 +219,20 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
           });
         }
 
-        functions.set(fnName, {
-          catalogId: catalog.catalogId,
-          name: fnName,
-          schema: fnDef,
-          returnType: fnDef.returnType ?? "any",
-          allowedCallers,
-          requiresUserActivation: Boolean(requiresUserActivation),
-        });
+        if (
+          typeof allowedCallers === "string" &&
+          VALID_ALLOWED_CALLERS.has(allowedCallers) &&
+          typeof requiresUserActivation === "boolean"
+        ) {
+          functions.set(fnName, {
+            catalogId: catalog.catalogId,
+            name: fnName,
+            schema: fnDef,
+            returnType: fnDef.returnType ?? "any",
+            allowedCallers: allowedCallers as "rendererOnly" | "agentOnly" | "rendererOrAgent",
+            requiresUserActivation,
+          });
+        }
       }
     }
   }
@@ -260,6 +273,7 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
           continue;
         }
         const compSchema = rawCompSchema as unknown as JsonSchema;
+        const preCompErrors = errors.length;
         if (compSchema.anyOf !== undefined || compSchema.oneOf !== undefined) {
           errors.push({
             code: "schema_invalid",
@@ -267,10 +281,51 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
             message: `ComponentDefinition "${compName}" cannot have top-level anyOf or oneOf`,
           });
         }
-        if (compSchema.metadata !== undefined) {
-          validateMetadataExtensions(compSchema.metadata, joinPointer(compPtr, "metadata"), errors);
+        if (Object.hasOwn(rawCompSchema, "metadata") && rawCompSchema.metadata !== undefined) {
+          validateMetadataExtensions(rawCompSchema.metadata, joinPointer(compPtr, "metadata"), errors);
         }
+
+        let validatedAllowedParents: string[] | undefined;
+        if (
+          Object.hasOwn(rawCompSchema, "allowedParents") &&
+          rawCompSchema.allowedParents !== undefined
+        ) {
+          if (
+            !Array.isArray(rawCompSchema.allowedParents) ||
+            rawCompSchema.allowedParents.some((x) => typeof x !== "string" || x.length === 0)
+          ) {
+            errors.push({
+              code: "schema_invalid",
+              pointer: joinPointer(compPtr, "allowedParents"),
+              message: "allowedParents must be an array of non-empty strings",
+            });
+          } else {
+            validatedAllowedParents = [...rawCompSchema.allowedParents];
+          }
+        }
+
+        let validatedAllowedChildren: string[] | undefined;
+        if (
+          Object.hasOwn(rawCompSchema, "allowedChildren") &&
+          rawCompSchema.allowedChildren !== undefined
+        ) {
+          if (
+            !Array.isArray(rawCompSchema.allowedChildren) ||
+            rawCompSchema.allowedChildren.some((x) => typeof x !== "string" || x.length === 0)
+          ) {
+            errors.push({
+              code: "schema_invalid",
+              pointer: joinPointer(compPtr, "allowedChildren"),
+              message: "allowedChildren must be an array of non-empty strings",
+            });
+          } else {
+            validatedAllowedChildren = [...rawCompSchema.allowedChildren];
+          }
+        }
+
         validateSupportedSchemaSubset(compSchema, catalog, compPtr, errors);
+
+        if (errors.length > preCompErrors) continue;
 
         // Verify component property schema is well-formed.
         collectEffectiveProperties(compSchema, catalog);
@@ -279,11 +334,15 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
           catalogId: catalog.catalogId,
           name: compName,
           schema: compSchema,
-          textFormat: {},
+          textFormat: Object.create(null) as Record<string, "markdown-subset">,
           checkable: schemaReferencesCheckable(compSchema),
           childRefs: extractComponentChildRefs(compSchema, catalog),
-          ...(compSchema.allowedParents ? { allowedParents: [...compSchema.allowedParents] } : {}),
-          ...(compSchema.allowedChildren ? { allowedChildren: [...compSchema.allowedChildren] } : {}),
+          ...(validatedAllowedParents !== undefined
+            ? { allowedParents: validatedAllowedParents }
+            : {}),
+          ...(validatedAllowedChildren !== undefined
+            ? { allowedChildren: validatedAllowedChildren }
+            : {}),
         });
       }
     }

@@ -215,3 +215,11 @@ export const STRICT_VALIDATION_CONFIG: Readonly<Required<ValidationConfig>> = Ob
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+export function ownGet<T>(
+  obj: Readonly<Record<string, T>> | undefined | null,
+  key: string,
+): T | undefined {
+  if (!obj || typeof obj !== "object") return undefined;
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
