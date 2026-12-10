@@ -1980,6 +1980,104 @@ export async function runAdmissionSuite(
       makeOptions({ policy: { allowedMembers: new Set(["@metadata.extensions"]) } }),
     );
     assert(policyAllowMeta.ok, `Policy-allowed @metadata.extensions should pass: ${JSON.stringify(policyAllowMeta)}`);
+
+    // Binding row validation (used and unused rows validated before invoking any resolver).
+    let resolverCallsOnNullRow = 0;
+    const nullBindingRowRes = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi1"] },
+          {
+            id: "kpi1",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/test" },
+          },
+        ],
+        bindings: { test: null as unknown as Record<string, unknown> },
+      },
+      makeOptions({
+        resolver: (entry) => {
+          resolverCallsOnNullRow += 1;
+          const ref = (entry as { ref: string }).ref;
+          return { ok: false, reason: `unexpected resolver call for ${ref}` };
+        },
+      }),
+    );
+    assertHasErrorCode(
+      nullBindingRowRes,
+      "binding_shape",
+      "binding_row_null_before_resolver",
+      parityLog,
+      "/bindings/test",
+    );
+    assert(resolverCallsOnNullRow === 0, `resolver must not be called on null binding row (called ${resolverCallsOnNullRow}x)`);
+
+    const unusedBadShapeRes = admitModelSubmission(
+      {
+        components: [{ id: "root", component: "Text", text: "Safe" }],
+        bindings: { unused: "not-an-object" as unknown as Record<string, unknown> },
+      },
+      makeOptions(),
+    );
+    assertHasErrorCode(
+      unusedBadShapeRes,
+      "binding_shape",
+      "binding_unused_row_non_object",
+      parityLog,
+      "/bindings/unused",
+    );
+
+    const unusedBadKeyRes = admitModelSubmission(
+      {
+        components: [{ id: "root", component: "Text", text: "Safe" }],
+        bindings: { "bad/key": { ref: "kpi-v1" } },
+      },
+      makeOptions(),
+    );
+    assertHasErrorCode(
+      unusedBadKeyRes,
+      "binding_path",
+      "binding_unused_row_bad_name",
+      parityLog,
+      "/bindings/bad~1key",
+    );
+
+    let resolverCallsWithStrayBadRow = 0;
+    const mixedBadUnusedRowRes = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi1"] },
+          {
+            id: "kpi1",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_new" },
+          },
+        ],
+        bindings: {
+          kpi_new: { ref: "kpi-v1" },
+          stray: 123 as unknown as Record<string, unknown>,
+        },
+      },
+      makeOptions({
+        resolver: () => {
+          resolverCallsWithStrayBadRow += 1;
+          return { ok: true, sourceId: "mcp:findata-verified", snapshotRoot: SAMPLE_KPI_SNAPSHOT };
+        },
+      }),
+    );
+    assertHasErrorCode(
+      mixedBadUnusedRowRes,
+      "binding_shape",
+      "binding_stray_bad_row_blocks_resolver",
+      parityLog,
+      "/bindings/stray",
+    );
+    assert(
+      resolverCallsWithStrayBadRow === 0,
+      `resolver must not run when any submitted binding row is malformed (called ${resolverCallsWithStrayBadRow}x)`,
+    );
   });
 
   const passed = results.filter((r) => r.passed).length;

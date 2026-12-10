@@ -183,6 +183,30 @@ export function resolveAndAdmitBindings(params: ResolveBindingsParams): ResolveB
   >();
   const priorBindingOwner = new Map<string, string>();
 
+  // Validate every submitted binding row (name and object shape) upfront, used or unused,
+  // before invoking any application resolver.
+  let hasInvalidSubmittedBinding = false;
+  for (const [bName, refEntry] of Object.entries(submittedBindings)) {
+    const bPtr = joinPointer("/bindings", bName);
+    if (!BINDING_NAME_RE.test(bName)) {
+      hasInvalidSubmittedBinding = true;
+      errors.push({
+        code: "binding_path",
+        pointer: bPtr,
+        message: `Binding name "${bName}" must match ^[A-Za-z0-9_-]{1,64}$`,
+      });
+      continue;
+    }
+    if (!isPlainObject(refEntry)) {
+      hasInvalidSubmittedBinding = true;
+      errors.push({
+        code: "binding_shape",
+        pointer: bPtr,
+        message: `Binding "${bName}" entry must be an object`,
+      });
+    }
+  }
+
   if (prior) {
     for (const [compId, ident] of prior.hostBoundIdentities.entries()) {
       priorBindingOwner.set(ident.bindingName, compId);
@@ -326,6 +350,10 @@ export function resolveAndAdmitBindings(params: ResolveBindingsParams): ResolveB
           pointer: `${joinPointer(ptr, hb.dataProp)}/@path`,
           message: `Binding "${bindingName}" is not present in the submitted binding table`,
         });
+        continue;
+      }
+
+      if (hasInvalidSubmittedBinding) {
         continue;
       }
 
