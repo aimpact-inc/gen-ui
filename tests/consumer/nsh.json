@@ -1,0 +1,21 @@
+{
+  "name": "gen-ui consumer",
+  "id": "io.aimpact.genui.consumer",
+  "dependencies": {
+    "gen-ui": { "path": "../.." }
+  },
+  "theme": {
+    "cssVars": {
+      "light": {
+        "background": "#faf9f5",
+        "foreground": "#21201c",
+        "muted": "#efede6",
+        "muted-foreground": "#5f5d57",
+        "destructive": "#c4281c",
+        "ai-narrative": "#f3effa",
+        "ai-narrative-foreground": "#3b2f63",
+        "ai-narrative-rule": "#8c7ac2"
+      }
+    }
+  }
+}
