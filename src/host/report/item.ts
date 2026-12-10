@@ -1,0 +1,598 @@
+import {
+  isPlainObject,
+  snapshotDigest,
+  unescapePointerToken,
+  type ComponentInstance,
+} from "../admission/index.ts";
+import {
+  checkPayloadBytesLimit,
+  resolveReportRoleSets,
+  type TurnQuotaTracker,
+} from "../presentation/index.ts";
+import { snapshotValidatorKey, type HostBoundIdentity } from "../profile/index.ts";
+import {
+  DEFAULT_STANDARD_CATALOG_ID,
+  projectSurfaceForRenderer,
+  type BlockStatus,
+  type RendererReadEnvelope,
+} from "../upgrade/index.ts";
+import { admitReportSubmission } from "./admit.ts";
+import { collectMountedComponentIds } from "./citations.ts";
+import type {
+  EditResult,
+  HostItemConfig,
+  HostItemSnapshot,
+  PriorReportSurfaceState,
+  ReportBindingRecord,
+  ReportError,
+  RerunHandler,
+  RetryErrorCode,
+  RetryResult,
+  SurfaceSummaryEnvelope,
+} from "./types.ts";
+
+function copyStatusMap(
+  src: Readonly<Record<string, BlockStatus>>,
+): Record<string, BlockStatus> {
+  const out: Record<string, BlockStatus> = Object.create(null);
+  for (const key of Object.keys(src)) {
+    out[key] = src[key]!;
+  }
+  return out;
+}
+
+function withStatusEntry(
+  src: Readonly<Record<string, BlockStatus>>,
+  componentId: string,
+  status: BlockStatus,
+): Record<string, BlockStatus> {
+  const out = copyStatusMap(src);
+  out[componentId] = status;
+  return out;
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function cloneBindingRecord(rec: ReportBindingRecord): ReportBindingRecord {
+  return {
+    bindingName: rec.bindingName,
+    componentType: rec.componentType,
+    catalogId: rec.catalogId,
+    sourceId: rec.sourceId,
+    snapshotRoot: cloneJson(rec.snapshotRoot),
+    digest: rec.digest,
+    status: rec.status,
+    attempts: rec.attempts.map((a) => ({ ...a })),
+    evidence: rec.evidence.map((e) => ({ ...e })),
+  };
+}
+
+function getJsonPointerValue(root: unknown, pointer: string): unknown {
+  if (pointer === "") return root;
+  if (!pointer.startsWith("/")) return undefined;
+  let current: unknown = root;
+  const segments = pointer.slice(1).split("/").map(unescapePointerToken);
+  for (const seg of segments) {
+    if (Array.isArray(current)) {
+      if (!/^(?:0|[1-9][0-9]*)$/.test(seg)) return undefined;
+      current = current[Number(seg)];
+    } else if (isPlainObject(current)) {
+      if (!Object.hasOwn(current, seg)) return undefined;
+      current = current[seg];
+    } else {
+      return undefined;
+    }
+  }
+  return current;
+}
+
+/**
+ * Authoritative in-memory Host item state machine (ADR-068 D2, D3.6, D3.7, D4, D6).
+ *
+ * Invariants:
+ * - Edits and single-block retries share one monotonically increasing `rev`.
+ * - Edits require matching `baseRev` (`stale_base_rev` returns `currentRev`).
+ * - Rejected edits change no content, bindings, `rev`, or quota.
+ * - Untouched bindings preserve their pinned `snapshotRoot`, `digest`, `attempts`, and `evidence`.
+ * - Snapshot digests, attempts, and evidence are keyed by `bindingName`.
+ * - Reused Host-bound component ids are rejected (`identity_immutable`).
+ * - Single-block retry is a Host action that calls no model, opens no Turn, consumes no Turn
+ *   quota, coalesces concurrent retries for the same block, and discards results if the block
+ *   was deleted or replaced while the retry was in flight (`block_replaced`).
+ */
+export class HostSurfaceItem {
+  readonly #config: HostItemConfig;
+  readonly #standardCatalogId: string;
+
+  #rev = 0;
+  #editsUsed = 0;
+  #turnsOpened = 0;
+  #modelCalls = 0;
+  #components: ComponentInstance[] = [];
+  #bindings = new Map<string, ReportBindingRecord>();
+  #hostBoundByComponentId = new Map<string, HostBoundIdentity>();
+  #retiredHostBoundIds = new Set<string>();
+  #statusByComponentId: Record<string, BlockStatus> = Object.create(null);
+  #uiInitial: Record<string, unknown> = {};
+  #editInFlight = false;
+  readonly #inFlightRetries = new Map<string, Promise<RetryResult>>();
+
+  private constructor(config: HostItemConfig) {
+    this.#config = config;
+    this.#standardCatalogId = config.standardCatalogId ?? DEFAULT_STANDARD_CATALOG_ID;
+  }
+
+  static create(
+    config: HostItemConfig,
+    submission: unknown,
+    options: {
+      readonly uiInitial?: Readonly<Record<string, unknown>>;
+      readonly turnQuota?: TurnQuotaTracker;
+    } = {},
+  ): { readonly ok: true; readonly item: HostSurfaceItem } | { readonly ok: false; readonly errors: ReportError[] } {
+    const admitted = admitReportSubmission(submission, {
+      ...config,
+      turnQuota: options.turnQuota,
+      quotaMode: "create",
+    });
+    if (!admitted.ok) return admitted;
+
+    const item = new HostSurfaceItem(config);
+    item.#rev = 1;
+    item.#turnsOpened = 1;
+    item.#modelCalls = 1;
+    item.#components = cloneJson([...admitted.components]);
+    item.#bindings = new Map(
+      Array.from(admitted.bindings.entries()).map(([k, v]) => [k, cloneBindingRecord(v)]),
+    );
+    item.#hostBoundByComponentId = new Map(
+      Array.from(admitted.hostBoundByComponentId.entries()).map(([k, v]) => [k, { ...v }]),
+    );
+    item.#statusByComponentId = copyStatusMap(admitted.statusByComponentId);
+    item.#uiInitial = cloneJson(options.uiInitial ?? {});
+
+    // Quota is charged ONLY once create commits.
+    options.turnQuota?.recordCreate(config.policy.presentation, admitted.newBindingCount);
+
+    return { ok: true, item };
+  }
+
+  snapshot(): HostItemSnapshot {
+    return {
+      itemId: this.#config.itemId,
+      presentation: this.#config.policy.presentation,
+      defaultCatalogId: this.#config.defaultCatalogId,
+      rev: this.#rev,
+      editsUsed: this.#editsUsed,
+      turnsOpened: this.#turnsOpened,
+      modelCalls: this.#modelCalls,
+      components: cloneJson(this.#components),
+      bindings: new Map(
+        Array.from(this.#bindings.entries()).map(([k, v]) => [k, cloneBindingRecord(v)]),
+      ),
+      hostBoundByComponentId: new Map(
+        Array.from(this.#hostBoundByComponentId.entries()).map(([k, v]) => [k, { ...v }]),
+      ),
+      retiredHostBoundIds: new Set(this.#retiredHostBoundIds),
+      statusByComponentId: copyStatusMap(this.#statusByComponentId),
+    };
+  }
+
+  edit(params: {
+    readonly baseRev: number;
+    readonly submission: unknown;
+    readonly turnQuota?: TurnQuotaTracker;
+  }): EditResult {
+    if (this.#editInFlight) {
+      return {
+        ok: false,
+        code: "stale_base_rev",
+        currentRev: this.#rev,
+        errors: [
+          {
+            code: "stale_base_rev",
+            pointer: "/baseRev",
+            message: "Reentrant edit call rejected while another edit is in flight",
+          },
+        ],
+      };
+    }
+
+    if (params.baseRev !== this.#rev) {
+      return {
+        ok: false,
+        code: "stale_base_rev",
+        currentRev: this.#rev,
+        errors: [
+          {
+            code: "stale_base_rev",
+            pointer: "/baseRev",
+            message: `Stale baseRev ${params.baseRev}; current rev is ${this.#rev}`,
+          },
+        ],
+      };
+    }
+
+    const { maxEditsPerItem, maxRevsPerItem } = this.#config.policy.limits;
+    if (maxEditsPerItem !== undefined && this.#editsUsed >= maxEditsPerItem) {
+      return {
+        ok: false,
+        code: "quota_exceeded",
+        currentRev: this.#rev,
+        errors: [
+          {
+            code: "quota_exceeded",
+            pointer: "",
+            message: `Item edit quota (${maxEditsPerItem}) exhausted`,
+          },
+        ],
+      };
+    }
+
+    if (maxRevsPerItem !== undefined && this.#rev >= maxRevsPerItem) {
+      return {
+        ok: false,
+        code: "quota_exceeded",
+        currentRev: this.#rev,
+        errors: [
+          {
+            code: "quota_exceeded",
+            pointer: "",
+            message: `Item revision quota (${maxRevsPerItem}) exhausted`,
+          },
+        ],
+      };
+    }
+
+    if (params.turnQuota) {
+      const preQuotaErr = params.turnQuota.checkEdit(this.#config.policy, 0);
+      if (preQuotaErr) {
+        return {
+          ok: false,
+          code: preQuotaErr.code,
+          currentRev: this.#rev,
+          errors: [preQuotaErr],
+        };
+      }
+    }
+
+    const prior: PriorReportSurfaceState = {
+      components: this.#components,
+      bindings: this.#bindings,
+      hostBoundIdentities: this.#hostBoundByComponentId,
+      retiredHostBoundIds: this.#retiredHostBoundIds,
+    };
+
+    this.#editInFlight = true;
+    let admitted;
+    try {
+      admitted = admitReportSubmission(params.submission, {
+        ...this.#config,
+        prior,
+        turnQuota: params.turnQuota,
+        quotaMode: "edit",
+      });
+    } finally {
+      this.#editInFlight = false;
+    }
+
+    if (!admitted.ok) {
+      return {
+        ok: false,
+        code: admitted.errors[0]!.code,
+        currentRev: this.#rev,
+        errors: admitted.errors,
+      };
+    }
+
+    const nextRetired = new Set(this.#retiredHostBoundIds);
+    for (const prevId of this.#hostBoundByComponentId.keys()) {
+      if (!admitted.hostBoundByComponentId.has(prevId)) {
+        nextRetired.add(prevId);
+      }
+    }
+
+    this.#components = cloneJson([...admitted.components]);
+    this.#bindings = new Map(
+      Array.from(admitted.bindings.entries()).map(([k, v]) => [k, cloneBindingRecord(v)]),
+    );
+    this.#hostBoundByComponentId = new Map(
+      Array.from(admitted.hostBoundByComponentId.entries()).map(([k, v]) => [k, { ...v }]),
+    );
+    this.#retiredHostBoundIds = nextRetired;
+    this.#statusByComponentId = copyStatusMap(admitted.statusByComponentId);
+    this.#rev += 1;
+    this.#editsUsed += 1;
+
+    // Quota is charged ONLY once the edit commits.
+    params.turnQuota?.recordEdit(this.#config.policy.presentation, admitted.newBindingCount);
+
+    return { ok: true, rev: this.#rev, editsUsed: this.#editsUsed };
+  }
+
+  /**
+   * Pure pre-check answering whether a block is eligible for retry before invoking `rerun`.
+   * Returns `null` when eligible, or the blocking `RetryErrorCode`.
+   */
+  canRetryBlock(componentId: string): RetryErrorCode | null {
+    const identity = this.#hostBoundByComponentId.get(componentId);
+    if (!identity) return "unknown_block";
+    const binding = this.#bindings.get(identity.bindingName);
+    if (!binding) return "unknown_block";
+    const maxAttempts = this.#config.policy.limits.maxAttemptsPerBlock;
+    if (maxAttempts !== undefined && binding.attempts.length >= maxAttempts) {
+      return "attempt_limit";
+    }
+    if (binding.status === "ready") return "block_ready";
+    return null;
+  }
+
+  /**
+   * Host-driven single-block retry (ADR-068 D2, D3.7).
+   * Calls no model, opens no Turn, consumes no Turn quota, and coalesces concurrent
+   * retries targeting the same block.
+   */
+  retryBlock(componentId: string, rerun: RerunHandler): Promise<RetryResult> {
+    const inFlight = this.#inFlightRetries.get(componentId);
+    if (inFlight) return inFlight;
+
+    const task = this.#executeRetryBlock(componentId, rerun).finally(() => {
+      if (this.#inFlightRetries.get(componentId) === task) {
+        this.#inFlightRetries.delete(componentId);
+      }
+    });
+    this.#inFlightRetries.set(componentId, task);
+    return task;
+  }
+
+  async #executeRetryBlock(componentId: string, rerun: RerunHandler): Promise<RetryResult> {
+    const preCheck = this.canRetryBlock(componentId);
+    if (preCheck !== null) {
+      return this.#retryFailure(preCheck, componentId);
+    }
+
+    const identity = this.#hostBoundByComponentId.get(componentId)!;
+    const existingBinding = this.#bindings.get(identity.bindingName)!;
+    const attemptId = `a${existingBinding.attempts.length + 1}`;
+    const originalIdentity: HostBoundIdentity = { ...identity };
+
+    const rerunResult = await rerun(
+      {
+        componentId,
+        component: originalIdentity.component,
+        catalogId: originalIdentity.catalogId,
+        bindingName: originalIdentity.bindingName,
+      },
+      attemptId,
+    );
+
+    // Re-check live identity after await: discard if the block was deleted or replaced meanwhile.
+    const liveIdentity = this.#hostBoundByComponentId.get(componentId);
+    if (
+      !liveIdentity ||
+      liveIdentity.component !== originalIdentity.component ||
+      liveIdentity.catalogId !== originalIdentity.catalogId ||
+      liveIdentity.bindingName !== originalIdentity.bindingName
+    ) {
+      return {
+        ok: false,
+        code: "block_replaced",
+        currentRev: this.#rev,
+        message: `Block "${componentId}" was deleted or replaced while retry ${attemptId} was in flight; result discarded`,
+      };
+    }
+
+    const liveBinding = this.#bindings.get(liveIdentity.bindingName);
+    if (!liveBinding) {
+      return {
+        ok: false,
+        code: "block_replaced",
+        currentRev: this.#rev,
+        message: `Binding "${liveIdentity.bindingName}" disappeared while retry ${attemptId} was in flight`,
+      };
+    }
+
+    const maxAttempts = this.#config.policy.limits.maxAttemptsPerBlock;
+    if (maxAttempts !== undefined && liveBinding.attempts.length >= maxAttempts) {
+      return this.#retryFailure("attempt_limit", componentId);
+    }
+    if (liveBinding.status === "ready") {
+      return this.#retryFailure("block_ready", componentId);
+    }
+
+    if (rerunResult.kind === "unavailable") {
+      return {
+        ok: false,
+        code: "binding_unavailable",
+        currentRev: this.#rev,
+        message:
+          rerunResult.reason ??
+          `Block "${componentId}" binding "${liveIdentity.bindingName}" cannot be fetched again`,
+      };
+    }
+
+    if (rerunResult.kind === "failed") {
+      const updatedBinding: ReportBindingRecord = {
+        ...liveBinding,
+        status: "failed",
+        evidence: [],
+        attempts: [
+          ...liveBinding.attempts,
+          { attemptId, status: "failed", failureCode: rerunResult.failureCode },
+        ],
+      };
+      this.#bindings.set(liveIdentity.bindingName, updatedBinding);
+      this.#statusByComponentId = withStatusEntry(this.#statusByComponentId, componentId, "failed");
+      this.#rev += 1;
+      return { ok: true, rev: this.#rev, attemptId, status: "failed" };
+    }
+
+    if (!this.#config.trustedSources?.has(rerunResult.sourceId)) {
+      return {
+        ok: false,
+        code: "source_untrusted",
+        currentRev: this.#rev,
+        message: `Retry source "${rerunResult.sourceId}" is not trusted`,
+      };
+    }
+
+    const adapterKey = snapshotValidatorKey(liveIdentity.catalogId, liveIdentity.component);
+    const adapter = this.#config.adapters.get(adapterKey);
+    if (!adapter) {
+      return {
+        ok: false,
+        code: "snapshot_invalid",
+        currentRev: this.#rev,
+        message: `No snapshot validator registered for ${adapterKey}`,
+      };
+    }
+
+    const valid = adapter.validateSnapshot(rerunResult.snapshotRoot);
+    if (!valid.ok) {
+      return {
+        ok: false,
+        code: "snapshot_invalid",
+        currentRev: this.#rev,
+        message: valid.error ?? "Retry snapshot failed closed validation",
+      };
+    }
+
+    const clonedSnapshot = cloneJson(rerunResult.snapshotRoot);
+    const nextStatus = adapter.deriveStatus(clonedSnapshot, {
+      componentId,
+      bindingName: liveIdentity.bindingName,
+    });
+    const nextDigest = snapshotDigest(clonedSnapshot);
+    const nextEvidence = nextStatus === "ready" ? [...adapter.extractEvidence(clonedSnapshot)] : [];
+
+    const nextBindingsPreview: Record<string, unknown> = Object.create(null);
+    for (const [name, rec] of this.#bindings.entries()) {
+      nextBindingsPreview[name] =
+        name === liveIdentity.bindingName ? clonedSnapshot : rec.snapshotRoot;
+    }
+    const payloadErr = checkPayloadBytesLimit(
+      { components: this.#components, bindings: nextBindingsPreview },
+      this.#config.policy,
+      "",
+    );
+    if (payloadErr) {
+      return {
+        ok: false,
+        code: "limit_exceeded",
+        currentRev: this.#rev,
+        message: payloadErr.message,
+      };
+    }
+
+    const updatedBinding: ReportBindingRecord = {
+      ...liveBinding,
+      sourceId: rerunResult.sourceId,
+      snapshotRoot: clonedSnapshot,
+      digest: nextDigest,
+      status: nextStatus,
+      evidence: nextEvidence,
+      attempts: [...liveBinding.attempts, { attemptId, status: nextStatus, digest: nextDigest }],
+    };
+
+    this.#bindings.set(liveIdentity.bindingName, updatedBinding);
+    this.#statusByComponentId = withStatusEntry(
+      this.#statusByComponentId,
+      componentId,
+      nextStatus,
+    );
+    this.#rev += 1;
+
+    return { ok: true, rev: this.#rev, attemptId, status: nextStatus };
+  }
+
+  #retryFailure(code: RetryErrorCode, componentId: string): RetryResult {
+    const maxAttempts = this.#config.policy.limits.maxAttemptsPerBlock;
+    const message =
+      code === "unknown_block"
+        ? `No Host-bound block "${componentId}" exists on item "${this.#config.itemId}"`
+        : code === "attempt_limit"
+          ? `Block "${componentId}" reached attempt limit (${String(maxAttempts)})`
+          : code === "block_ready"
+            ? `Block "${componentId}" is already ready and does not need retry`
+            : `Retry rejected (${code}) for block "${componentId}"`;
+    return { ok: false, code, currentRev: this.#rev, message };
+  }
+
+  /**
+   * Projects the current committed revision for a renderer's declared `supportedCatalogIds`
+   * (ADR-068 D2 & D4).
+   */
+  readForRenderer(supportedCatalogIds: ReadonlySet<string>): RendererReadEnvelope {
+    const roles = resolveReportRoleSets(this.#config.policy.reportRoles);
+    return projectSurfaceForRenderer(
+      {
+        itemId: this.#config.itemId,
+        rev: this.#rev,
+        defaultCatalogId: this.#config.defaultCatalogId,
+        standardCatalogId: this.#standardCatalogId,
+        components: this.#components,
+        bindings: this.#bindings,
+        hostBoundByComponentId: this.#hostBoundByComponentId,
+        statusByComponentId: this.#statusByComponentId,
+        uiInitial: this.#uiInitial,
+        catalogs: this.#config.catalogs,
+        layoutComponents: roles.layout,
+      },
+      supportedCatalogIds,
+    );
+  }
+
+  /**
+   * Builds a compact summary envelope for transcript/list projections (ADR-068 D2).
+   * `asOf` is derived solely from each ready block's D3.1 `asOf` JSON Pointer (earliest value).
+   */
+  summaryEnvelope(): SurfaceSummaryEnvelope {
+    const mountedIds = collectMountedComponentIds(
+      this.#components,
+      this.#config.catalogs,
+      this.#config.defaultCatalogId,
+    );
+    let blockCount = 0;
+    let readyBlockCount = 0;
+    const asOfValues: string[] = [];
+
+    for (const [compId, ident] of this.#hostBoundByComponentId.entries()) {
+      if (!mountedIds.has(compId)) continue;
+      blockCount += 1;
+      const rec = this.#bindings.get(ident.bindingName);
+      if (rec?.status === "ready") {
+        readyBlockCount += 1;
+        const def = this.#config.catalogs.get(ident.catalogId)?.components.get(ident.component);
+        const asOfPtr = def?.hostBound?.asOf;
+        if (asOfPtr !== undefined) {
+          const val = getJsonPointerValue(rec.snapshotRoot, asOfPtr);
+          if (typeof val === "string" && val.length > 0 && val.length <= 64) {
+            asOfValues.push(val);
+          }
+        }
+      }
+    }
+
+    asOfValues.sort();
+    const digest = snapshotDigest({
+      rev: this.#rev,
+      components: this.#components,
+      bindings: Array.from(this.#bindings.entries())
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([name, rec]) => ({ name, digest: rec.digest, status: rec.status })),
+    });
+
+    return {
+      itemId: this.#config.itemId,
+      presentation: this.#config.policy.presentation,
+      rev: this.#rev,
+      digest,
+      blockCount,
+      readyBlockCount,
+      degradedBlockCount: blockCount - readyBlockCount,
+      asOf: asOfValues[0] ?? null,
+    };
+  }
+}
