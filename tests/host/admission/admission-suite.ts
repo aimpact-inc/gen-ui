@@ -2506,6 +2506,34 @@ export async function runAdmissionSuite(
       parityLog,
       "/components/0/sections/0/children/path",
     );
+
+    // Narrowing cut 4: $ref nodes contribute no literal-string fallback (ChildList/Child IDs are never prose).
+    const seenCoreChildText: string[] = [];
+    const childIdsNotProse = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["card2"] },
+          { id: "card2", component: "Card", child: "item2" },
+          { id: "item2", component: "Narrative", text: "Some prose" },
+        ],
+        bindings: {},
+      },
+      makeOptions({
+        presentation: "report",
+        checkText: (input) => {
+          seenCoreChildText.push(`${input.pointer}=${input.text}`);
+          return /\d/.test(input.text)
+            ? { ok: false, reason: `unexpected digit in ${input.pointer}: ${input.text}` }
+            : { ok: true };
+        },
+      }),
+    );
+    assert(childIdsNotProse.ok, `Structural Child/ChildList IDs with digits must not reach checkText: ${JSON.stringify(childIdsNotProse)}`);
+    assert(
+      seenCoreChildText.join(",") === "/components/2/text=Some prose",
+      `Expected only /components/2/text=Some prose, got ${seenCoreChildText.join(",")}`,
+    );
+    parityLog.push("d35_ref_no_literal_fallback=>ok");
   });
 
   const passed = results.filter((r) => r.passed).length;

@@ -1071,6 +1071,33 @@ export async function runS0HostSuite(
         protoStatusRes.statusByComponentId["__proto__"] === "ready",
       "statusByComponentId must preserve own '__proto__' key",
     );
+
+    // Narrowing cut 4: structural ChildList/Child IDs containing digits ("item2") must never be sent to checkText.
+    const seenChildIdCheckTexts: string[] = [];
+    const childIdReportRes = admitReportSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["item2"] },
+          { id: "item2", component: "Narrative", text: "Some prose" },
+        ],
+        bindings: {},
+      },
+      baseConfig("r_child_id_digits", "report", {
+        checkText: (input) => {
+          seenChildIdCheckTexts.push(`${input.pointer}=${input.text}`);
+          const bad = findUnsupportedNumber(input.text, []);
+          return bad
+            ? { ok: false, code: "evidence_unsupported", reason: `unsupported number ${bad}` }
+            : { ok: true };
+        },
+      }),
+    );
+    assert(childIdReportRes.ok, `Column children:["item2"] must not trigger checkText: ${JSON.stringify(childIdReportRes)}`);
+    assertEqual(
+      seenChildIdCheckTexts.join(","),
+      "/components/1/text=Some prose",
+      "only Narrative.text should reach checkText, never structural child IDs",
+    );
   });
 
   const passed = results.filter((r) => r.passed).length;

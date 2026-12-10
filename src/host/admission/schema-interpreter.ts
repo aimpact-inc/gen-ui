@@ -924,7 +924,7 @@ function evalSchema(
   }
 
   if (typeof value === "string") {
-    if (matches && !inNonTextRef) {
+    if (matches && !inNonTextRef && schema.$ref === undefined) {
       matches.push({ pointer, value, kind: "string" });
     }
     if (schema.minLength !== undefined || schema.maxLength !== undefined) {
@@ -1062,7 +1062,7 @@ function evalSchema(
         errors.push(...itemRes.errors);
         if (matches && itemRes.matches) matches.push(...itemRes.matches);
       }
-    } else if (matches && !inNonTextRef) {
+    } else if (matches && !inNonTextRef && schema.$ref === undefined) {
       for (let i = 0; i < value.length; i += 1) {
         collectLiteralStrings(value[i], joinPointer(pointer, i), matches);
       }
@@ -1252,7 +1252,12 @@ function evalSchema(
           collectLiteralStrings(value[key], propPtr, matches);
         }
       }
-    } else if (matches && !inNonTextRef && schema.additionalProperties === undefined) {
+    } else if (
+      matches &&
+      !inNonTextRef &&
+      schema.$ref === undefined &&
+      schema.additionalProperties === undefined
+    ) {
       for (const key of keys) {
         if (evaluatedProps.has(key) || extraAllowedObjectKeys?.has(key)) continue;
         collectLiteralStrings(value[key], joinPointer(pointer, key), matches);
