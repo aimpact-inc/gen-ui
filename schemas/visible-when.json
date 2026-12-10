@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "description": "Shows the component only while the FilterBar whose filterId equals `filter` has one of the values in `in`. Copy this schema byte-for-byte into a catalog's $defs.VisibleWhen.",
+  "properties": {
+    "filter": { "type": "string", "minLength": 1 },
+    "in": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 1
+    }
+  },
+  "required": ["filter", "in"],
+  "additionalProperties": false
+}

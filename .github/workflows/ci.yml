@@ -150,6 +150,50 @@ jobs:
       - name: Measure the O2 release bundle (nsh build --release)
         run: npm run o2:bundle
 
+  standard-catalog:
+    name: Standard catalog and test kit (node checks, nsh test light and dark)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux libclang for NSH QuickJS test runner
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
+      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+        run: |
+          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          mkdir -p "$NSH_DIR"
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
+          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
+          NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
+          test -x "$NSH_BIN"
+          "$NSH_BIN" --version
+          echo "NSH_BIN=$NSH_BIN" >> "$GITHUB_ENV"
+          echo "$(dirname "$NSH_BIN")" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            tests/catalogs/standard/nsh/target
+          key: nsh-standard-linux-v0.9.0-${{ hashFiles('tests/catalogs/standard/nsh/nsh.json', 'package.json') }}
+          restore-keys: nsh-standard-linux-v0.9.0-
+      - name: Install dependencies
+        run: bun install
+      - name: Type check the standard catalog, test kit and test app (nsh check)
+        working-directory: tests/catalogs/standard/nsh
+        run: nsh check
+      - name: Run catalog checks, selector tests and the nsh test app
+        run: npm run test:catalogs:standard
+
   s0-gates:
     name: ADR-068 S0 Gates
     needs: [host-node-bun-workerd, conformance, nsh-test]
