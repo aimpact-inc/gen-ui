@@ -70,7 +70,11 @@ function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function validateNonEmptyStringList(value, field, where, errors) {
+// Wildcard metacharacters interpreted by upstream check_executed_cases.py
+// (_glob_to_regex for `suites` and fnmatchcase for `cases`).
+const WILDCARD_CHAR_RE = /[*?[\]]/;
+
+function validateNonEmptyStringList(value, field, where, errors, { rejectWildcards = false } = {}) {
   if (!Array.isArray(value) || value.length === 0) {
     errors.push({
       code: "INVALID_ALLOWED_SKIPS_SCHEMA",
@@ -87,6 +91,13 @@ function validateNonEmptyStringList(value, field, where, errors) {
         message: `${where} \`${field}\` entries must be non-empty strings`,
       });
       return;
+    }
+    if (rejectWildcards && WILDCARD_CHAR_RE.test(item)) {
+      errors.push({
+        code: "SKIP_AUTHORIZATION_WILDCARD_FORBIDDEN",
+        where,
+        message: `${where} \`${field}\` entry ${JSON.stringify(item)} contains wildcard characters; literal suite and case names are required`,
+      });
     }
   }
 }
@@ -170,9 +181,15 @@ export function validateAllowedSkipsFile(allowedSkipsPath, upstreamAllowedSkipsP
           message: `${where} contains unsupported keys: ${extraKeys.join(", ")} (allowed: ${ALLOWED_SKIP_ENTRY_KEYS.join(", ")})`,
         });
       }
-      validateNonEmptyStringList(raw.suites, "suites", where, errors);
-      if (raw.cases !== undefined) {
-        validateNonEmptyStringList(raw.cases, "cases", where, errors);
+      validateNonEmptyStringList(raw.suites, "suites", where, errors, { rejectWildcards: true });
+      if (raw.cases === undefined || (Array.isArray(raw.cases) && raw.cases.length === 0)) {
+        errors.push({
+          code: "SKIP_AUTHORIZATION_REQUIRES_LITERAL_CASES",
+          where,
+          message: `${where} must list explicit literal \`cases\` (suite-only skip authorizations are forbidden)`,
+        });
+      } else {
+        validateNonEmptyStringList(raw.cases, "cases", where, errors, { rejectWildcards: true });
       }
       if (raw.protocolVersions !== undefined) {
         validateNonEmptyStringList(raw.protocolVersions, "protocolVersions", where, errors);

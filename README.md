@@ -35,7 +35,7 @@ Execution breakdown from `executed-case-record.json`:
   - `core/accessibility.yaml#test_accessibility_v1_0_legacy_bare_accessibility_dual_read` (bare `accessibility`)
 
   Because `gen-ui` implements strict A2UI v1.0 with no compatibility fallback, the harness asserts that the raw legacy batches (flat, `{messages}`-wrapped, and nested) are rejected with `VALIDATION_FAILED` before reaching the processor, and verifies native NSH view and accessibility rendering on each fixture's canonical `@`-prefixed twin.
-- **0 skipped cases:** `conformance/allowed_skips.yaml` follows upstream's schema (`gen-ui-nsh: []`). Any skip entry or skipped manifest record whose reason does not match one of the five design-skip reasons listed in upstream `conformance/allowed_skips.yaml` fails CI (`conformance/skip-policy.mjs`, verified by negative tests in `tests/conformance/run-conformance-tests.mjs`).
+- **0 skipped cases:** `conformance/allowed_skips.yaml` follows upstream's schema (`gen-ui-nsh: []`). Every skip authorization must name literal suite and case names (suite-only and wildcard entries are rejected), and any skip entry or skipped manifest record whose reason does not match one of the five design-skip reasons listed in upstream `conformance/allowed_skips.yaml` fails CI (`conformance/skip-policy.mjs`, verified by negative tests in `tests/conformance/run-conformance-tests.mjs`).
 
 ### Registered Unsupported Checks (Not Skipped Cases)
 

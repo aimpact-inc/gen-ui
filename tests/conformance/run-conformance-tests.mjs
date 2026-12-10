@@ -320,6 +320,81 @@ try {
     assert.match(missingRes.stderr, /INVALID_ALLOWED_SKIPS_SCHEMA/);
   });
 
+  runCase("negative: suite-only allowed_skips.yaml entry without literal cases fails verification", () => {
+    const dir = resolve(scratchRoot, "neg-suite-only-skip");
+    const mDir = resolve(dir, "manifest");
+    const suiteOnlySkips = resolve(dir, "suite_only_allowed_skips.yaml");
+    const reason = "a suite another harness runs";
+    writeModifiedManifest(mDir, baseManifestRecords, targetSuite, targetCase, {
+      status: "skipped",
+      reason,
+    });
+    writeFileSync(
+      suiteOnlySkips,
+      YAML.stringify({
+        "gen-ui-nsh": [
+          {
+            suites: [targetSuite],
+            why: reason,
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: suiteOnlySkips, a2uiRoot });
+    assert.notEqual(res.status, 0, "suite-only skip authorization must fail verify-record.mjs");
+    assert.match(res.stderr, /SKIP_AUTHORIZATION_REQUIRES_LITERAL_CASES/);
+
+    const emptyCasesSkips = resolve(dir, "empty_cases_allowed_skips.yaml");
+    writeFileSync(
+      emptyCasesSkips,
+      YAML.stringify({
+        "gen-ui-nsh": [
+          {
+            suites: [targetSuite],
+            cases: [],
+            why: reason,
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const emptyRes = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: emptyCasesSkips, a2uiRoot });
+    assert.notEqual(emptyRes.status, 0, "empty cases list in allowed_skips.yaml must fail verify-record.mjs");
+    assert.match(emptyRes.stderr, /SKIP_AUTHORIZATION_REQUIRES_LITERAL_CASES/);
+  });
+
+  runCase("negative: wildcard suite or case patterns in allowed_skips.yaml fail verification", () => {
+    const dir = resolve(scratchRoot, "neg-wildcard-skip");
+    const mDir = resolve(dir, "manifest");
+    const reason = "a suite another harness runs";
+    writeModifiedManifest(mDir, baseManifestRecords, targetSuite, targetCase, {
+      status: "skipped",
+      reason,
+    });
+
+    const cases = [
+      { label: "suite-star", suites: ["core/*.yaml"], cases: [targetCase] },
+      { label: "suite-globstar", suites: ["**/*.yaml"], cases: [targetCase] },
+      { label: "case-star", suites: [targetSuite], cases: ["tabs_*"] },
+      { label: "case-question", suites: [targetSuite], cases: ["tabs_switch_conten?"] },
+      { label: "case-bracket", suites: [targetSuite], cases: ["[t]abs_switch_content"] },
+    ];
+    for (const entry of cases) {
+      const skipsPath = resolve(dir, `${entry.label}.yaml`);
+      writeFileSync(
+        skipsPath,
+        YAML.stringify({
+          "gen-ui-nsh": [{ suites: entry.suites, cases: entry.cases, why: reason }],
+        }),
+        "utf8",
+      );
+      const res = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: skipsPath, a2uiRoot });
+      assert.notEqual(res.status, 0, `${entry.label}: wildcard skip authorization must fail verify-record.mjs`);
+      assert.match(res.stderr, /SKIP_AUTHORIZATION_WILDCARD_FORBIDDEN/);
+    }
+  });
+
   runCase("negative: xfailed manifest record fails upstream check_executed_cases.py with GAP", () => {
     const dir = resolve(scratchRoot, "neg-xfailed");
     const mDir = resolve(dir, "manifest");
