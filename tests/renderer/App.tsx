@@ -260,7 +260,20 @@ const blockSurface = (rev: number) =>
     ui: {},
   });
 
+/** The same component id and type, resolved from a different catalog in rev 2. */
+const catalogSurface = (rev: number) =>
+  surface(
+    "cat1",
+    rev,
+    [
+      { id: "root", component: "Column", children: ["label"] },
+      { id: "label", component: "Label", "@catalogId": rev === 1 ? "test/label-a/v1" : "test/label-b/v1", text: "hello" },
+    ],
+    { bindings: {}, status: {}, ui: {} },
+  );
+
 const synthetic = new Map<string, (rev: number) => SurfaceRead>([
+  ["cat1", catalogSurface],
   ["rich1", richSurface],
   ["misc1", miscSurface],
   ["blk1", blockSurface],
@@ -332,6 +345,19 @@ registry.register({
   },
 });
 
+for (const [catalogId, prefix] of [["test/label-a/v1", "A"], ["test/label-b/v1", "B"]] as const) {
+  registry.register({
+    definition: {
+      catalogId,
+      protocolVersion: "1.0",
+      components: {
+        Label: { type: "object", properties: { component: { const: "Label" }, text: { type: "string" } }, required: ["component", "text"] },
+      },
+    },
+    components: { Label: propComponent((props) => <Text>{`${prefix}:${String(props().text)}`}</Text>) },
+  });
+}
+
 /** Pending `read()` replies by item, for scenes that settle reads out of order. */
 const deferred = new Map<string, Array<(result: ReadResult) => void>>();
 let lifecycleRead: () => ReadResult = () => lifecycleSurface(1, KPI_V1);
@@ -382,6 +408,7 @@ const klineProjection = projection("kline1", 1);
 const profProjection = projection("prof1", 1);
 const reportProjection = projection("o2report", 1);
 const richProjection = projection("rich1", 1);
+const catalogProjection = projection("cat1", 1);
 const miscProjection = projection("misc1", 1);
 const blockProjection = projection("blk1", 1);
 const upgradeProjection = projection("upg1", 1);
@@ -391,7 +418,7 @@ const controllers = new Map<string, ItemController>();
 const inspections = new Map<string, () => SurfaceInspection>();
 
 // --- Scenes ---------------------------------------------------------------------------------------------------------
-type Scene = "list" | "filter" | "lifecycle" | "siblings" | "kline" | "profile" | "o2" | "rich" | "misc" | "block" | "upgrade";
+type Scene = "list" | "filter" | "lifecycle" | "siblings" | "kline" | "profile" | "o2" | "rich" | "misc" | "block" | "upgrade" | "catalog";
 const scene = signal<Scene>("list");
 const lifeMounted = signal(true);
 const statusLine = signal("ready");
@@ -530,6 +557,7 @@ host.on("report_keys", (itemKey: unknown) => {
 });
 
 host.on("swap_kline_rev2", () => advance(klineProjection, 2));
+host.on("swap_catalog_rev2", () => advance(catalogProjection, 2));
 
 host.on("diagnostics", (kind: unknown) => host.post("diagnostics", diagnostics.filter((d) => d.kind === kind)));
 
@@ -669,6 +697,9 @@ function App() {
       </If>
       <If when={scene() === "profile"}>
         <Item itemKey="prof1" projection={profProjection} />
+      </If>
+      <If when={scene() === "catalog"}>
+        <Item itemKey="cat1" projection={catalogProjection} />
       </If>
       <If when={scene() === "misc"}>
         <Item itemKey="misc1" projection={miscProjection} />

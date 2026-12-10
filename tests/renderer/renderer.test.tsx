@@ -134,6 +134,15 @@ describe("A2UI v1.0 NSH renderer: revisions and surface lifecycle (ADR-068 D2)",
 
   // The crosshair is signal state of the same native KLine instance as the zoom; the NSH 0.9.0 headless runner
   // does not deliver KLine's crosshair keys, hover or touches, so the kept instance stands for it here.
+  test("a node whose catalog changes under the same id and type renders with the new catalog", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "catalog");
+    await app.waitFor("text:A:hello");
+    await app.host.send("swap_catalog_rev2");
+    await app.waitFor("text:B:hello");
+    expect(app.texts()).not.toContain("A:hello");
+  });
+
   test("K-line zoom and the native chart instance survive a rev swap", async () => {
     const app = await open("./App.tsx", DESKTOP);
     await app.host.send("scene", "kline");

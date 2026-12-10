@@ -124,15 +124,16 @@ export function SurfaceView(props: SurfaceViewProps): JSX.Element {
 }
 
 /**
- * Render keys for one child list: component id and type, plus an occurrence index among siblings with the same
- * id and type so repeated references stay distinct. Static siblings are keyed by identity across revisions.
+ * Render keys for one child list: component id, resolved catalog and type, plus an occurrence index among siblings
+ * with the same id, catalog and type so repeated references stay distinct. Static siblings are keyed by identity
+ * across revisions; a node whose catalog or type changes gets a new render instance.
  * TODO(#9): template instances share one component id, so their occurrence index is the row index and they
  * keep the spec's positional identity until A2UI gives template rows a data identity (a2ui#1745).
  */
-export function siblingRenderKeys(nodes: readonly ComponentNode[]): string[] {
+export function siblingRenderKeys(nodes: readonly ComponentNode[], catalogOf: (node: ComponentNode) => string | undefined): string[] {
   const seen = new Map<string, number>();
   return nodes.map((node) => {
-    const base = `${node.componentId}:${node.state === "pending" ? "pending" : node.type}`;
+    const base = JSON.stringify([node.componentId, catalogOf(node) ?? "", node.state === "pending" ? "pending" : node.type]);
     const occurrence = seen.get(base) ?? 0;
     seen.set(base, occurrence + 1);
     return `${base}#${occurrence}`;
@@ -149,7 +150,8 @@ function childEntries(env: Env, nodes: readonly ComponentNode[]): ChildEntry[] {
     }
     return true;
   });
-  const keys = siblingRenderKeys(shown);
+  const surfaceId = env.surfaceId();
+  const keys = siblingRenderKeys(shown, (node) => (surfaceId ? env.runtime.catalogIdOf(surfaceId, node.componentId) : undefined));
   return shown.map((node, index) => ({ key: keys[index]!, node }));
 }
 
