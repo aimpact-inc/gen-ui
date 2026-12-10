@@ -55,7 +55,7 @@ export class CatalogRegistry {
       throw new Error("Catalog definition has no catalogId");
     }
     // A definition without `protocolVersion` is a 0.9 catalog by the spec's default; this renderer is v1.0 only.
-    if (typeof definition.protocolVersion !== "string" || !/^1\.0(?:\.\d+)?$/.test(definition.protocolVersion)) {
+    if (definition.protocolVersion !== "1.0") {
       throw new Error(`Catalog "${catalogId}" is not an A2UI v1.0 catalog (protocolVersion ${JSON.stringify(definition.protocolVersion)})`);
     }
     if (this.#catalogs.has(catalogId)) {
@@ -63,12 +63,14 @@ export class CatalogRegistry {
     }
     const declared = Object.keys(definition.components ?? {});
     const implemented = Object.keys(impl.components);
-    const missing = declared.filter((name) => !Object.hasOwn(impl.components, name));
+    const missing = declared.filter(
+      (name) => !Object.hasOwn(impl.components, name) || typeof impl.components[name]?.render !== "function",
+    );
     const undeclared = implemented.filter((name) => !declared.includes(name));
     if (missing.length > 0 || undeclared.length > 0) {
       throw new Error(
         `Catalog "${catalogId}" implementations do not match its definition: ` +
-          `missing ${JSON.stringify(missing)}, undeclared ${JSON.stringify(undeclared)}`,
+          `missing or without render ${JSON.stringify(missing)}, undeclared ${JSON.stringify(undeclared)}`,
       );
     }
     this.#catalogs.set(catalogId, { impl, a2ui: toA2uiCatalog(definition, impl.functions ?? []) });
