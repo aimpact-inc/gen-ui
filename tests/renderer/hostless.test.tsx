@@ -170,6 +170,46 @@ describe("hostless pre-mount A2UI v1.0 admission through the public renderer ent
     expect(runtime.surface("hl_meta")).toBeUndefined();
   });
 
+  test("rejects bare accessibility, checks, catalogId and metadata even when declared in component schema", () => {
+    const customCatalog: CatalogDefinition = {
+      catalogId: "test/custom-bare/v1",
+      protocolVersion: "1.0",
+      components: {
+        CustomBox: {
+          type: "object",
+          properties: {
+            component: { const: "CustomBox" },
+            accessibility: { type: "string" },
+            checks: { type: "string" },
+            catalogId: { type: "string" },
+            metadata: { type: "string" },
+          },
+          required: ["component"],
+        },
+      },
+    };
+    const registry = new CatalogRegistry();
+    registry.register({ definition: customCatalog as never, components: { CustomBox: stub } });
+    const runtime = new SurfaceRuntime({ registry, profile: false, diagnostics: () => {} });
+    const hostless = createHostlessRuntime(runtime, { catalogs: [customCatalog] });
+
+    for (const bareKey of ["accessibility", "checks", "catalogId", "metadata"] as const) {
+      const sid = `hl_custom_${bareKey}`;
+      const res = hostless.process([
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: sid,
+            catalogId: customCatalog.catalogId,
+            components: [{ id: "root", component: "CustomBox", [bareKey]: "val" }],
+          },
+        },
+      ]);
+      expect(res.ok).toBe(false);
+      expect(runtime.surface(sid)).toBeUndefined();
+    }
+  });
+
   test("admits and mounts a canonical A2UI v1.0 batch", () => {
     const { runtime, hostless } = makeHostlessSession();
     const res = hostless.process([

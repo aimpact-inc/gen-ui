@@ -5,7 +5,6 @@ import { extractComponentChildRefs } from "./topology.ts";
 import {
   isPlainObject,
   type AdmissionError,
-  type BareComponentMixinKey,
   type CatalogDefinition,
   type FunctionDefinition,
   type JsonSchema,
@@ -42,13 +41,6 @@ const VALID_RETURN_TYPES = new Set([
 
 const VALID_ALLOWED_CALLERS = new Set(["rendererOnly", "agentOnly", "rendererOrAgent"]);
 
-const BARE_MIXIN_KEYS: readonly BareComponentMixinKey[] = [
-  "catalogId",
-  "metadata",
-  "accessibility",
-  "checks",
-];
-
 function schemaReferencesCheckable(schema: JsonSchema, seen = new Set<JsonSchema>()): boolean {
   if (seen.has(schema)) return false;
   seen.add(schema);
@@ -63,52 +55,6 @@ function schemaReferencesCheckable(schema: JsonSchema, seen = new Set<JsonSchema
     return schema.allOf.some((branch) => schemaReferencesCheckable(branch, seen));
   }
   return false;
-}
-
-/**
- * Collects any bare mixin key names (`catalogId`, `metadata`, `accessibility`, `checks`)
- * explicitly declared as custom component properties in the component's own schema
- * (including inside `allOf`/`oneOf`/`anyOf` branches), excluding inline `ComponentCommon`
- * blocks that co-declare `id` with the standard mixin shape.
- */
-function collectDeclaredCustomBareMixins(
-  schema: JsonSchema,
-  out = new Set<BareComponentMixinKey>(),
-  seen = new Set<JsonSchema>(),
-): ReadonlySet<BareComponentMixinKey> {
-  if (seen.has(schema)) return out;
-  seen.add(schema);
-  if (schema.properties) {
-    const hasInlineId = Object.hasOwn(schema.properties, "id");
-    for (const key of BARE_MIXIN_KEYS) {
-      if (!Object.hasOwn(schema.properties, key)) continue;
-      const propSchema = schema.properties[key]!;
-      // Inline ComponentCommon mixin beside inline `id` is not a custom property.
-      if (hasInlineId) {
-        if (key === "catalogId" && propSchema.type === "string" && !propSchema.enum && !propSchema.const) {
-          continue;
-        }
-        if (
-          key === "metadata" &&
-          propSchema.type === "object" &&
-          propSchema.properties &&
-          Object.keys(propSchema.properties).length === 1 &&
-          Object.hasOwn(propSchema.properties, "extensions")
-        ) {
-          continue;
-        }
-      }
-      out.add(key);
-    }
-  }
-  for (const list of [schema.allOf, schema.oneOf, schema.anyOf]) {
-    if (list) {
-      for (const branch of list) {
-        collectDeclaredCustomBareMixins(branch, out, seen);
-      }
-    }
-  }
-  return out;
 }
 
 function validateMetadataExtensions(
@@ -335,7 +281,6 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
           schema: compSchema,
           textFormat: {},
           checkable: schemaReferencesCheckable(compSchema),
-          declaredCustomBareMixins: collectDeclaredCustomBareMixins(compSchema),
           childRefs: extractComponentChildRefs(compSchema, catalog),
           ...(compSchema.allowedParents ? { allowedParents: [...compSchema.allowedParents] } : {}),
           ...(compSchema.allowedChildren ? { allowedChildren: [...compSchema.allowedChildren] } : {}),

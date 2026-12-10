@@ -610,9 +610,10 @@ export function validateV1Component(
     }
   }
 
-  // Reject legacy bare mixin keys unless explicitly declared as custom component properties.
+  // Unconditionally reject the four reserved bare mixin names on every component instance,
+  // regardless of whether the component schema declares a property of the same name.
   for (const bareKey of BARE_MIXIN_KEYS) {
-    if (Object.hasOwn(comp, bareKey) && !def?.declaredCustomBareMixins.has(bareKey)) {
+    if (Object.hasOwn(comp, bareKey)) {
       errors.push(
         makeError({
           code: "schema_invalid",

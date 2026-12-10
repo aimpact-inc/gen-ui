@@ -71,6 +71,8 @@ const STRICT_V1_INTENTIONAL_REJECTIONS = new Set([
   "test_v10_legacy_catalog_id_routes_by_default_catalog_schema",
   "test_v10_legacy_catalog_id_routes_when_target_declares_non_string_catalog_id",
   "test_v10_inline_catalog_id_and_metadata_standard_only_beside_inline_id",
+  "test_v10_at_prefixed_envelope_coexists_with_custom_component_properties",
+  "test_v10_custom_envelope_properties_declared_in_combiner_branches",
 ]);
 
 // Upstream message_processor_v1_0.yaml cases whose fixtures still write legacy bare `catalogId` on

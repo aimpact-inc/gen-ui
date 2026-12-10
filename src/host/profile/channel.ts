@@ -138,10 +138,9 @@ export function checkComponentChannelRules(
 ): void {
   const allowed = policy?.allowedMembers ?? new Set<AllowedPolicyMember>();
 
-  // Reject legacy bare mixin keys unless declared as custom component properties.
+  // Unconditionally reject the four reserved bare mixin names on every component instance.
   for (const bareKey of BARE_MIXIN_KEYS) {
     if (!Object.hasOwn(comp, bareKey)) continue;
-    if (def?.declaredCustomBareMixins.has(bareKey)) continue;
     if (bareKey === "accessibility" && def?.hostBound) {
       errors.push({
         code: "accessibility_model_text",

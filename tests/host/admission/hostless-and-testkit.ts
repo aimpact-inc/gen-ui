@@ -211,6 +211,43 @@ export function runHostlessAndTestkitSuite(
     parityLog.push(`hl:bare_metadata=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
   });
 
+  runCase("hostless.rejects_reserved_bare_names_even_when_declared_in_schema", () => {
+    const customCatalog: CatalogDefinition = {
+      catalogId: "test/custom-bare-props/v1",
+      protocolVersion: "1.0",
+      components: {
+        CustomBox: {
+          type: "object",
+          properties: {
+            component: { const: "CustomBox" },
+            accessibility: { type: "string" },
+            checks: { type: "string" },
+            catalogId: { type: "string" },
+            metadata: { type: "string" },
+          },
+          required: ["component"],
+        },
+      },
+    };
+    for (const bareKey of ["accessibility", "checks", "catalogId", "metadata"] as const) {
+      const spy = createSpyTarget();
+      const wrapped = createHostlessRuntime(spy.target, { catalogs: [customCatalog] });
+      const res = wrapped.process([
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: `s_custom_${bareKey}`,
+            catalogId: customCatalog.catalogId,
+            components: [{ id: "root", component: "CustomBox", [bareKey]: "custom-value" }],
+          },
+        },
+      ]);
+      assert(!res.ok && !res.admitted, `bare ${bareKey} must be rejected even when schema declares it`);
+      assert(spy.calls.length === 0, `target.process must not be called for custom bare ${bareKey}`);
+      parityLog.push(`hl:custom_bare_${bareKey}=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+    }
+  });
+
   runCase("hostless.atomic_rollback_and_canonical_v1_mount", () => {
     const { wrapped, spy } = makeHostless();
     // Batch fails on message 1: validator must roll back message 0's createSurface too.

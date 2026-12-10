@@ -153,7 +153,6 @@ export interface RegisteredComponent {
   readonly hostBound?: ComAimpactGenuiHostBoundDeclaration;
   readonly textFormat: TextFormatMap;
   readonly checkable: boolean;
-  readonly declaredCustomBareMixins: ReadonlySet<BareComponentMixinKey>;
   readonly childRefs: ComponentChildRefs;
   readonly allowedParents?: readonly string[];
   readonly allowedChildren?: readonly string[];
