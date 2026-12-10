@@ -1,3 +1,4 @@
+import type { CatalogDefinition as SchemaCatalog, JsonSchema } from "../../host/admission/types.ts";
 import type { ComponentInstance } from "../types.ts";
 
 /** Internal brand for gen-ui `ComponentNode` instances; non-enumerable and unforgeable from JSON data. */
@@ -171,6 +172,7 @@ export interface CompiledComponent {
   readonly name: string;
   readonly plans: ReadonlyMap<string, PropPlan>;
   readonly checkable: boolean;
+  readonly schema: JsonSchema;
 }
 
 export interface CompiledFunction {
@@ -183,6 +185,7 @@ export interface CompiledFunction {
 
 export interface CompiledCatalog {
   readonly id: string;
+  readonly definition: SchemaCatalog;
   readonly protocolVersion: string;
   readonly components: ReadonlyMap<string, CompiledComponent>;
   readonly functions: ReadonlyMap<string, CompiledFunction>;

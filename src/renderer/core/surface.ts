@@ -1,13 +1,13 @@
-import type { ComponentInstance } from "../types.ts";
+import { prepareComponent, validateComponentGraph } from "./component-validation.ts";
 import { SurfaceDataModel } from "./data-model.ts";
 import {
   EventChannel,
-  isPlainObject,
   type A2uiSurface,
   type ActionPayload,
   type CompiledCatalog,
   type StoredComponent,
   type SurfaceError,
+  type ValidationConfig,
 } from "./types.ts";
 
 export interface AgentCallHandle {
@@ -87,41 +87,25 @@ export class ManagedSurface implements A2uiSurface {
     return Array.from(this.#components.values());
   }
 
-  setComponents(list: readonly ComponentInstance[]): void {
+  setComponents(list: readonly unknown[], config?: ValidationConfig): SurfaceError | undefined {
+    const staged = new Map<string, StoredComponent>();
+    const paths = new Map<string, string>();
+    const lookup = (id: string | undefined) => this.resolveCatalog(id);
     for (let i = 0; i < list.length; i += 1) {
-      const raw = list[i]!;
-      const id = raw.id;
-      const type = raw.component;
-      const catalogId = typeof raw["@catalogId"] === "string" ? raw["@catalogId"] : this.catalogId;
-      const properties: Record<string, unknown> = {};
-      let accessibility: Readonly<Record<string, unknown>> | undefined;
-      let checks: readonly unknown[] | undefined;
-      let metadata: Readonly<Record<string, unknown>> | undefined;
-
-      for (const [key, value] of Object.entries(raw)) {
-        if (key === "id" || key === "component" || key === "@catalogId") continue;
-        if (key === "@accessibility") {
-          if (isPlainObject(value)) accessibility = value;
-        } else if (key === "@checks") {
-          if (Array.isArray(value)) checks = value;
-        } else if (key === "@metadata") {
-          if (isPlainObject(value)) metadata = value;
-        } else {
-          properties[key] = value;
-        }
-      }
-
-      this.#components.set(id, {
-        id,
-        type,
-        catalogId,
-        properties,
-        accessibility,
-        checks,
-        metadata,
-        raw,
-      });
+      const path = `/components/${i}`;
+      const component = prepareComponent(list[i], path, this.catalogId, lookup, !config || config.allowUnknownElements === true);
+      if ("code" in component) return { ...component, surfaceId: this.id };
+      if (staged.has(component.id)) return {
+        code: "INTEGRITY_ERROR", surfaceId: this.id, path: `${path}/id`, message: `Duplicate component ID: '${component.id}'.`,
+      };
+      staged.set(component.id, component);
+      if (config) paths.set(component.id, path);
     }
+    if (config) {
+      const error = validateComponentGraph(new Map([...this.#components, ...staged]), paths, lookup, config);
+      if (error) return { ...error, surfaceId: this.id };
+    }
+    for (const [id, component] of staged) this.#components.set(id, component);
     this.bumpVersion();
   }
 

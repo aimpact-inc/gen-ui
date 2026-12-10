@@ -1,4 +1,3 @@
-import type { ComponentInstance } from "../types.ts";
 import { DataModelError, resolveDataPath, SurfaceDataModel } from "./data-model.ts";
 import { ExpressionError } from "./expressions.ts";
 import { ManagedSurface, type AgentCallHandle } from "./surface.ts";
@@ -10,6 +9,7 @@ import {
   type OutboundMessage,
   type OutboundMessageListener,
   type SurfaceError,
+  type ValidationConfig,
 } from "./types.ts";
 
 interface PendingAgentCall {
@@ -35,6 +35,7 @@ export class MessageEngine {
   readonly #pendingCalls = new Map<string, PendingAgentCall>();
   readonly #outboundListener: OutboundMessageListener | undefined;
   readonly #onSurfaceMutation: (() => void) | undefined;
+  readonly #validationConfig: ValidationConfig | undefined;
   #nextCallId = 1;
   #surfaceVersion = 0;
   readonly #nextSurfaceVersion = () => ++this.#surfaceVersion;
@@ -43,12 +44,14 @@ export class MessageEngine {
     readonly catalogs: readonly CompiledCatalog[];
     readonly outboundListener?: OutboundMessageListener;
     readonly onSurfaceMutation?: () => void;
+    readonly validationConfig?: ValidationConfig;
   }) {
     for (const catalog of options.catalogs) {
       this.#catalogs.set(catalog.id, catalog);
     }
     this.#outboundListener = options.outboundListener;
     this.#onSurfaceMutation = options.onSurfaceMutation;
+    this.#validationConfig = options.validationConfig;
   }
 
   getSurface(surfaceId: string): ManagedSurface | undefined {
@@ -89,8 +92,8 @@ export class MessageEngine {
     const errors: ErrorEnvelope[] = [];
     for (let i = 0; i < messages.length; i += 1) {
       const msg = messages[i];
-      if (!isPlainObject(msg) || msg.version !== "1.0") {
-        errors.push(errorEnvelope({ code: "VALIDATION_FAILED", message: 'Expected A2UI v1.0 message with version "1.0".' }));
+      if (!isPlainObject(msg) || msg.version !== "1.0" || Object.keys(msg).length !== 2) {
+        errors.push(errorEnvelope({ code: "VALIDATION_FAILED", message: 'Expected A2UI v1.0 message with version "1.0" and one operation.' }));
         continue;
       }
 
@@ -159,8 +162,16 @@ export class MessageEngine {
       onVersionBump: this.#onSurfaceMutation,
     });
 
-    if (Array.isArray(raw.components)) {
-      surface.setComponents(raw.components as ComponentInstance[]);
+    if (raw.components !== undefined) {
+      if (!Array.isArray(raw.components) || raw.components.length === 0) {
+        errors.push(errorEnvelope({ code: "VALIDATION_FAILED", surfaceId, path: "/components", message: "Expected a non-empty components array." }));
+        return;
+      }
+      const error = surface.setComponents(raw.components, this.#validationConfig);
+      if (error) {
+        errors.push(errorEnvelope(error));
+        return;
+      }
     }
 
     this.#surfaces.set(surfaceId, surface);
@@ -168,8 +179,14 @@ export class MessageEngine {
   }
 
   #handleUpdateComponents(raw: unknown, errors: ErrorEnvelope[]): void {
-    if (!isPlainObject(raw) || typeof raw.surfaceId !== "string" || !Array.isArray(raw.components)) {
-      errors.push(errorEnvelope({ code: "VALIDATION_FAILED", message: "updateComponents requires surfaceId and components array." }));
+    if (!isPlainObject(raw) || typeof raw.surfaceId !== "string" || raw.surfaceId.length === 0 ||
+      !Array.isArray(raw.components) || raw.components.length === 0 || Object.keys(raw).length !== 2) {
+      errors.push(errorEnvelope({
+        code: "VALIDATION_FAILED",
+        ...(isPlainObject(raw) && typeof raw.surfaceId === "string" ? { surfaceId: raw.surfaceId } : {}),
+        path: "/updateComponents",
+        message: "updateComponents requires only surfaceId and a non-empty components array.",
+      }));
       return;
     }
     const surface = this.#surfaces.get(raw.surfaceId);
@@ -183,7 +200,8 @@ export class MessageEngine {
       );
       return;
     }
-    surface.setComponents(raw.components as ComponentInstance[]);
+    const error = surface.setComponents(raw.components, this.#validationConfig);
+    if (error) errors.push(errorEnvelope(error));
   }
 
   #handleUpdateDataModel(raw: unknown, errors: ErrorEnvelope[]): void {

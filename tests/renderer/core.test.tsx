@@ -26,6 +26,7 @@ function makeBasicRuntime(options?: {
   extraCatalogs?: ReadonlyArray<{ definition: Record<string, unknown>; functions?: readonly FunctionImplementation[] }>;
   onAction?: (action: ActionPayload) => void;
   outboundListener?: OutboundMessageListener;
+  validationConfig?: ConstructorParameters<typeof SurfaceRuntime>[0]["validationConfig"];
 }) {
   const registry = new CatalogRegistry();
   const components = Object.fromEntries(
@@ -49,6 +50,7 @@ function makeBasicRuntime(options?: {
     diagnostics: (d) => diagnostics.push(d),
     onAction: options?.onAction,
     outboundListener: options?.outboundListener,
+    validationConfig: options?.validationConfig,
   });
   return { runtime, diagnostics };
 }
@@ -324,6 +326,27 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(validateRegex("😀".repeat(4097), "^.+$")).toEqual({ valid: false });
   });
 
+  test("validates a full updateComponents batch before changing the surface", () => {
+    const { runtime } = makeBasicRuntime({ validationConfig: {} });
+    const base = { id: "root", component: "Text", text: "original" };
+    runtime.process([{ version: "1.0", createSurface: { surfaceId: "s_batch", catalogId: BASIC_ID, components: [base] } }]);
+    for (const [components, code] of [
+      [[{ ...base, text: "changed" }, null], "VALIDATION_FAILED"],
+      [[{ ...base, text: 7 }], "VALIDATION_FAILED"],
+      [[{ id: "root", component: "Column", children: ["missing"] }], "INTEGRITY_ERROR"],
+      [[base, { ...base, id: "orphan" }], "INTEGRITY_ERROR"],
+      [[{ id: "root", component: "Unknown" }], "VALIDATION_FAILED"],
+    ] as const) {
+      expect(runtime.process([{ version: "1.0", updateComponents: { surfaceId: "s_batch", components } }])[0])
+        .toMatchObject({ error: { code, surfaceId: "s_batch" } });
+      expect(runtime.instance("s_batch", "root")).toEqual(base);
+    }
+    const children = [{ id: "child", component: "Text", text: "progressive" }] as const;
+    const relaxed = makeBasicRuntime({ validationConfig: { allowMissingRoot: true, allowOrphanComponents: true } }).runtime;
+    expect(relaxed.process([{ version: "1.0", createSurface: { surfaceId: "s_progressive", catalogId: BASIC_ID, components: children } }])).toEqual([]);
+    expect(relaxed.instance("s_progressive", "child")).toEqual(children[0]);
+  });
+
   test("creates surfaces without a default catalog when the component names its catalog", () => {
     const { runtime } = makeBasicRuntime();
     const errors = runtime.process([{ version: "1.0", createSurface: {
@@ -342,7 +365,7 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     }] });
     runtime.process([{ version: "1.0", createSurface: {
       surfaceId: "s_checks", catalogId: BASIC_ID,
-      components: [{ id: "root", component: "TextField", label: "Entry", "@checks": [
+      components: [{ id: "root", component: "TextField", label: "Entry", value: "", "@checks": [
         { condition: { "@call": "checkMessage", args: { explicit: true } }, message: "overridden" },
         { condition: { "@call": "checkMessage" }, message: "fallback" },
       ] }],

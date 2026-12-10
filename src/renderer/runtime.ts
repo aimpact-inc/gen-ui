@@ -51,6 +51,7 @@ export class SurfaceRuntime {
     this.#options = options;
     this.#engine = new MessageEngine({
       catalogs: options.registry.catalogs(),
+      validationConfig: options.validationConfig,
       outboundListener: options.outboundListener,
       onSurfaceMutation: () => this.#notify(),
     });

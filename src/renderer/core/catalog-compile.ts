@@ -1,3 +1,4 @@
+import type { CatalogDefinition as SchemaCatalog, JsonSchema } from "../../host/admission/types.ts";
 import type { CatalogDefinition } from "../../registry/index.ts";
 import {
   isPlainObject,
@@ -49,6 +50,7 @@ export function compileCatalog(
 
   return {
     id: definition.catalogId,
+    definition: definition as SchemaCatalog,
     protocolVersion: String(definition.protocolVersion ?? "1.0"),
     components,
     functions: compiledFunctions,
@@ -125,7 +127,7 @@ function compileComponent(
     if (plan) plans.set(propName, plan);
   }
 
-  return { name, plans, checkable };
+  return { name, plans, checkable, schema: schema as JsonSchema };
 }
 
 function buildPropPlan(
