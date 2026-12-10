@@ -282,6 +282,21 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(diagnostics.some((d) => d.kind === "a2ui_error" && d.message.includes("UNSUPPORTED_SYNTAX"))).toBe(true);
   });
 
+  test("checks prefer the result message and fall back to the rule message", () => {
+    const { runtime } = makeBasicRuntime({ extraFunctions: [{
+      name: "checkMessage",
+      execute: (args) => args.explicit ? { valid: false, message: "failed check" } : { valid: false },
+    }] });
+    runtime.process([{ version: "1.0", createSurface: {
+      surfaceId: "s_checks", catalogId: BASIC_ID,
+      components: [{ id: "root", component: "TextField", label: "Entry", "@checks": [
+        { condition: { "@call": "checkMessage", args: { explicit: true } }, message: "overridden" },
+        { condition: { "@call": "checkMessage" }, message: "fallback" },
+      ] }],
+    } }]);
+    expect(runtime.root("s_checks")?.props.validationErrors).toEqual(["failed check", "fallback"]);
+  });
+
   test("RPC handles callRendererFunction guards and callAgentFunction success/error correlation", () => {
     const outbound: OutboundMessage[] = [];
     const actions: ActionPayload[] = [];

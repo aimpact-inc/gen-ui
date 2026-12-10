@@ -631,8 +631,7 @@ export class SurfaceResolver {
             evaluated.severity === "warning" || evaluated.severity === "info" || evaluated.severity === "error"
               ? evaluated.severity
               : "error";
-          const message =
-            fallbackMessage ?? (typeof evaluated.message === "string" ? evaluated.message : undefined);
+          const message = typeof evaluated.message === "string" ? evaluated.message : fallbackMessage;
           const code = typeof evaluated.code === "string" ? evaluated.code : undefined;
           const entry: ValidationResult = {
             valid: false,
