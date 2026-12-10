@@ -962,6 +962,50 @@ export async function runAdmissionSuite(
       parityLog,
     );
 
+    // Narrowing cut 1: referencing common_types CheckRule in a component property schema is a registration error.
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/component-checkrule-prop/v1",
+        protocolVersion: "1.0",
+        components: {
+          CustomCard: {
+            type: "object",
+            properties: {
+              component: { const: "CustomCard" },
+              rule: { $ref: "common_types.json#/$defs/CheckRule" },
+            },
+            required: ["component"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "cat_component_prop_checkrule_ref",
+      parityLog,
+      "/components/CustomCard/properties/rule/$ref",
+    );
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/component-checkrule-alias/v1",
+        protocolVersion: "1.0",
+        $defs: {
+          RuleAlias: { $ref: "common_types.json#/$defs/CheckRule" },
+        },
+        components: {
+          CustomCard: {
+            type: "object",
+            properties: {
+              component: { const: "CustomCard" },
+              rule: { $ref: "#/$defs/RuleAlias" },
+            },
+            required: ["component"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "cat_component_prop_checkrule_alias_ref",
+      parityLog,
+    );
+
     // Supported keywords `minimum`, `maximum`, and `format` MUST be actively enforced at runtime.
     const strictKeywordsReg = registerCatalog({
       catalogId: "test/strict-keywords/v1",

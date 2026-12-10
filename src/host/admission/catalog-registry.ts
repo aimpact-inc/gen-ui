@@ -5,6 +5,7 @@ import { extractComponentChildRefs } from "./topology.ts";
 import {
   describeUntrustedValue,
   isPlainObject,
+  ownGet,
   type AdmissionError,
   type CatalogDefinition,
   type FunctionDefinition,
@@ -41,6 +42,93 @@ const VALID_RETURN_TYPES = new Set([
 ]);
 
 const VALID_ALLOWED_CALLERS = new Set(["rendererOnly", "agentOnly", "rendererOrAgent"]);
+
+const CHECK_RULE_REFS = new Set([
+  `${COMMON_TYPES_PREFIX}CheckRule`,
+  `${COMMON_TYPES_ABS_PREFIX}CheckRule`,
+]);
+
+function rejectCheckRuleRefsInComponentSchema(
+  schema: unknown,
+  catalog: CatalogDefinition,
+  pointer: string,
+  errors: AdmissionError[],
+  seen = new Set<unknown>(),
+): void {
+  if (!isPlainObject(schema) || seen.has(schema)) return;
+  seen.add(schema);
+
+  if (typeof schema.$ref === "string") {
+    const ref = schema.$ref;
+    if (
+      CHECK_RULE_REFS.has(ref) ||
+      (ref === "#/$defs/CheckRule" && !ownGet(catalog.$defs, "CheckRule"))
+    ) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "$ref"),
+        message: "Component property schema must not reference common_types CheckRule",
+      });
+      return;
+    }
+    if (ref.startsWith("#/$defs/")) {
+      const defName = ref.slice("#/$defs/".length);
+      const target = ownGet(catalog.$defs, defName);
+      if (target !== undefined) {
+        rejectCheckRuleRefsInComponentSchema(target, catalog, pointer, errors, seen);
+      }
+    }
+  }
+
+  for (const mapKey of ["properties", "patternProperties"] as const) {
+    const mapVal = schema[mapKey];
+    if (isPlainObject(mapVal)) {
+      for (const [k, child] of Object.entries(mapVal)) {
+        rejectCheckRuleRefsInComponentSchema(
+          child,
+          catalog,
+          joinPointer(joinPointer(pointer, mapKey), k),
+          errors,
+          seen,
+        );
+      }
+    }
+  }
+  for (const singleKey of [
+    "items",
+    "contains",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "not",
+    "if",
+    "then",
+    "else",
+  ] as const) {
+    if (isPlainObject(schema[singleKey])) {
+      rejectCheckRuleRefsInComponentSchema(
+        schema[singleKey],
+        catalog,
+        joinPointer(pointer, singleKey),
+        errors,
+        seen,
+      );
+    }
+  }
+  for (const listKey of ["allOf", "anyOf", "oneOf"] as const) {
+    const branches = schema[listKey];
+    if (Array.isArray(branches)) {
+      for (let i = 0; i < branches.length; i += 1) {
+        rejectCheckRuleRefsInComponentSchema(
+          branches[i],
+          catalog,
+          joinPointer(joinPointer(pointer, listKey), i),
+          errors,
+          seen,
+        );
+      }
+    }
+  }
+}
 
 function schemaReferencesCheckable(schema: JsonSchema, seen = new Set<JsonSchema>()): boolean {
   if (!isPlainObject(schema) || seen.has(schema)) return false;
@@ -325,6 +413,7 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
         }
 
         validateSupportedSchemaSubset(compSchema, catalog, compPtr, errors);
+        rejectCheckRuleRefsInComponentSchema(compSchema, catalog, compPtr, errors);
 
         if (errors.length > preCompErrors) continue;
 
