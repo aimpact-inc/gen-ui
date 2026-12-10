@@ -194,4 +194,46 @@ describe("model-text parser (src/core/text)", () => {
     expect(textFormatOf(def({ text: "markdown-subset" }), "constructor")).toBe("plain");
     expect(() => textFormatOf(def({ text: "html" }), "text")).toThrow();
   });
+
+  test("long unmatched backtick runs stay literal without argument spreading and preserve later offsets", () => {
+    const trigger = "Prose " + "`".repeat(200000);
+    const parsed = accepted(trigger);
+    expect(parsed.plainText).toBe(trigger);
+    expect(parsed.document.blocks).toEqual([{ type: "paragraph", content: [{ type: "text", text: trigger }] }]);
+    expect(md(`${trigger} <b>`)).toEqual(rejectedAt(trigger.length + 1));
+  });
+
+  test("inline strong and emphasis nesting parses up to depth 16 and rejects deeper nesting at its source offset", () => {
+    const tooDeepAt = (offset: number) => ({
+      ok: false,
+      code: "text_markup",
+      offset,
+      message: "Inline strong and emphasis nesting deeper than 16 is outside the markdown subset and cannot be shown as literal text",
+    });
+
+    // Depth 16, wide siblings, and unmatched outer delimiters all parse cleanly.
+    expect(accepted("*".repeat(32) + "Prose" + "*".repeat(32)).plainText).toBe("Prose");
+    expect(accepted("*a ".repeat(16) + "x" + " a*".repeat(16)).plainText).toBe("a ".repeat(16) + "x" + " a".repeat(16));
+    expect(accepted("*a _b ".repeat(8) + "x" + " b_ a*".repeat(8)).plainText).toBe("a b ".repeat(8) + "x" + " b a".repeat(8));
+    expect(accepted("*x " + "**a** ".repeat(40) + "x*").plainText).toBe("x " + "a ".repeat(40) + "x");
+    expect(accepted("*".repeat(100) + "a" + "*".repeat(32)).plainText).toBe("*".repeat(68) + "a");
+
+    // Depth 17 and deeply nested triggers are rejected with text_markup and the opener delimiter's source offset.
+    expect(md("*".repeat(33) + "Prose" + "*".repeat(33))).toEqual(tooDeepAt(0));
+    expect(md("*".repeat(34) + "Prose" + "*".repeat(34))).toEqual(tooDeepAt(0));
+    expect(md("*a ".repeat(17) + "x" + " a*".repeat(17))).toEqual(tooDeepAt(0));
+    expect(md("_z " + "*a _b ".repeat(8) + "x" + " b_ a*".repeat(8) + " z_")).toEqual(tooDeepAt(0));
+    expect(md("## " + "*".repeat(34) + "a" + "*".repeat(34))).toEqual(tooDeepAt(3));
+    expect(md("- a\n  - " + "*".repeat(34) + "a" + "*".repeat(34))).toEqual(tooDeepAt(8));
+    expect(md("*".repeat(100) + "a" + "*".repeat(33))).toEqual(tooDeepAt(67));
+    expect(md("*".repeat(24000) + "Prose" + "*".repeat(24000))).toEqual(tooDeepAt(23966));
+
+    // Lowest source offset wins across rejection kinds.
+    expect(md("<b> " + "*".repeat(24000) + "Prose" + "*".repeat(24000))).toEqual(rejectedAt(0));
+    expect(md("*".repeat(34) + "a" + "*".repeat(34) + " <b>")).toEqual(tooDeepAt(0));
+  });
+
+  test("projected raw HTML before an over-deep delimiter is reported first", () => {
+    expect(md("<" + "*a ".repeat(17) + "x" + " a*".repeat(17) + ">")).toEqual(rejectedAt(0));
+  });
 });

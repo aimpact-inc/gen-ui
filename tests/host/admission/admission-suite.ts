@@ -25,6 +25,7 @@ import {
   validatePaipanSelectionSnapshot,
   type BaziPaipanSelectionSnapshot,
 } from "../../../fixtures/catalogs/bazi-ui/snapshot.ts";
+import { parseModelText } from "../../../src/core/text/index.ts";
 
 export interface AdmissionSuiteFixtures {
   readonly comAimpactGenuiSchema: JsonSchema;
@@ -2534,6 +2535,44 @@ export async function runAdmissionSuite(
       `Expected only /components/2/text=Some prose, got ${seenCoreChildText.join(",")}`,
     );
     parityLog.push("d35_ref_no_literal_fallback=>ok");
+  });
+
+  // ---------------------------------------------------------------------------
+  // core/text: no RangeError on unmatched backtick runs or over-deep inline nesting
+  // ---------------------------------------------------------------------------
+  await runCase("core_text.deterministic_limits_and_no_spread_across_runtimes", () => {
+    const unmatchedBackticks = "Prose " + "`".repeat(200000);
+    const backticksRes = parseModelText(unmatchedBackticks, "markdown-subset");
+    assert(backticksRes.ok, `unmatched backticks must stay literal text, got ${JSON.stringify(backticksRes)}`);
+    assertEqual(backticksRes.plainText, unmatchedBackticks, "unmatched backticks plainText");
+    parityLog.push(`core_text:unmatched_backticks=>ok:${backticksRes.plainText.length}`);
+
+    const deepEmphasis = "*".repeat(24000) + "Prose" + "*".repeat(24000);
+    const deepRes = parseModelText(deepEmphasis, "markdown-subset");
+    assert(!deepRes.ok, "deep emphasis nesting must be rejected");
+    assertEqual(deepRes.code, "text_markup", "deep emphasis rejection code");
+    assertEqual(deepRes.offset, 23966, "deep emphasis rejection offset");
+    parityLog.push(`core_text:deep_emphasis=>${deepRes.code}@${deepRes.offset}`);
+
+    const depth16 = parseModelText("*".repeat(32) + "Prose" + "*".repeat(32), "markdown-subset");
+    assert(depth16.ok, `depth-16 strong nesting must parse, got ${JSON.stringify(depth16)}`);
+    assertEqual(depth16.plainText, "Prose", "depth-16 strong plainText");
+
+    const depth17 = parseModelText("*".repeat(33) + "Prose" + "*".repeat(33), "markdown-subset");
+    assert(!depth17.ok, "depth-17 nesting must be rejected");
+    assertEqual(depth17.code, "text_markup", "depth-17 rejection code");
+    assertEqual(depth17.offset, 0, "depth-17 rejection offset");
+    parityLog.push(`core_text:depth_16_17=>ok|${depth17.code}@${depth17.offset}`);
+  });
+
+  await runCase("core_text.earlier_projected_html_wins_over_inline_depth", () => {
+    const source = "<" + "*a ".repeat(17) + "x" + " a*".repeat(17) + ">";
+    const parsed = parseModelText(source, "markdown-subset");
+    assert(!parsed.ok, "projected raw HTML must be rejected");
+    assertEqual(parsed.code, "text_markup", "projected raw HTML rejection code");
+    assertEqual(parsed.offset, 0, "projected raw HTML rejection offset");
+    assertEqual(parsed.message, "Raw HTML is outside the markdown subset and cannot be shown as literal text", "rejection reason");
+    parityLog.push(`core_text:earlier_projected_html=>${parsed.code}@${parsed.offset}`);
   });
 
   const passed = results.filter((r) => r.passed).length;
