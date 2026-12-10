@@ -80,6 +80,25 @@ export function collectFilters(components: readonly SelectComponent[]): FilterSp
   return filters;
 }
 
+/**
+ * The value a FilterBar holds: the reader's stored choice while it is still one of the bar's options,
+ * else the bar's `defaultValue`. Rendering, reader-state revalidation and print use this one rule.
+ */
+export function filterValueOf(bar: SelectComponent, stored: unknown): string {
+  const props = bar as unknown as { readonly defaultValue: string; readonly options: readonly { readonly value: string }[] };
+  return typeof stored === "string" && props.options.some((option) => option.value === stored) ? stored : props.defaultValue;
+}
+
+/** The current selection of a surface: each FilterBar's value, `stored` giving the reader's choice by component id. */
+export function selectionOf(components: readonly SelectComponent[], stored: (componentId: string) => unknown): FilterSelection {
+  const selection: Record<string, string> = {};
+  for (const component of components) {
+    if (component.component !== "FilterBar") continue;
+    selection[(component as unknown as { readonly filterId: string }).filterId] = filterValueOf(component, stored(component.id));
+  }
+  return selection;
+}
+
 /** Every combination of filter values, for checks that must hold under any selection. */
 export function enumerateSelections(filters: readonly FilterSpec[]): FilterSelection[] {
   let selections: Record<string, string>[] = [{}];

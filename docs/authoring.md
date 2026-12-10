@@ -45,7 +45,9 @@ copies the published schema.
 - A component shows when its parent shows and its `FilterBar` has one of the values in
   `in`. A rule whose filter has no selected value hides the component. Rendering, the
   Host's `filter_empty_container` check and print all decide with `src/core/select/`
-  (`visibleIds` for a tree, `isVisible` for one rule).
+  (`visibleIds` for a tree, `isVisible` for one rule, `selectionOf` for the reader's
+  current selection). The standard catalog registers this rule as its `visibility`, so
+  it applies to every installed catalog's components.
 - `FilterBar` itself has no `visibleWhen`, so the reader can change the selection.
   Keeping a FilterBar out of filterable containers is a Host placement rule.
 - Check: `checkVisibleWhenCopy(catalog, publishedSchema)`.
@@ -69,10 +71,14 @@ copies the published schema.
 - Model-written prose in a report (`Narrative`, `Callout`) draws with the
   `ai-narrative`, `ai-narrative-foreground` and `ai-narrative-rule` tokens and an
   "AI interpretation" label, set apart from verified data blocks.
-- A model-written number never draws with verified-data styling. The standard
-  model-filled components (`Table`, `KeyValue`, `MetricTile`) take their values as text
-  and draw them as model text; `Progress` draws its model-written fraction as a bar.
-  They belong in the `card` presentation only and are never evidence.
+- A model-written number never draws with verified-data styling. Every model-written
+  text a standard display component shows (body text, titles, labels, captions, table
+  cells and values) draws in `ai-narrative-foreground`, never `foreground`. The standard
+  model-filled components (`Table`, `KeyValue`, `MetricTile`) take their values as text;
+  `Progress` draws its model-written fraction as a bar. They belong in the `card`
+  presentation only and are never evidence.
+- A missing model-filled value is an absent `valueText`. A2UI v1.0 catalogs have no
+  `null` type: `@a2ui/web_core` reads `{ "type": "null" }` as "any value".
 - Only a Host-bound domain component draws verified data, from its bound snapshot. Its
   title is model text and draws as model text. Its units, labels and screen-reader text
   come from the snapshot or from the component implementation.
@@ -87,6 +93,7 @@ the `en` locale.
 
 A missing value draws blank: no dash, `N/A` or `0`. Screen readers hear "no value".
 
+- Draw it with `ValueText` from `catalogs/standard/nsh`.
 - Observed: the value's view shows no text, and its accessibility `value` is
   `no value` (the app's i18n supplies other locales).
 
@@ -96,6 +103,7 @@ A Host-bound block with a declared `asOf` pointer shows "Data as of" with the va
 pointer selects in the bound snapshot. A report shows it at report level too. Stale
 data still shows, with its date.
 
+- Draw it with `DataAsOf`, giving it the declared pointer.
 - Observed: the block shows `Data as of <value at asOf>`; a different snapshot value
   changes the text.
 
@@ -108,18 +116,27 @@ state, so colour is never the only signal.
   `muted-foreground` on `muted`, with a symbol and a reason.
 - `degraded`: the content draws, and a status line in `muted-foreground` with a symbol
   says that part of the data is missing.
+- The app gets this from `standardBlockAppearance(strings)` as `GenUiItem`'s
+  `appearance`. An app's own appearance reads `status()` with `untracked` when it decides
+  whether to wrap a node: the renderer calls it inside a tracked scope, and a tracked
+  read renders the node again on every change, which drops typed keystrokes.
 - Observed: the status text's colour equals the resolved `muted-foreground` token, in
   light and dark appearance.
 
 ## What the app injects
 
-gen-ui reads these from the app and has no default of its own:
+gen-ui reads these from the app and has no default of its own. The app passes them to
+`standardCatalog({ strings, allowLink })` from `catalogs/standard/nsh`:
 
-- i18n strings, including "no value", "Data as of" and "AI interpretation";
-- brand tokens, through `nsh.json` `"theme"`, in light and dark;
-- the allow-list source for external links opened by `Link`;
-- export hooks for CSV and print. Print follows the reader's current filter selection;
-  CSV covers every block.
+- i18n strings (`StandardStrings`), including "no value", "Data as of" and
+  "AI interpretation";
+- brand tokens, through `nsh.json` `"theme"`, in light and dark: `ai-narrative`,
+  `ai-narrative-foreground`, `ai-narrative-rule`, `muted`, `muted-foreground`,
+  `foreground`, `background`, `border`, `primary` and `primary-foreground`;
+- the allow-list for external links opened by `Link` (`allowLink`). A URL it refuses
+  does not open; the app also grants `openUrl` in `nsh.json` `capabilities`;
+- export hooks for CSV and print. Print follows the reader's current filter selection
+  (`selectionOf` and `visibleIds` from `src/core/select/`); CSV covers every block.
 
 ## Optional standard components
 
@@ -133,6 +150,14 @@ byok-sdk desktop app installs none of them.
 |---|---|---|
 | `visibleWhen` copy | `checkVisibleWhenCopy` | `testkit/fixtures/broken/visible-when-*.catalog.json` |
 | One prop name, one meaning | `checkPropNames` | `testkit/fixtures/broken/prop-name-*.catalog.json` |
+| Missing value | `checkMissingValue` | `exampleBlockDashForMissing` |
+| Data as of | `checkDataAsOf` | `exampleBlockFixedDate` |
+| Failed and degraded appearance | `checkBlockAppearance` | `destructiveBlockAppearance` |
 
-Each check takes parsed JSON and returns findings `{ check, pointer, message }`. An
-empty list passes. `testkit/fixtures/valid.catalog.json` passes every check.
+The catalog checks (`testkit/catalog-checks.ts`) take parsed JSON and run under node.
+The render checks (`testkit/render-checks.ts`) take the `App` of an `nsh test` run and
+names of what is on screen; run them in light and dark appearance. Each check returns
+findings `{ check, pointer, message }`, and an empty list passes.
+`testkit/fixtures/valid.catalog.json` passes every catalog check, and its `ExampleBlock`
+implementation `exampleBlock` (`testkit/fixtures/render/example-block.tsx`) passes every
+render check. `tests/catalogs/standard/nsh/` shows a complete app that runs them.

@@ -3,7 +3,7 @@
 // the same file runs under node and inside `nsh test`.
 
 export interface Finding {
-  readonly check: "visible-when-copy" | "prop-name";
+  readonly check: "visible-when-copy" | "prop-name" | "missing-value" | "data-as-of" | "block-appearance";
   readonly pointer: string;
   readonly message: string;
 }

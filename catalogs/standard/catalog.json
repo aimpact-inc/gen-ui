@@ -153,7 +153,7 @@
     },
     "List": {
       "type": "object",
-      "description": "A scrolling list of children.",
+      "description": "A list of children, vertical or horizontal.",
       "properties": {
         "component": {
           "const": "List"
@@ -365,18 +365,19 @@
         "rows": {
           "type": "array",
           "maxItems": 200,
-          "description": "One array of cells per row, in column order. null is a missing value.",
+          "description": "One array of cells per row, in column order.",
           "items": {
             "type": "array",
             "items": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
+              "type": "object",
+              "properties": {
+                "valueText": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Model-written value as text. Leave it out for a missing value."
                 }
-              ]
+              },
+              "additionalProperties": false
             }
           }
         },
@@ -414,19 +415,13 @@
                 "minLength": 1
               },
               "valueText": {
-                "oneOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "type": "string",
+                "minLength": 1,
+                "description": "Model-written value as text. Leave it out for a missing value."
               }
             },
             "required": [
-              "label",
-              "valueText"
+              "label"
             ],
             "additionalProperties": false
           }
@@ -453,15 +448,9 @@
           "description": "Plain label of the figure."
         },
         "valueText": {
-          "description": "Model-written figure as text. null is a missing value.",
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "minLength": 1,
+          "description": "Model-written value as text. Leave it out for a missing value."
         },
         "caption": {
           "type": "string",
@@ -484,8 +473,7 @@
       },
       "required": [
         "component",
-        "label",
-        "valueText"
+        "label"
       ]
     },
     "Badge": {

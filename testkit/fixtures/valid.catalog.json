@@ -1,5 +1,6 @@
 {
   "catalogId": "example.org/testkit-example/v1",
+  "protocolVersion": "1.0",
   "components": {
     "ExampleBlock": {
       "type": "object",

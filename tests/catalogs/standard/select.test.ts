@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { collectFilters, enumerateSelections, isVisible, visibleIds, type SelectComponent } from "../../../src/core/select/index.ts";
+import { collectFilters, enumerateSelections, isVisible, selectionOf, visibleIds, type SelectComponent } from "../../../src/core/select/index.ts";
 
 const components: SelectComponent[] = [
   { id: "root", component: "Column", children: ["period", "region", "q", "y"] },
@@ -64,4 +64,10 @@ test("enumerateSelections yields every combination, and one empty selection with
     { period: "year", region: "all" },
   ]);
   assert.deepEqual(enumerateSelections([]), [{}]);
+});
+
+test("selectionOf keeps a stored value that is still an option and falls back to the default otherwise", () => {
+  const stored: Record<string, unknown> = { period: "quarter", region: "emea" };
+  assert.deepEqual(selectionOf(components, (id) => stored[id]), { period: "quarter", region: "all" });
+  assert.deepEqual(selectionOf(components, () => undefined), { period: "year", region: "all" });
 });
