@@ -189,6 +189,43 @@ test("checkPropNames compares default, const and enum as literal JSON without re
     [],
   );
 
+  // Distinct literal values for default, const and enum each report a conflict, even when $ref-shaped targets match.
+  assert.deepEqual(
+    checkPropNames([
+      {
+        catalogId: "example.org/a/v1",
+        components: {
+          Example: {
+            properties: {
+              sourceDefault: { type: "object", default: { $ref: "#/$defs/A" } },
+              sourceConst: { type: "object", const: { $ref: "#/$defs/A" } },
+              sourceEnum: { type: "object", enum: [{ $ref: "#/$defs/A" }] },
+            },
+          },
+        },
+        $defs: { A: { type: "string" }, B: { type: "string" } },
+      },
+      {
+        catalogId: "example.org/b/v1",
+        components: {
+          Example: {
+            properties: {
+              sourceDefault: { type: "object", default: { $ref: "#/$defs/B" } },
+              sourceConst: { type: "object", const: { $ref: "#/$defs/B" } },
+              sourceEnum: { type: "object", enum: [{ $ref: "#/$defs/B" }] },
+            },
+          },
+        },
+        $defs: { A: { type: "string" }, B: { type: "string" } },
+      },
+    ]).map((finding) => [finding.check, finding.pointer]),
+    [
+      ["prop-name", "example.org/b/v1#/components/Example/properties/sourceDefault"],
+      ["prop-name", "example.org/b/v1#/components/Example/properties/sourceConst"],
+      ["prop-name", "example.org/b/v1#/components/Example/properties/sourceEnum"],
+    ],
+  );
+
   // Under `properties`, instance property names "default", "const" and "enum" ARE schema positions and resolve $ref.
   const withPropNamedLikeLiteral = (catalogId: string, target: Record<string, string>): CatalogDocument => ({
     catalogId,
@@ -298,15 +335,20 @@ test("checkPropNames throws on malformed $ref in a schema position and reports u
     { type: "object", properties: { default: { $ref: "#/%" } } },
     { $ref: "#not-a-pointer" },
     { $ref: "#/$defs/a#b" },
+    { $ref: "#/$defs/a|b" },
     { $ref: "#/$defs/bad~2escape" },
     { $ref: "" },
     { $ref: 42 },
+    { $ref: "common%GG.json#/$defs/Caption" },
     { $ref: "common_types.json#/%" },
+    { $ref: "http://example.com:abc/schema.json#/$defs/X" },
+    { $ref: "1http://example.com/schema.json" },
   ];
   for (const propSchema of malformedCases) {
     const catalog = {
       catalogId: "example.org/malformed/v1",
       components: { Example: { properties: { source: propSchema } } },
+      $defs: { "a|b": { type: "string" } },
     } as unknown as CatalogDocument;
     assert.throws(() => checkPropNames([catalog]), /URI|Malformed \$ref/, JSON.stringify(propSchema));
   }
@@ -323,4 +365,109 @@ test("checkPropNames throws on malformed $ref in a schema position and reports u
       ["prop-name", "example.org/b/v1#/components/Example/properties/source"],
     ],
   );
+});
+
+test("checkPropNames fails closed on forbidden component root keywords without traversing combinators", () => {
+  const cases: [string, CatalogDocument, string[]][] = [
+    [
+      "component-level allOf",
+      {
+        catalogId: "review/all-of",
+        components: {
+          Direct: { properties: { title: { type: "string" } } },
+          Wrapped: { allOf: [{ properties: { title: { type: "number" }, source: { dependentSchemas: {} } } }] },
+        },
+      },
+      ["review/all-of#/components/Wrapped/allOf"],
+    ],
+    [
+      "component-level anyOf and $ref",
+      {
+        catalogId: "review/root-keywords",
+        components: {
+          WithAnyOf: { anyOf: [{ properties: { title: { type: "string" } } }] },
+          WithRef: { $ref: "#/$defs/Base" },
+        },
+        $defs: { Base: { type: "object" } },
+      },
+      ["review/root-keywords#/components/WithAnyOf/anyOf", "review/root-keywords#/components/WithRef/$ref"],
+    ],
+  ];
+  for (const [label, catalog, expectedPointers] of cases) {
+    const findings = checkPropNames([catalog]);
+    assert.deepEqual(
+      findings.map((finding) => finding.pointer),
+      expectedPointers,
+      label,
+    );
+  }
+});
+
+test("checkPropNames rejects local $ref pointing into literal data or non-schema positions without resolving", () => {
+  const literalTargets: [string, string][] = [
+    ["default with malformed $ref", "#/$defs/Holder/default"],
+    ["default with schema-like object", "#/$defs/StringDefault/default"],
+    ["const", "#/$defs/Holder/const"],
+    ["enum entry", "#/$defs/Holder/enum/0"],
+    ["examples entry", "#/$defs/Holder/examples/0"],
+    ["nested property literal default", "#/$defs/ObjWithDefaultProp/properties/default/default"],
+    ["component prop literal default", "#/components/Example/properties/withDefault/default"],
+    ["catalog root", "#"],
+    ["component metadata", "#/components/Example/metadata"],
+  ];
+  for (const [label, ref] of literalTargets) {
+    const catalog: CatalogDocument = {
+      catalogId: "review/literal-target",
+      components: {
+        Example: {
+          metadata: { extensions: {} },
+          properties: {
+            withDefault: { type: "object", default: { $ref: "#/%" } },
+            payload: { $ref: ref },
+          },
+        },
+      },
+      $defs: {
+        Holder: {
+          default: { $ref: "#/%" },
+          const: { $ref: "#/%" },
+          enum: [{ $ref: "#/%" }],
+          examples: [{ $ref: "#/%" }],
+        },
+        StringDefault: {
+          default: { type: "string" },
+        },
+        ObjWithDefaultProp: {
+          type: "object",
+          properties: {
+            default: { type: "object", default: { $ref: "#/%" } },
+          },
+        },
+      },
+    };
+    const findings = checkPropNames([catalog]);
+    assert.deepEqual(
+      findings.map((finding) => [finding.check, finding.pointer]),
+      [["prop-name", "review/literal-target#/components/Example/properties/payload"]],
+      label,
+    );
+    assert.ok(findings[0]!.message.includes("schema position"), label);
+  }
+
+  // A local $ref to a genuine nested schema position (e.g. $defs entry property or array item) still resolves.
+  const nestedSchemaTarget: CatalogDocument = {
+    catalogId: "review/nested-schema-target",
+    components: {
+      Example: {
+        properties: {
+          title: { $ref: "#/$defs/VisibleWhen/properties/filter" },
+          itemsRef: { $ref: "#/$defs/VisibleWhen/properties/in/items" },
+        },
+      },
+    },
+    $defs: {
+      VisibleWhen: standard.$defs!.VisibleWhen!,
+    },
+  };
+  assert.deepEqual(checkPropNames([standard, nestedSchemaTarget]), []);
 });

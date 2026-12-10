@@ -26,11 +26,15 @@ component-specific meaning gets its own name.
 - "Same type" means the prop schemas are equal after removing `description`, `title`,
   `examples` and `$comment`. `default`, `const`, `enum`, `minLength` and nullability count.
   `default`, `const` and `enum` compare as literal JSON with nothing stripped or resolved
-  inside them. A catalog-local `$ref` at an allowed schema position resolves against its
-  declaring catalog's root; a malformed `$ref` in a schema position throws.
-- Prop schemas must stay within the closed A2UI basic keyword subset
-  (`PROP_SCHEMA_KEYWORDS` in `testkit/catalog-checks.ts`). Any keyword outside that
-  subset is a finding (fail closed; never traversed by guess and never skipped).
+  inside them. A catalog-local `$ref` at an allowed schema position resolves against a
+  schema position in its declaring catalog's root (a pointer into literal data such as
+  `default`, `const`, `enum` or `examples` is a finding); a malformed RFC 3986 `$ref` in a
+  schema position throws.
+- Component definitions may carry only `COMPONENT_ROOT_KEYWORDS` (`type`, `description`,
+  `properties`, `required`, `additionalProperties`, `metadata`) at the root, and prop
+  schemas must stay within the closed A2UI basic keyword subset (`PROP_SCHEMA_KEYWORDS` in
+  `testkit/catalog-checks.ts`). Any keyword outside those sets is a finding (fail closed;
+  never traversed by guess and never skipped).
 - The text format counts too. A `text` prop declared `markdown-subset` and a plain
   `text` prop are two meanings.
 - Reuse the standard catalog's schema for a shared name. For example, `title`, `label`

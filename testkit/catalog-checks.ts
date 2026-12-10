@@ -2,7 +2,6 @@
 // parsed JSON and returns findings; an empty list passes. No Node, NSH or DOM imports, so
 // the same file runs under node and inside `nsh test`.
 
-import { valueAt } from "../catalogs/standard/pointer.ts";
 import { textFormatOf } from "../src/core/text/index.ts";
 
 export interface Finding {
@@ -75,6 +74,16 @@ export function checkVisibleWhenCopy(catalog: CatalogDocument, published: Json):
   return findings;
 }
 
+/** Allowed keywords at the root of a component definition; combinators and `$ref` are forbidden there. */
+export const COMPONENT_ROOT_KEYWORDS: ReadonlySet<string> = new Set([
+  "type",
+  "description",
+  "properties",
+  "required",
+  "additionalProperties",
+  "metadata",
+]);
+
 /**
  * The closed A2UI basic JSON Schema keyword subset allowed inside component prop schemas.
  * Every keyword has one fixed role; any keyword outside this map fails closed as a finding.
@@ -126,11 +135,111 @@ interface WalkContext {
   readonly findings: Finding[];
 }
 
+const PCT = "%[0-9A-Fa-f]{2}";
+const UNRESERVED = "[A-Za-z0-9\\-._~]";
+const SUB_DELIMS = "[!$&'()*+,;=]";
+const PCHAR_SOURCE = `(?:${UNRESERVED}|${SUB_DELIMS}|[:@]|${PCT})`;
+const PCHAR_NC_SOURCE = `(?:${UNRESERVED}|${SUB_DELIMS}|@|${PCT})`;
+
+const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*$/;
+const USERINFO_RE = new RegExp(`^(?:${UNRESERVED}|${SUB_DELIMS}|:|${PCT})*$`);
+const REG_NAME_RE = new RegExp(`^(?:${UNRESERVED}|${SUB_DELIMS}|${PCT})*$`);
+const PORT_RE = /^[0-9]*$/;
+const PATH_ABEMPTY_RE = new RegExp(`^(?:/${PCHAR_SOURCE}*)*$`);
+const PATH_ABSOLUTE_RE = new RegExp(`^/(?:${PCHAR_SOURCE}+(?:/${PCHAR_SOURCE}*)*)?$`);
+const PATH_NOSCHEME_RE = new RegExp(`^${PCHAR_NC_SOURCE}+(?:/${PCHAR_SOURCE}*)*$`);
+const PATH_ROOTLESS_RE = new RegExp(`^${PCHAR_SOURCE}+(?:/${PCHAR_SOURCE}*)*$`);
+const QUERY_OR_FRAGMENT_RE = new RegExp(`^(?:${UNRESERVED}|${SUB_DELIMS}|[:@/?]|${PCT})*$`);
+const IPV_FUTURE_RE = new RegExp(`^v[0-9A-Fa-f]+\\.(?:${UNRESERVED}|${SUB_DELIMS}|:)+$`);
+const IPV4_OCTET = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])";
+const IPV4_RE = new RegExp(`^${IPV4_OCTET}(?:\\.${IPV4_OCTET}){3}$`);
+const H16_RE = /^[0-9A-Fa-f]{1,4}$/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9][0-9]*)$/;
+
 type ParsedRef = { readonly local: true; readonly pointer: string } | { readonly local: false; readonly ref: string };
 
-/** Parses a `$ref` at a schema position; throws on any malformed reference or JSON Pointer fragment. */
+function isValidIpv6(addr: string): boolean {
+  const halves = addr.split("::");
+  if (halves.length > 2) return false;
+  const left = halves[0] === "" ? [] : halves[0]!.split(":");
+  const right = halves.length === 2 ? (halves[1] === "" ? [] : halves[1]!.split(":")) : [];
+
+  let groups = 0;
+  const tail = halves.length === 2 ? right : left;
+  if (tail.length > 0 && tail[tail.length - 1]!.includes(".")) {
+    if (!IPV4_RE.test(tail.pop()!)) return false;
+    groups += 2;
+  }
+  for (const part of left) {
+    if (!H16_RE.test(part)) return false;
+    groups += 1;
+  }
+  for (const part of right) {
+    if (!H16_RE.test(part)) return false;
+    groups += 1;
+  }
+  return halves.length === 1 ? groups === 8 : groups <= 7;
+}
+
+function isValidAuthority(authority: string): boolean {
+  const at = authority.indexOf("@");
+  let hostPort = authority;
+  if (at !== -1) {
+    if (!USERINFO_RE.test(authority.slice(0, at))) return false;
+    hostPort = authority.slice(at + 1);
+  }
+  if (hostPort.startsWith("[")) {
+    const close = hostPort.indexOf("]");
+    if (close === -1) return false;
+    const literal = hostPort.slice(1, close);
+    if (!IPV_FUTURE_RE.test(literal) && !isValidIpv6(literal)) return false;
+    const rest = hostPort.slice(close + 1);
+    return rest === "" || (rest.startsWith(":") && PORT_RE.test(rest.slice(1)));
+  }
+  const colon = hostPort.indexOf(":");
+  if (colon !== -1) {
+    return REG_NAME_RE.test(hostPort.slice(0, colon)) && PORT_RE.test(hostPort.slice(colon + 1));
+  }
+  return REG_NAME_RE.test(hostPort);
+}
+
+function isValidAuthorityAndPath(rest: string): boolean {
+  const slash = rest.indexOf("/");
+  if (slash === -1) return isValidAuthority(rest);
+  return isValidAuthority(rest.slice(0, slash)) && PATH_ABEMPTY_RE.test(rest.slice(slash));
+}
+
+/** Validates RFC 3986 URI-reference syntax before any fragment decoding. */
+function isValidUriReference(raw: string): boolean {
+  if (raw.length === 0) return false;
+  const hash = raw.indexOf("#");
+  const beforeHash = hash === -1 ? raw : raw.slice(0, hash);
+  if (hash !== -1 && !QUERY_OR_FRAGMENT_RE.test(raw.slice(hash + 1))) return false;
+
+  const queryIdx = beforeHash.indexOf("?");
+  const beforeQuery = queryIdx === -1 ? beforeHash : beforeHash.slice(0, queryIdx);
+  if (queryIdx !== -1 && !QUERY_OR_FRAGMENT_RE.test(beforeHash.slice(queryIdx + 1))) return false;
+
+  if (beforeQuery === "") return true;
+  if (beforeQuery.startsWith("//")) return isValidAuthorityAndPath(beforeQuery.slice(2));
+  if (beforeQuery.startsWith("/")) return PATH_ABSOLUTE_RE.test(beforeQuery);
+
+  const slash = beforeQuery.indexOf("/");
+  const colon = beforeQuery.indexOf(":");
+  if (colon !== -1 && (slash === -1 || colon < slash)) {
+    if (!SCHEME_RE.test(beforeQuery.slice(0, colon))) return false;
+    const hier = beforeQuery.slice(colon + 1);
+    if (hier === "") return true;
+    if (hier.startsWith("//")) return isValidAuthorityAndPath(hier.slice(2));
+    if (hier.startsWith("/")) return PATH_ABSOLUTE_RE.test(hier);
+    return PATH_ROOTLESS_RE.test(hier);
+  }
+  return PATH_NOSCHEME_RE.test(beforeQuery);
+}
+
+/** Parses a `$ref` at a schema position; throws on any malformed RFC 3986 URI-reference or JSON Pointer fragment. */
 function parseRef(value: Json): ParsedRef {
-  if (typeof value !== "string" || value.length === 0 || /\s/.test(value)) {
+  if (typeof value !== "string" || !isValidUriReference(value)) {
     throw new Error(`Malformed $ref: ${JSON.stringify(value)}`);
   }
   if (value.startsWith("#")) {
@@ -144,9 +253,6 @@ function parseRef(value: Json): ParsedRef {
 }
 
 function decodeJsonPointerFragment(fragment: string, rawRef: string): string {
-  if (fragment.includes("#")) {
-    throw new Error(`Malformed $ref JSON Pointer fragment: ${JSON.stringify(rawRef)}`);
-  }
   const decoded = decodeURIComponent(fragment);
   if (decoded !== "" && !decoded.startsWith("/")) {
     throw new Error(`Malformed $ref JSON Pointer fragment: ${JSON.stringify(rawRef)}`);
@@ -157,6 +263,10 @@ function decodeJsonPointerFragment(fragment: string, rawRef: string): string {
   return decoded;
 }
 
+function unescapePointerToken(token: string): string {
+  return token.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
 /** Instance data with object keys sorted: compared as literal JSON, with nothing stripped or resolved. */
 function literalSignature(value: Json): string {
   if (Array.isArray(value)) return `[${value.map(literalSignature).join(",")}]`;
@@ -165,6 +275,122 @@ function literalSignature(value: Json): string {
     .sort()
     .map((key) => `${JSON.stringify(key)}:${literalSignature(value[key]!)}`)
     .join(",")}}`;
+}
+
+/**
+ * Resolves a local JSON Pointer strictly through catalog schema positions (`$defs/<name>` or
+ * `components/<comp>/properties/<prop>`, then schema-valued keywords in `PROP_SCHEMA_KEYWORDS`).
+ * A pointer entering literal data (`default`, `const`, `enum`, `examples`) or any non-schema
+ * position records a finding and never reads or resolves its target.
+ */
+function resolveLocalSchemaTarget(
+  pointer: string,
+  rawRef: string,
+  ctx: WalkContext,
+  at: string,
+): JsonObject | null {
+  const nonSchema = () => {
+    ctx.findings.push({
+      check: "prop-name",
+      pointer: ctx.propPointer,
+      message: `prop "${ctx.prop}" local $ref ${JSON.stringify(rawRef)} does not target a schema position (at ${at})`,
+    });
+    return null;
+  };
+  const unresolved = () => {
+    ctx.findings.push({
+      check: "prop-name",
+      pointer: ctx.propPointer,
+      message: `prop "${ctx.prop}" has unresolved local $ref ${JSON.stringify(rawRef)} (at ${at})`,
+    });
+    return null;
+  };
+
+  if (pointer === "" || !isObject(ctx.root)) return nonSchema();
+  const tokens = pointer.slice(1).split("/").map(unescapePointerToken);
+
+  let current: Json;
+  let index: number;
+
+  if (tokens[0] === "$defs") {
+    if (tokens.length < 2) return nonSchema();
+    const defs = Object.hasOwn(ctx.root, "$defs") ? ctx.root.$defs : undefined;
+    if (!isObject(defs) || !Object.hasOwn(defs, tokens[1]!)) return unresolved();
+    current = defs[tokens[1]!]!;
+    index = 2;
+  } else if (tokens[0] === "components") {
+    if (tokens.length < 4 || tokens[2] !== "properties") return nonSchema();
+    const components = Object.hasOwn(ctx.root, "components") ? ctx.root.components : undefined;
+    if (!isObject(components) || !Object.hasOwn(components, tokens[1]!)) return unresolved();
+    const component = components[tokens[1]!]!;
+    if (!isObject(component)) return nonSchema();
+    const props = Object.hasOwn(component, "properties") ? component.properties : undefined;
+    if (!isObject(props) || !Object.hasOwn(props, tokens[3]!)) return unresolved();
+    current = props[tokens[3]!]!;
+    index = 4;
+  } else {
+    return nonSchema();
+  }
+
+  while (index < tokens.length) {
+    if (!isObject(current)) return nonSchema();
+    const keyword = tokens[index]!;
+    if (!Object.hasOwn(PROP_SCHEMA_KEYWORDS, keyword)) return nonSchema();
+    const role = PROP_SCHEMA_KEYWORDS[keyword as KeywordName];
+    switch (role) {
+      case "schema-map": {
+        if (index + 1 >= tokens.length) return nonSchema();
+        const map: Json | undefined = Object.hasOwn(current, keyword) ? current[keyword] : undefined;
+        if (map === undefined) return unresolved();
+        if (!isObject(map)) return nonSchema();
+        const key = tokens[index + 1]!;
+        if (!Object.hasOwn(map, key)) return unresolved();
+        current = map[key]!;
+        index += 2;
+        break;
+      }
+      case "schema": {
+        const child: Json | undefined = Object.hasOwn(current, keyword) ? current[keyword] : undefined;
+        if (child === undefined) return unresolved();
+        current = child;
+        index += 1;
+        break;
+      }
+      case "boolean-or-schema": {
+        const child: Json | undefined = Object.hasOwn(current, keyword) ? current[keyword] : undefined;
+        if (child === undefined) return unresolved();
+        if (!isObject(child)) return nonSchema();
+        current = child;
+        index += 1;
+        break;
+      }
+      case "schema-array": {
+        if (index + 1 >= tokens.length) return nonSchema();
+        const arr: Json | undefined = Object.hasOwn(current, keyword) ? current[keyword] : undefined;
+        if (arr === undefined) return unresolved();
+        if (!Array.isArray(arr)) return nonSchema();
+        const idxToken = tokens[index + 1]!;
+        if (!ARRAY_INDEX_RE.test(idxToken)) return nonSchema();
+        const idx = Number(idxToken);
+        if (idx >= arr.length) return unresolved();
+        current = arr[idx]!;
+        index += 2;
+        break;
+      }
+      default:
+        return nonSchema();
+    }
+  }
+
+  if (!isObject(current)) {
+    ctx.findings.push({
+      check: "prop-name",
+      pointer: ctx.propPointer,
+      message: `prop "${ctx.prop}" local $ref ${JSON.stringify(rawRef)} does not resolve to a schema object (at ${at})`,
+    });
+    return null;
+  }
+  return current;
 }
 
 function resolveLocalRef(
@@ -178,23 +404,8 @@ function resolveLocalRef(
   if (cycleIndex !== -1) {
     return `{"$cycle":${resolving.length - cycleIndex}}`;
   }
-  const target = valueAt(ctx.root, pointer) as Json | undefined;
-  if (target === undefined) {
-    ctx.findings.push({
-      check: "prop-name",
-      pointer: ctx.propPointer,
-      message: `prop "${ctx.prop}" has unresolved local $ref ${JSON.stringify(rawRef)} (at ${at})`,
-    });
-    return null;
-  }
-  if (!isObject(target)) {
-    ctx.findings.push({
-      check: "prop-name",
-      pointer: ctx.propPointer,
-      message: `prop "${ctx.prop}" local $ref ${JSON.stringify(rawRef)} does not resolve to a schema object (at ${at})`,
-    });
-    return null;
-  }
+  const target = resolveLocalSchemaTarget(pointer, rawRef, ctx, at);
+  if (target === null) return null;
   return walkSchema(target, ctx, `#${pointer}`, [...resolving, pointer]);
 }
 
@@ -413,9 +624,35 @@ export function checkPropNames(catalogs: readonly CatalogDocument[]): Finding[] 
   const byName = new Map<string, Map<string, string[]>>();
   for (const catalog of catalogs) {
     for (const [component, definition] of Object.entries(catalog.components)) {
+      const componentPointer = `${catalog.catalogId}#/components/${escapePointer(component)}`;
+      if (!isObject(definition)) {
+        findings.push({
+          check: "prop-name",
+          pointer: componentPointer,
+          message: `component "${component}" definition must be a JSON object`,
+        });
+        continue;
+      }
+      for (const key of Object.keys(definition).sort()) {
+        if (!COMPONENT_ROOT_KEYWORDS.has(key)) {
+          findings.push({
+            check: "prop-name",
+            pointer: `${componentPointer}/${escapePointer(key)}`,
+            message: `component "${component}" uses root keyword "${key}" outside the allowed component root keywords`,
+          });
+        }
+      }
+      if (Object.hasOwn(definition, "properties") && !isObject(definition.properties)) {
+        findings.push({
+          check: "prop-name",
+          pointer: `${componentPointer}/properties`,
+          message: `component "${component}" keyword "properties" must be an object of prop schemas`,
+        });
+        continue;
+      }
       for (const [prop, schema] of Object.entries(propertiesOf(definition))) {
         if (prop === "component") continue;
-        const where = `${catalog.catalogId}#/components/${escapePointer(component)}/properties/${escapePointer(prop)}`;
+        const where = `${componentPointer}/properties/${escapePointer(prop)}`;
         const format = textFormatOf(definition, prop);
         const schemaSignature = walkSchema(
           schema,
