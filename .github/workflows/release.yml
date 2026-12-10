@@ -1,12 +1,20 @@
-name: Release Host Entry (npm provenance)
+name: Release @aimpact-inc/gen-ui-host (npm provenance)
 
-# Owner-invoked release workflow for the gen-ui Host entry (ADR-068 O3 (b)).
-# Only the repository owner dispatches a live publish (`dry_run: false`).
+# Owner-invoked release workflow for the standalone UI-free gen-ui Host package
+# (ADR-068 O3 (b); package name decided in aimpact-inc/byok-sdk#2968#issuecomment-7593436701).
+# Root package.json stays private and unchanged; this workflow builds the bundled
+# UI-free Host entry and generates its standalone manifest under dist/gen-ui-host/.
+# Never runs on push or pull_request; only the owner dispatches `dry_run: false`.
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: "Semver version to publish (e.g. 0.1.0)"
+        type: string
+        required: true
+        default: "0.1.0"
       dry_run:
-        description: "Verify Host suites and pack without publishing to npm"
+        description: "Build, verify, and pack without publishing to npm"
         type: boolean
         required: true
         default: true
@@ -18,6 +26,11 @@ on:
         options:
           - latest
           - next
+      package_name:
+        description: "npm package name (decided: @aimpact-inc/gen-ui-host; owner may override before first publish)"
+        type: string
+        required: true
+        default: "@aimpact-inc/gen-ui-host"
 
 concurrency:
   group: release-host
@@ -27,15 +40,9 @@ permissions:
   contents: read
   id-token: write
 
-env:
-  # Placeholder field: the final npm package name is decided on aimpact-inc/byok-sdk#2968
-  # before gen-ui#6 leaves draft. Both dry-run and publish read `name` and `version`
-  # directly from `package.json` as the single source of truth.
-  PACKAGE_NAME_PLACEHOLDER: "<read-from-package.json>"
-
 jobs:
   release-host:
-    name: Verify and Publish Host Entry
+    name: Verify, Build and Publish UI-free Host Package
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -50,57 +57,44 @@ jobs:
         with:
           bun-version: "1.4.5"
 
-      - name: Read package metadata from package.json
-        id: pkg
-        run: |
-          node - <<'JS'
-          const fs = require("node:fs");
-          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-          const name = typeof pkg.name === "string" ? pkg.name.trim() : "";
-          const version = typeof pkg.version === "string" ? pkg.version.trim() : "";
-          const isPrivate = pkg.private === true;
-          const hasHostExport =
-            typeof pkg.exports === "object" &&
-            pkg.exports !== null &&
-            Object.prototype.hasOwnProperty.call(pkg.exports, "./host");
-
-          const lines = [
-            `name=${name}`,
-            `version=${version}`,
-            `private=${isPrivate}`,
-            `has_host_export=${hasHostExport}`,
-          ];
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
-          console.log(
-            `Package metadata from package.json: name=${name} version=${version} private=${isPrivate} hasHostExport=${hasHostExport}`,
-          );
-          JS
-
-      - name: Fail closed on publish preconditions
-        if: ${{ inputs.dry_run == false }}
+      - name: Validate release inputs and root package boundary
         env:
-          PKG_NAME: ${{ steps.pkg.outputs.name }}
-          PKG_VERSION: ${{ steps.pkg.outputs.version }}
-          PKG_PRIVATE: ${{ steps.pkg.outputs.private }}
-          HAS_HOST_EXPORT: ${{ steps.pkg.outputs.has_host_export }}
+          PKG_NAME: ${{ inputs.package_name }}
+          PKG_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          NPM_TAG: ${{ inputs.npm_tag }}
         run: |
-          set -euo pipefail
-          if [ -z "$PKG_NAME" ] || [ "$PKG_NAME" = "$PACKAGE_NAME_PLACEHOLDER" ]; then
-            echo "::error::package.json name is missing or still a placeholder; finalize the npm package name first."
-            exit 1
-          fi
-          if [ "$PKG_PRIVATE" = "true" ]; then
-            echo "::error::package.json has private=true; refuse to publish a private package."
-            exit 1
-          fi
-          if [ -z "$PKG_VERSION" ] || [ "$PKG_VERSION" = "0.0.0" ]; then
-            echo "::error::package.json version must be a release version (not 0.0.0)."
-            exit 1
-          fi
-          if [ "$HAS_HOST_EXPORT" != "true" ]; then
-            echo "::error::package.json is missing exports[\"./host\"]."
-            exit 1
-          fi
+          node --input-type=module - <<'JS'
+          import { readFileSync } from "node:fs";
+
+          const pkgName = (process.env.PKG_NAME ?? "").trim();
+          const pkgVersion = (process.env.PKG_VERSION ?? "").trim();
+          const dryRun = process.env.DRY_RUN === "true";
+          const npmTag = (process.env.NPM_TAG ?? "").trim();
+
+          const NAME_RE = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+          const SEMVER_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+
+          if (!NAME_RE.test(pkgName)) {
+            throw new Error(`Invalid npm package name: ${JSON.stringify(pkgName)}`);
+          }
+          if (!SEMVER_RE.test(pkgVersion)) {
+            throw new Error(`Invalid semver version: ${JSON.stringify(pkgVersion)}`);
+          }
+          if (!dryRun && pkgVersion === "0.0.0") {
+            throw new Error("Refusing to publish version 0.0.0; supply a release version.");
+          }
+          if (npmTag !== "latest" && npmTag !== "next") {
+            throw new Error(`Unsupported npm dist-tag: ${JSON.stringify(npmTag)}`);
+          }
+
+          const rootPkg = JSON.parse(readFileSync("package.json", "utf8"));
+          if (rootPkg.private !== true) {
+            throw new Error("Root package.json must remain private: true.");
+          }
+
+          console.log(`Validated release inputs: ${pkgName}@${pkgVersion} (tag=${npmTag}, dry_run=${dryRun})`);
+          JS
 
       - name: Install dependencies
         run: bun install
@@ -110,30 +104,210 @@ jobs:
 
       - name: Verify Host admission suite (Node, Bun, workerd)
         run: |
-          node tests/host/admission/run-admission-tests.mjs
-          bun tests/host/admission/run-admission-tests.mjs
-          node tests/host/admission/run-workerd.mjs
+          set -euo pipefail
+          npm run test:host:node
+          npm run test:host:bun
+          npm run test:host:workerd
 
-      - name: Verify Host report suite (Node, Bun, workerd)
+      - name: Verify Host report and S0 gate suites (Node, Bun, workerd)
         run: |
+          set -euo pipefail
           node tests/host/report/run-report-tests.mjs
           bun tests/host/report/run-report-tests.mjs
           node tests/host/report/run-workerd.mjs
+          npm run test:s0:node
+          npm run test:s0:bun
+          npm run test:s0:workerd
+
+      - name: Build bundled UI-free Host package and generate manifest
+        env:
+          PKG_NAME: ${{ inputs.package_name }}
+          PKG_VERSION: ${{ inputs.version }}
+        run: |
+          node --input-type=module - <<'JS'
+          import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+          import { resolve } from "node:path";
+          import esbuild from "esbuild";
+
+          const pkgName = process.env.PKG_NAME.trim();
+          const pkgVersion = process.env.PKG_VERSION.trim();
+          const distDir = resolve("dist/gen-ui-host");
+
+          rmSync(distDir, { recursive: true, force: true });
+          mkdirSync(resolve(distDir, "schemas"), { recursive: true });
+
+          const build = await esbuild.build({
+            entryPoints: [resolve("src/host/index.ts")],
+            bundle: true,
+            format: "esm",
+            platform: "neutral",
+            target: "es2022",
+            outfile: resolve(distDir, "index.mjs"),
+            metafile: true,
+          });
+
+          for (const inputPath of Object.keys(build.metafile.inputs)) {
+            if (
+              inputPath.includes("node_modules/") ||
+              inputPath.includes("nsh") ||
+              inputPath.includes("spike/") ||
+              inputPath.includes("src/renderer/")
+            ) {
+              throw new Error(`Bundled Host package pulled forbidden dependency: ${inputPath}`);
+            }
+          }
+
+          const code = readFileSync(resolve(distDir, "index.mjs"), "utf8");
+          for (const forbidden of [
+            /\bfrom\s+["']node:/,
+            /\brequire\s*\(\s*["']node:/,
+            /\bnew\s+Function\b/,
+            /\beval\s*\(/,
+            /\bdocument\./,
+            /\bwindow\./,
+          ]) {
+            if (forbidden.test(code)) {
+              throw new Error(`Bundled Host package matched forbidden pattern ${forbidden}`);
+            }
+          }
+
+          copyFileSync("LICENSE", resolve(distDir, "LICENSE"));
+          copyFileSync("NOTICE", resolve(distDir, "NOTICE"));
+          copyFileSync("schemas/com_aimpact_genui.json", resolve(distDir, "schemas/com_aimpact_genui.json"));
+          copyFileSync("schemas/visible-when.json", resolve(distDir, "schemas/visible-when.json"));
+
+          const manifest = {
+            name: pkgName,
+            version: pkgVersion,
+            description:
+              "UI-free A2UI v1.0 Host admission, report semantics, presentations, and upgrade projection entry for Node, Bun, and workerd",
+            license: "Apache-2.0",
+            type: "module",
+            sideEffects: false,
+            main: "./index.mjs",
+            exports: {
+              ".": "./index.mjs",
+              "./schemas/com_aimpact_genui.json": "./schemas/com_aimpact_genui.json",
+              "./schemas/visible-when.json": "./schemas/visible-when.json",
+            },
+            files: ["index.mjs", "schemas/", "LICENSE", "NOTICE"],
+            engines: {
+              node: ">=24",
+            },
+            repository: {
+              type: "git",
+              url: "git+https://github.com/aimpact-inc/gen-ui.git",
+            },
+          };
+
+          writeFileSync(resolve(distDir, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
+          console.log(
+            `Built ${pkgName}@${pkgVersion} UI-free Host bundle (${Buffer.byteLength(code, "utf8")} bytes, zero runtime dependencies)`,
+          );
+          JS
+
+      - name: Smoke-test built bundle on Node, Bun, and workerd
+        run: |
+          set -euo pipefail
+          SMOKE='
+            import * as host from "./dist/gen-ui-host/index.mjs";
+            for (const name of [
+              "registerCatalog",
+              "admitModelSubmission",
+              "HostlessAdmission",
+              "classifyComponentKind",
+              "createPresentationPolicy",
+              "createNumberComparator",
+              "admitReportSubmission",
+              "HostSurfaceItem",
+              "projectSurfaceForRenderer",
+            ]) {
+              if (typeof host[name] !== "function") {
+                throw new Error("Built Host bundle missing export: " + name);
+              }
+            }
+            console.log("Smoke-test passed: all expected Host exports present");
+          '
+          node --input-type=module -e "$SMOKE"
+          bun --eval "$SMOKE"
+          node --input-type=module - <<'JS'
+          import { execFileSync } from "node:child_process";
+          import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+          import { resolve } from "node:path";
+
+          const tmp = resolve("node_modules/.gen-ui-release-workerd-smoke");
+          rmSync(tmp, { recursive: true, force: true });
+          mkdirSync(tmp, { recursive: true });
+          copyFileSync(resolve("dist/gen-ui-host/index.mjs"), resolve(tmp, "index.mjs"));
+          writeFileSync(
+            resolve(tmp, "worker.mjs"),
+            [
+              'import * as host from "./index.mjs";',
+              "export default {",
+              "  async test() {",
+              "    let blocked = false;",
+              '    try { new Function("return 1")(); } catch { blocked = true; }',
+              '    if (!blocked) throw new Error("workerd did not block new Function");',
+              "    for (const name of [",
+              '      "registerCatalog",',
+              '      "admitModelSubmission",',
+              '      "HostlessAdmission",',
+              '      "classifyComponentKind",',
+              '      "createPresentationPolicy",',
+              '      "createNumberComparator",',
+              '      "admitReportSubmission",',
+              '      "HostSurfaceItem",',
+              '      "projectSurfaceForRenderer",',
+              "    ]) {",
+              '      if (typeof host[name] !== "function") {',
+              '        throw new Error("workerd Host bundle missing export: " + name);',
+              "      }",
+              "    }",
+              '    console.log("[workerd] Release bundle smoke-test passed");',
+              "  }",
+              "};",
+            ].join("\n") + "\n",
+          );
+          writeFileSync(
+            resolve(tmp, "workerd.capnp"),
+            [
+              'using Workerd = import "/workerd/workerd.capnp";',
+              "const config :Workerd.Config = (",
+              '  services = [(name = "release-smoke", worker = .w)],',
+              ");",
+              "const w :Workerd.Worker = (",
+              "  modules = [",
+              '    (name = "worker.mjs", esModule = embed "worker.mjs"),',
+              '    (name = "index.mjs", esModule = embed "index.mjs"),',
+              "  ],",
+              '  compatibilityDate = "2026-01-01",',
+              ");",
+            ].join("\n") + "\n",
+          );
+          const out = execFileSync(resolve("node_modules/.bin/workerd"), ["test", resolve(tmp, "workerd.capnp")], {
+            encoding: "utf8",
+          });
+          process.stdout.write(out);
+          rmSync(tmp, { recursive: true, force: true });
+          JS
 
       - name: Pack dry-run inspection
+        working-directory: dist/gen-ui-host
         run: npm pack --dry-run
 
-      - name: Publish Host entry with npm provenance
+      - name: Publish @aimpact-inc/gen-ui-host with npm provenance
         if: ${{ inputs.dry_run == false }}
+        working-directory: dist/gen-ui-host
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public --tag "${{ inputs.npm_tag }}"
+          NPM_TAG: ${{ inputs.npm_tag }}
+        run: npm publish --provenance --access public --tag "$NPM_TAG"
 
       - name: Verify published version and provenance attestation
         if: ${{ inputs.dry_run == false }}
         env:
-          PKG_NAME: ${{ steps.pkg.outputs.name }}
-          PKG_VERSION: ${{ steps.pkg.outputs.version }}
+          PKG_NAME: ${{ inputs.package_name }}
+          PKG_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           SPEC="${PKG_NAME}@${PKG_VERSION}"

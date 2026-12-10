@@ -31,6 +31,26 @@ import type {
   SurfaceSummaryEnvelope,
 } from "./types.ts";
 
+function copyStatusMap(
+  src: Readonly<Record<string, BlockStatus>>,
+): Record<string, BlockStatus> {
+  const out: Record<string, BlockStatus> = Object.create(null);
+  for (const key of Object.keys(src)) {
+    out[key] = src[key]!;
+  }
+  return out;
+}
+
+function withStatusEntry(
+  src: Readonly<Record<string, BlockStatus>>,
+  componentId: string,
+  status: BlockStatus,
+): Record<string, BlockStatus> {
+  const out = copyStatusMap(src);
+  out[componentId] = status;
+  return out;
+}
+
 function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
@@ -94,8 +114,9 @@ export class HostSurfaceItem {
   #bindings = new Map<string, ReportBindingRecord>();
   #hostBoundByComponentId = new Map<string, HostBoundIdentity>();
   #retiredHostBoundIds = new Set<string>();
-  #statusByComponentId: Record<string, BlockStatus> = {};
+  #statusByComponentId: Record<string, BlockStatus> = Object.create(null);
   #uiInitial: Record<string, unknown> = {};
+  #editInFlight = false;
   readonly #inFlightRetries = new Map<string, Promise<RetryResult>>();
 
   private constructor(config: HostItemConfig) {
@@ -129,7 +150,7 @@ export class HostSurfaceItem {
     item.#hostBoundByComponentId = new Map(
       Array.from(admitted.hostBoundByComponentId.entries()).map(([k, v]) => [k, { ...v }]),
     );
-    item.#statusByComponentId = { ...admitted.statusByComponentId };
+    item.#statusByComponentId = copyStatusMap(admitted.statusByComponentId);
     item.#uiInitial = cloneJson(options.uiInitial ?? {});
 
     // Quota is charged ONLY once create commits.
@@ -155,7 +176,7 @@ export class HostSurfaceItem {
         Array.from(this.#hostBoundByComponentId.entries()).map(([k, v]) => [k, { ...v }]),
       ),
       retiredHostBoundIds: new Set(this.#retiredHostBoundIds),
-      statusByComponentId: { ...this.#statusByComponentId },
+      statusByComponentId: copyStatusMap(this.#statusByComponentId),
     };
   }
 
@@ -164,6 +185,21 @@ export class HostSurfaceItem {
     readonly submission: unknown;
     readonly turnQuota?: TurnQuotaTracker;
   }): EditResult {
+    if (this.#editInFlight) {
+      return {
+        ok: false,
+        code: "stale_base_rev",
+        currentRev: this.#rev,
+        errors: [
+          {
+            code: "stale_base_rev",
+            pointer: "/baseRev",
+            message: "Reentrant edit call rejected while another edit is in flight",
+          },
+        ],
+      };
+    }
+
     if (params.baseRev !== this.#rev) {
       return {
         ok: false,
@@ -229,12 +265,18 @@ export class HostSurfaceItem {
       retiredHostBoundIds: this.#retiredHostBoundIds,
     };
 
-    const admitted = admitReportSubmission(params.submission, {
-      ...this.#config,
-      prior,
-      turnQuota: params.turnQuota,
-      quotaMode: "edit",
-    });
+    this.#editInFlight = true;
+    let admitted;
+    try {
+      admitted = admitReportSubmission(params.submission, {
+        ...this.#config,
+        prior,
+        turnQuota: params.turnQuota,
+        quotaMode: "edit",
+      });
+    } finally {
+      this.#editInFlight = false;
+    }
 
     if (!admitted.ok) {
       return {
@@ -260,7 +302,7 @@ export class HostSurfaceItem {
       Array.from(admitted.hostBoundByComponentId.entries()).map(([k, v]) => [k, { ...v }]),
     );
     this.#retiredHostBoundIds = nextRetired;
-    this.#statusByComponentId = { ...admitted.statusByComponentId };
+    this.#statusByComponentId = copyStatusMap(admitted.statusByComponentId);
     this.#rev += 1;
     this.#editsUsed += 1;
 
@@ -382,7 +424,7 @@ export class HostSurfaceItem {
         ],
       };
       this.#bindings.set(liveIdentity.bindingName, updatedBinding);
-      this.#statusByComponentId = { ...this.#statusByComponentId, [componentId]: "failed" };
+      this.#statusByComponentId = withStatusEntry(this.#statusByComponentId, componentId, "failed");
       this.#rev += 1;
       return { ok: true, rev: this.#rev, attemptId, status: "failed" };
     }
@@ -425,7 +467,7 @@ export class HostSurfaceItem {
     const nextDigest = snapshotDigest(clonedSnapshot);
     const nextEvidence = nextStatus === "ready" ? [...adapter.extractEvidence(clonedSnapshot)] : [];
 
-    const nextBindingsPreview: Record<string, unknown> = {};
+    const nextBindingsPreview: Record<string, unknown> = Object.create(null);
     for (const [name, rec] of this.#bindings.entries()) {
       nextBindingsPreview[name] =
         name === liveIdentity.bindingName ? clonedSnapshot : rec.snapshotRoot;
@@ -455,7 +497,11 @@ export class HostSurfaceItem {
     };
 
     this.#bindings.set(liveIdentity.bindingName, updatedBinding);
-    this.#statusByComponentId = { ...this.#statusByComponentId, [componentId]: nextStatus };
+    this.#statusByComponentId = withStatusEntry(
+      this.#statusByComponentId,
+      componentId,
+      nextStatus,
+    );
     this.#rev += 1;
 
     return { ok: true, rev: this.#rev, attemptId, status: nextStatus };

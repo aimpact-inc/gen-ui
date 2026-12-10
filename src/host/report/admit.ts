@@ -1,8 +1,10 @@
-import { isPlainObject, type ComponentInstance } from "../admission/index.ts";
+import { isPlainObject, type AdmissionError, type ComponentInstance } from "../admission/index.ts";
 import {
   checkPayloadBytesLimit,
   checkPresentationComponents,
   checkSurfaceStructuralLimits,
+  isNarrativeOrCalloutComponent,
+  resolveReportRoleSets,
 } from "../presentation/index.ts";
 import {
   admitModelSubmission,
@@ -54,6 +56,46 @@ function preflightCountCandidateBlocksAndNewBindings(
   }
 
   return { hostBoundCount, newBindingCount: newBindings.size };
+}
+
+function reclassifyCitationTopologyErrors(
+  errors: readonly AdmissionError[],
+  submission: unknown,
+  options: ReportAdmitOptions,
+): ReportError[] {
+  if (
+    options.policy.presentation !== "report" ||
+    !isPlainObject(submission) ||
+    !Array.isArray(submission.components)
+  ) {
+    return errors.map((e) => ({ code: e.code, pointer: e.pointer, message: e.message }));
+  }
+
+  const roles = resolveReportRoleSets(options.policy.reportRoles);
+  const rawComponents = submission.components;
+
+  return errors.map((e) => {
+    if (e.code === "schema_invalid") {
+      const m = /^\/components\/(\d+)\/citations\/(\d+)$/.exec(e.pointer);
+      if (m) {
+        const comp = rawComponents[Number(m[1])];
+        const cIdx = Number(m[2]);
+        if (isPlainObject(comp) && typeof comp.component === "string") {
+          const catId =
+            typeof comp["@catalogId"] === "string" ? comp["@catalogId"] : options.defaultCatalogId;
+          if (
+            isNarrativeOrCalloutComponent(catId, comp.component, roles) &&
+            Array.isArray(comp.citations) &&
+            typeof comp.citations[cIdx] === "string" &&
+            (comp.citations[cIdx] as string).length > 0
+          ) {
+            return { code: "citation_invalid", pointer: e.pointer, message: e.message };
+          }
+        }
+      }
+    }
+    return { code: e.code, pointer: e.pointer, message: e.message };
+  });
 }
 
 /**
@@ -210,11 +252,7 @@ export function admitReportSubmission(
   if (!admitted.ok) {
     return {
       ok: false,
-      errors: admitted.errors.map((e) => ({
-        code: e.code,
-        pointer: e.pointer,
-        message: e.message,
-      })),
+      errors: reclassifyCitationTopologyErrors(admitted.errors, submission, options),
     };
   }
 
@@ -254,14 +292,13 @@ export function admitReportSubmission(
     catalogs: options.catalogs,
     defaultCatalogId: options.defaultCatalogId,
     policy,
-    selector: options.filterSelector,
   });
   if (emptyContainerErrors.length > 0) return { ok: false, errors: emptyContainerErrors };
 
   // 5. Materialize binding records (keyed by bindingName), preserving untouched prior bindings
   //    and their digests, attempts, statuses, and pinned evidence verbatim.
   const bindings = new Map<string, ReportBindingRecord>();
-  const statusByComponentId: Record<string, BlockStatus> = {};
+  const statusByComponentId: Record<string, BlockStatus> = Object.create(null);
   let newBindingCount = 0;
 
   for (const [compId, ident] of admitted.hostBoundByComponentId.entries()) {
@@ -366,12 +403,14 @@ export function admitReportSubmission(
     }
   }
 
+  const materializedBindings: Record<string, unknown> = Object.create(null);
+  for (const [name, rec] of bindings.entries()) {
+    materializedBindings[name] = rec.snapshotRoot;
+  }
   const materializedErr = checkPayloadBytesLimit(
     {
       components: admitted.components,
-      bindings: Object.fromEntries(
-        Array.from(bindings.entries()).map(([name, rec]) => [name, rec.snapshotRoot]),
-      ),
+      bindings: materializedBindings,
     },
     policy,
     "",

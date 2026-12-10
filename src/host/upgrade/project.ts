@@ -119,11 +119,16 @@ export function projectSurfaceForRenderer(
     }
   }
 
-  const bindingsObj: Record<string, unknown> = {};
+  const bindingsObj: Record<string, unknown> = Object.create(null);
   for (const [name, rec] of input.bindings.entries()) {
     if (survivingBindings.has(name)) {
       bindingsObj[name] = cloneJson(rec.snapshotRoot);
     }
+  }
+
+  const statusObj: Record<string, typeof input.statusByComponentId[string]> = Object.create(null);
+  for (const key of Object.keys(input.statusByComponentId)) {
+    statusObj[key] = input.statusByComponentId[key]!;
   }
 
   const createSurface: A2uiCreateSurfaceMessage = {
@@ -135,7 +140,7 @@ export function projectSurfaceForRenderer(
       components: projectedComponents,
       dataModel: {
         bindings: bindingsObj,
-        status: { ...input.statusByComponentId },
+        status: statusObj,
         ui: cloneJson(input.uiInitial),
       },
     },

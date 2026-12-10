@@ -25,9 +25,6 @@ import {
   replaceVisibleWhen,
   type BlockStatus,
   type DomainComponentAdapter,
-  type FilterSelection,
-  type FilterSelector,
-  type FilterSpec,
   type HostItemConfig,
   type NumberCheckHook,
 } from "../../../src/host/report/index.ts";
@@ -51,6 +48,7 @@ import {
 
 export interface ReportSuiteFixtures {
   readonly standardCatalog: CatalogDefinition;
+  readonly publishedStandardCatalog: CatalogDefinition;
   readonly finUiCatalog: CatalogDefinition;
   readonly baziUiCatalog: CatalogDefinition;
   readonly baziSelection: BaziPaipanSelectionSnapshot;
@@ -66,7 +64,6 @@ export interface ReportSuiteResult {
   readonly runtime: string;
   readonly passed: number;
   readonly failed: number;
-  readonly pending: readonly string[];
   readonly results: readonly TestCaseResult[];
   readonly parityFingerprint: string;
 }
@@ -198,56 +195,6 @@ const FIN_UI_NUMBER_HOOK: NumberCheckHook = createReportNumberCheckHook({
   },
 });
 
-/**
- * Minimal test-only `FilterSelector` mirroring the `src/core/select/` contract from gen-ui#3,
- * used strictly to exercise the `checkFilterEmptyContainers` call site before gen-ui#3 merges.
- */
-const TEST_FILTER_SELECTOR: FilterSelector = {
-  collectFilters(components: readonly ComponentInstance[]): FilterSpec[] {
-    const out: FilterSpec[] = [];
-    for (const comp of components) {
-      if (comp.component !== "FilterBar") continue;
-      const options = Array.isArray(comp.options)
-        ? (comp.options as { readonly value: string }[]).map((o) => o.value)
-        : [];
-      out.push({
-        filterId: String(comp.filterId),
-        defaultValue: String(comp.defaultValue),
-        values: options,
-      });
-    }
-    return out;
-  },
-  enumerateSelections(filters: readonly FilterSpec[]): FilterSelection[] {
-    let combos: Record<string, string>[] = [{}];
-    for (const f of filters) {
-      const next: Record<string, string>[] = [];
-      for (const combo of combos) {
-        for (const v of f.values) next.push({ ...combo, [f.filterId]: v });
-      }
-      combos = next;
-    }
-    return combos;
-  },
-  visibleIds(components, selection, childIds, rootId = "root"): Set<string> {
-    const byId = new Map(components.map((c) => [c.id, c]));
-    const visible = new Set<string>();
-    const pending = [rootId];
-    while (pending.length > 0) {
-      const comp = byId.get(pending.pop()!);
-      if (!comp || visible.has(comp.id)) continue;
-      const vw = comp.visibleWhen;
-      if (vw !== undefined) {
-        const selected = selection[vw.filter];
-        if (selected === undefined || !vw.in.includes(selected)) continue;
-      }
-      visible.add(comp.id);
-      pending.push(...childIds(comp));
-    }
-    return visible;
-  },
-};
-
 export async function runReportSuite(
   runtime: string,
   fixtures: ReportSuiteFixtures,
@@ -294,6 +241,7 @@ export async function runReportSuite(
           title: { type: "string" },
         },
         required: ["component", "snapshot"],
+        additionalProperties: false,
       },
     },
   });
@@ -430,7 +378,6 @@ export async function runReportSuite(
       trustedSources,
       checkText: APP_CHECK_TEXT,
       numberComparator: FIN_UI_NUMBER_HOOK,
-      filterSelector: TEST_FILTER_SELECTOR,
       ...rest,
     };
   }
@@ -1223,9 +1170,9 @@ export async function runReportSuite(
   });
 
   // ---------------------------------------------------------------------------
-  // 4. Filter declarations, visibleWhen whole-value replacement & filter_empty_container call site
+  // 4. Filter declarations, visibleWhen whole-value replacement & src/core/select/
   // ---------------------------------------------------------------------------
-  await runCase("report.filters_visibleWhen_and_empty_container_call_site", () => {
+  await runCase("report.filters_visibleWhen_and_empty_container_via_core_select", () => {
     // Whole-value visibleWhen replacement (never merges old filter/in).
     const baseComp: ComponentInstance = {
       id: "nar1",
@@ -1519,15 +1466,262 @@ export async function runReportSuite(
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // 6. Reentrant edit guard, prototype-safe status map & published standard catalog
+  // ---------------------------------------------------------------------------
+  await runCase("report.reentrant_edit_and_proto_status_map", async () => {
+    let nestedEditResult: ReturnType<HostSurfaceItem["edit"]> | undefined;
+    let triggerReentrantEdit = false;
+    let liveItem: HostSurfaceItem | undefined;
+
+    const created = HostSurfaceItem.create(
+      makeConfig("r_reentrant", "report", {
+        checkText: (input) => {
+          if (triggerReentrantEdit && liveItem) {
+            triggerReentrantEdit = false;
+            nestedEditResult = liveItem.edit({
+              baseRev: 1,
+              submission: {
+                components: [{ id: "root", component: "Narrative", text: "Reentrant edit." }],
+                bindings: {},
+              },
+            });
+          }
+          return APP_CHECK_TEXT(input);
+        },
+      }),
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk"] },
+          {
+            id: "kpi_blk",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_b" },
+          },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      },
+    );
+    assert(created.ok, `Reentrant test create failed: ${JSON.stringify(created)}`);
+    liveItem = created.item;
+
+    triggerReentrantEdit = true;
+    const outerEdit = liveItem.edit({
+      baseRev: 1,
+      submission: {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk", "nar1"] },
+          {
+            id: "kpi_blk",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_b" },
+          },
+          { id: "nar1", component: "Narrative", text: "Outer edit text." },
+        ],
+        bindings: {},
+      },
+    });
+    assert(nestedEditResult !== undefined, "reentrant edit callback must have fired");
+    assertHasErrorCode(nestedEditResult, "stale_base_rev", "reentrant_edit_rejected", parityLog);
+    assert(outerEdit.ok && outerEdit.rev === 2, `Outer edit should commit rev=2: ${JSON.stringify(outerEdit)}`);
+    assertEqual(liveItem.snapshot().editsUsed, 1, "reentrant edit must not charge editsUsed");
+
+    // Prototype-safe status map for own `"__proto__"` component ID across create, read, and retry.
+    const protoCreated = HostSurfaceItem.create(
+      makeConfig("r_proto", "report", {
+        statusOverrides: new Map([["__proto__", "failed"]]),
+      }),
+      {
+        components: [
+          { id: "root", component: "Column", children: ["__proto__"] },
+          {
+            id: "__proto__",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_b" },
+          },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      },
+    );
+    assert(protoCreated.ok, `Proto component create failed: ${JSON.stringify(protoCreated)}`);
+    const protoSnap1 = protoCreated.item.snapshot();
+    assertEqual(Object.getPrototypeOf(protoSnap1.statusByComponentId), null, "snapshot status map has null prototype");
+    assert(Object.hasOwn(protoSnap1.statusByComponentId, "__proto__"), "snapshot status map has own __proto__");
+    assertEqual(protoSnap1.statusByComponentId["__proto__"], "failed", "initial __proto__ status is failed");
+
+    const protoRead1 = protoCreated.item.readForRenderer(
+      new Set(["aimpact-inc/gen-ui/standard/v1", "aimpact-inc/fin-ui/v1"]),
+    );
+    assertEqual(protoRead1.kind, "surface", "proto read returns surface");
+    if (protoRead1.kind === "surface") {
+      const statusMap = protoRead1.createSurface.createSurface.dataModel.status;
+      assertEqual(Object.getPrototypeOf(statusMap), null, "projected status map has null prototype");
+      assert(Object.hasOwn(statusMap, "__proto__"), "projected status map has own __proto__");
+      assertEqual(statusMap["__proto__"], "failed", "projected __proto__ status is failed");
+    }
+
+    const protoRetry = await protoCreated.item.retryBlock("__proto__", async () => ({
+      kind: "snapshot",
+      snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(protoRetry.ok && protoRetry.status === "ready", `Proto retry failed: ${JSON.stringify(protoRetry)}`);
+    assertEqual(protoCreated.item.snapshot().statusByComponentId["__proto__"], "ready", "retried __proto__ status is ready");
+    parityLog.push("proto_status=>ready");
+  });
+
+  await runCase("report.published_standard_catalog_citations_and_select", () => {
+    const regPublishedStd = registerCatalog(fixtures.publishedStandardCatalog);
+    assert(regPublishedStd.ok, `Published standard catalog must register: ${JSON.stringify(regPublishedStd)}`);
+    const publishedCatalogs = new Map<string, RegisteredCatalog>([
+      [regPublishedStd.catalog.catalogId, regPublishedStd.catalog],
+      [regFin.catalog.catalogId, regFin.catalog],
+    ]);
+
+    const okPublished = HostSurfaceItem.create(
+      makeConfig("r_pub_ok", "report", { catalogs: publishedCatalogs }),
+      {
+        components: [
+          { id: "root", component: "Column", children: ["flt", "kpi_blk", "nar1", "cal1"] },
+          {
+            id: "flt",
+            component: "FilterBar",
+            filterId: "period",
+            label: "Period",
+            defaultValue: "annual",
+            options: [
+              { value: "annual", label: "Annual" },
+              { value: "quarterly", label: "Quarterly" },
+            ],
+          },
+          {
+            id: "kpi_blk",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_b" },
+          },
+          {
+            id: "nar1",
+            component: "Narrative",
+            text: "Revenue reached 125.5M.",
+            citations: ["kpi_blk"],
+            visibleWhen: { filter: "period", in: ["annual"] },
+          },
+          {
+            id: "cal1",
+            component: "Callout",
+            title: "Margin 45.6%",
+            text: "Diluted EPS 3.42.",
+            tone: "positive",
+            citations: ["kpi_blk"],
+          },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      },
+    );
+    assert(okPublished.ok, `Published standard catalog valid report failed: ${JSON.stringify(okPublished)}`);
+
+    // Unmounted citation rejected as citation_invalid (not treated as mounted via ComponentId ref).
+    const unmountedPub = HostSurfaceItem.create(
+      makeConfig("r_pub_unmounted", "report", { catalogs: publishedCatalogs }),
+      {
+        components: [
+          { id: "root", component: "Column", children: ["nar1"] },
+          {
+            id: "kpi_orphan",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_b" },
+          },
+          {
+            id: "nar1",
+            component: "Narrative",
+            text: "Revenue 125.5M.",
+            citations: ["kpi_orphan"],
+          },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      },
+    );
+    assertHasErrorCode(unmountedPub, "citation_invalid", "pub_std_unmounted_citation", parityLog);
+
+    // Dangling citation rejected as citation_invalid even with ComponentId-typed citations.
+    const danglingPub = HostSurfaceItem.create(
+      makeConfig("r_pub_dangling", "report", { catalogs: publishedCatalogs }),
+      {
+        components: [
+          { id: "root", component: "Column", children: ["nar1"] },
+          {
+            id: "nar1",
+            component: "Narrative",
+            text: "Qualitative note.",
+            citations: ["deleted_kpi"],
+          },
+        ],
+        bindings: {},
+      },
+    );
+    assertHasErrorCode(danglingPub, "citation_invalid", "pub_std_dangling_citation", parityLog);
+
+    // Self-citation rejected as citation_invalid.
+    const selfCitePub = HostSurfaceItem.create(
+      makeConfig("r_pub_self", "report", { catalogs: publishedCatalogs }),
+      {
+        components: [
+          { id: "root", component: "Column", children: ["nar1"] },
+          {
+            id: "nar1",
+            component: "Narrative",
+            text: "Qualitative note.",
+            citations: ["nar1"],
+          },
+        ],
+        bindings: {},
+      },
+    );
+    assertHasErrorCode(selfCitePub, "citation_invalid", "pub_std_self_citation", parityLog);
+
+    // filter_empty_container via src/core/select/ on published standard catalog.
+    const emptyBoxPub = HostSurfaceItem.create(
+      makeConfig("r_pub_empty", "report", { catalogs: publishedCatalogs }),
+      {
+        components: [
+          { id: "root", component: "Column", children: ["flt", "box"] },
+          {
+            id: "flt",
+            component: "FilterBar",
+            filterId: "period",
+            label: "Period",
+            defaultValue: "annual",
+            options: [
+              { value: "annual", label: "Annual" },
+              { value: "quarterly", label: "Quarterly" },
+            ],
+          },
+          { id: "box", component: "Column", children: ["kpi_blk"] },
+          {
+            id: "kpi_blk",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_b" },
+            visibleWhen: { filter: "period", in: ["annual"] },
+          },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      },
+    );
+    assertHasErrorCode(emptyBoxPub, "filter_empty_container", "pub_std_filter_empty_container", parityLog);
+  });
+
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   return {
     runtime,
     passed,
     failed,
-    pending: [
-      "filter_empty_container default wiring to src/core/select/ (pending gen-ui#3 merge; call site verified with injected FilterSelector)",
-    ],
     results,
     parityFingerprint: parityLog.join("|"),
   };

@@ -5,11 +5,13 @@ import esbuild from "esbuild";
 import { ensureAllUpstreams, REPO_ROOT } from "../../s0/setup-upstream.mjs";
 import { runNumberComparatorGoldenSuite } from "./number-comparator-golden.ts";
 import { runReportSuite } from "./report-suite.ts";
+import { runS0HostSuite } from "./s0-report-gates.ts";
 
 const upstreams = ensureAllUpstreams();
 const loadJson = (p) => JSON.parse(readFileSync(p, "utf8"));
 
 const standardCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/standard/catalog.json"));
+const publishedStandardCatalog = loadJson(resolve(REPO_ROOT, "catalogs/standard/catalog.json"));
 const finUiCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/fin-ui/catalog.json"));
 const baziUiCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/bazi-ui/catalog.json"));
 const paipanGolden = loadJson(
@@ -21,23 +23,11 @@ const outDir = resolve(REPO_ROOT, "node_modules/.gen-ui-host-report-workerd-tmp"
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
 
-// 1. Verify the combined Host report/presentation/upgrade + admission/profile bundle has ZERO
-//    node_modules/*, node:*, @a2ui/web_core, zod, lit, nsh, spike/, or DOM dependencies.
-const bundleEntrySource = `
-export * from "./src/host/admission/index.ts";
-export * from "./src/host/profile/index.ts";
-export * from "./src/host/presentation/index.ts";
-export * from "./src/host/upgrade/index.ts";
-export * from "./src/host/report/index.ts";
-`;
-
+// 1. Verify the public UI-free Host entry (`src/host/index.ts`, including admission/profile/hostless
+//    + presentation/upgrade/report + src/core/select/) has ZERO node_modules/*, node:*, @a2ui/web_core,
+//    zod, lit, nsh, spike/, src/renderer/, or DOM deps.
 const hostEntryBuild = await esbuild.build({
-  stdin: {
-    contents: bundleEntrySource,
-    resolveDir: REPO_ROOT,
-    loader: "ts",
-    sourcefile: "host-all-entry.ts",
-  },
+  entryPoints: [resolve(REPO_ROOT, "src/host/index.ts")],
   bundle: true,
   format: "esm",
   platform: "neutral",
@@ -50,7 +40,8 @@ for (const inputPath of Object.keys(hostEntryBuild.metafile.inputs)) {
   if (
     inputPath.includes("node_modules/") ||
     inputPath.includes("nsh") ||
-    inputPath.includes("spike/")
+    inputPath.includes("spike/") ||
+    inputPath.includes("src/renderer/")
   ) {
     throw new Error(`Bundled Host report entry pulled forbidden dependency: ${inputPath}`);
   }
@@ -70,15 +61,16 @@ for (const forbidden of [
   }
 }
 console.log(
-  `[workerd] Bundled Host report+presentation+upgrade+admission+profile entry verified zero external/Node/NSH/DOM deps (${Buffer.byteLength(hostEntryCode, "utf8")} bytes)`,
+  `[workerd] Bundled Host entry verified zero external/Node/NSH/DOM deps (${Buffer.byteLength(hostEntryCode, "utf8")} bytes)`,
 );
 
-// 2. Build and run the full report + golden number comparator suite inside real workerd
+// 2. Build and run the full report + golden comparator + moved S0 gate suite inside real workerd
 //    (NO nodejs_compat, NO dynamic code generation).
 writeFileSync(
   resolve(outDir, "fixtures.json"),
   JSON.stringify({
     standardCatalog,
+    publishedStandardCatalog,
     finUiCatalog,
     baziUiCatalog,
     baziSelection,
@@ -90,6 +82,7 @@ import fixtures from "./fixtures.json";
 import * as hostEntry from "./host-report-entry.mjs";
 import { runNumberComparatorGoldenSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/report/number-comparator-golden.ts"))};
 import { runReportSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/report/report-suite.ts"))};
+import { runS0HostSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/report/s0-report-gates.ts"))};
 
 export default {
   async test() {
@@ -102,6 +95,9 @@ export default {
     }
 
     for (const fnName of [
+      "registerCatalog",
+      "admitModelSubmission",
+      "HostlessAdmission",
       "classifyComponentKind",
       "createPresentationPolicy",
       "createNumberComparator",
@@ -116,19 +112,35 @@ export default {
 
     const numberReport = runNumberComparatorGoldenSuite();
     const reportReport = await runReportSuite("workerd", fixtures);
+    const s0Report = await runS0HostSuite("workerd", {
+      standardCatalog: fixtures.standardCatalog,
+      finUiCatalog: fixtures.finUiCatalog,
+      baziUiCatalog: fixtures.baziUiCatalog,
+      baziSelection: fixtures.baziSelection,
+    });
 
-    for (const r of [...numberReport.results, ...reportReport.results]) {
+    for (const r of [...numberReport.results, ...reportReport.results, ...s0Report.results]) {
       if (!r.passed) {
         console.log("[workerd] FAIL", r.name, r.error ?? "");
       }
     }
     console.log("[workerd] Number Comparator Golden:", numberReport.passed, "passed,", numberReport.failed, "failed");
     console.log("[workerd] Host Report Suite:", reportReport.passed, "passed,", reportReport.failed, "failed");
-    console.log("WORKERD_REPORT_PARITY:" + numberReport.parityFingerprint + "||" + reportReport.parityFingerprint);
+    console.log("[workerd] Moved S0 Report Gates:", s0Report.passed, "passed,", s0Report.failed, "failed");
+    console.log(
+      "WORKERD_REPORT_PARITY:" +
+        numberReport.parityFingerprint +
+        "||" +
+        reportReport.parityFingerprint +
+        "||" +
+        s0Report.parityFingerprint,
+    );
 
-    if (numberReport.failed > 0 || reportReport.failed > 0) {
+    if (numberReport.failed > 0 || reportReport.failed > 0 || s0Report.failed > 0) {
       throw new Error(
-        "workerd host report suite had " + (numberReport.failed + reportReport.failed) + " failures",
+        "workerd host report suite had " +
+          (numberReport.failed + reportReport.failed + s0Report.failed) +
+          " failures",
       );
     }
   }
@@ -148,7 +160,11 @@ const testWorkerBuild = await esbuild.build({
 });
 
 for (const inputPath of Object.keys(testWorkerBuild.metafile.inputs)) {
-  if (inputPath.includes("node_modules/@a2ui") || inputPath.includes("nsh")) {
+  if (
+    inputPath.includes("node_modules/@a2ui") ||
+    inputPath.includes("nsh") ||
+    inputPath.includes("spike/")
+  ) {
     throw new Error(`workerd report test bundle pulled forbidden module: ${inputPath}`);
   }
 }
@@ -181,11 +197,18 @@ process.stdout.write(output);
 const nodeNumber = runNumberComparatorGoldenSuite();
 const nodeReport = await runReportSuite(`node@${process.version}`, {
   standardCatalog,
+  publishedStandardCatalog,
   finUiCatalog,
   baziUiCatalog,
   baziSelection,
 });
-const nodeParity = `${nodeNumber.parityFingerprint}||${nodeReport.parityFingerprint}`;
+const nodeS0 = await runS0HostSuite(`node@${process.version}`, {
+  standardCatalog,
+  finUiCatalog,
+  baziUiCatalog,
+  baziSelection,
+});
+const nodeParity = `${nodeNumber.parityFingerprint}||${nodeReport.parityFingerprint}||${nodeS0.parityFingerprint}`;
 
 const parityMatch = output.match(/^WORKERD_REPORT_PARITY:(.*)$/m);
 if (!parityMatch) {
@@ -197,5 +220,5 @@ if (parityMatch[1] !== nodeParity) {
   );
 }
 console.log(
-  `[workerd] Cross-runtime parity with Node verified: ${nodeNumber.passed + nodeReport.passed} cases passed, 0 failed`,
+  `[workerd] Cross-runtime parity with Node verified: ${nodeNumber.passed + nodeReport.passed + nodeS0.passed} cases passed, 0 failed`,
 );

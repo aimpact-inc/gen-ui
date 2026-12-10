@@ -1,4 +1,9 @@
 import {
+  collectFilters,
+  enumerateSelections,
+  visibleIds,
+} from "../../core/select/index.ts";
+import {
   extractComponentChildren,
   type ComponentInstance,
   type RegisteredCatalog,
@@ -9,7 +14,10 @@ import {
   resolveReportRoleSets,
   type PresentationPolicy,
 } from "../presentation/index.ts";
-import type { FilterSelector, ReportError } from "./types.ts";
+import type { ReportError } from "./types.ts";
+
+/** Hard ceiling on cartesian filter combinations checked by `filter_empty_container`. */
+const MAX_FILTER_COMBINATIONS = 4096;
 
 function layoutChildIdsForComponent(
   comp: ComponentInstance,
@@ -162,25 +170,34 @@ export function validateFilterDeclarations(params: {
 }
 
 /**
- * Enforces the ADR-068 D6 `filter_empty_container` Host rule through the shared S1a
- * selector (`src/core/select/`): under every valid filter combination, every visible
+ * Enforces the ADR-068 D6 `filter_empty_container` Host rule through the single shared
+ * S1a selector (`src/core/select/`): under every valid filter combination, every visible
  * container with children must have at least one visible non-FilterBar child.
- *
- * TODO(#3): wire the default `selector` import to `../../core/select/index.ts` once
- * gen-ui#3 merges; until then this call site executes whenever a `FilterSelector` is supplied.
  */
 export function checkFilterEmptyContainers(params: {
   readonly components: readonly ComponentInstance[];
   readonly catalogs: ReadonlyMap<string, RegisteredCatalog>;
   readonly defaultCatalogId: string;
   readonly policy: PresentationPolicy;
-  readonly selector?: FilterSelector;
 }): ReportError[] {
-  const { components, catalogs, defaultCatalogId, policy, selector } = params;
-  if (!selector) return [];
+  const { components, catalogs, defaultCatalogId, policy } = params;
 
-  const filters = selector.collectFilters(components);
+  const filters = collectFilters(components);
   if (filters.length === 0) return [];
+
+  let totalCombinations = 1;
+  for (const filter of filters) {
+    totalCombinations *= filter.values.length;
+    if (totalCombinations > MAX_FILTER_COMBINATIONS) {
+      return [
+        {
+          code: "limit_exceeded",
+          pointer: "/components",
+          message: `Filter combinations exceed maximum limit (${MAX_FILTER_COMBINATIONS})`,
+        },
+      ];
+    }
+  }
 
   const roles = resolveReportRoleSets(policy.reportRoles);
   const byId = new Map<string, ComponentInstance>();
@@ -191,9 +208,9 @@ export function checkFilterEmptyContainers(params: {
   const childIds = (comp: ComponentInstance): readonly string[] =>
     layoutChildIdsForComponent(comp, catalogs, defaultCatalogId);
 
-  const selections = selector.enumerateSelections(filters);
+  const selections = enumerateSelections(filters);
   for (const selection of selections) {
-    const shown = selector.visibleIds(components, selection, childIds, "root");
+    const shown = visibleIds(components, selection, childIds, "root");
     for (let i = 0; i < components.length; i += 1) {
       const comp = components[i]!;
       if (!shown.has(comp.id)) continue;

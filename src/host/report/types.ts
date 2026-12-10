@@ -1,3 +1,4 @@
+import type { FilterSelection, FilterSpec } from "../../core/select/index.ts";
 import {
   ADMISSION_ERROR_CODES,
   type AdmissionErrorCode,
@@ -22,7 +23,7 @@ import type {
 } from "../profile/index.ts";
 import type { BlockStatus } from "../upgrade/index.ts";
 
-export type { BlockStatus, Presentation };
+export type { BlockStatus, FilterSelection, FilterSpec, Presentation };
 
 export const REPORT_SPECIFIC_ERROR_CODES = [
   "citation_invalid",
@@ -149,26 +150,6 @@ export interface PriorReportSurfaceState {
   readonly retiredHostBoundIds: ReadonlySet<string>;
 }
 
-/** Minimal selector interface matching `src/core/select/` (ADR-068 D6). */
-export interface FilterSpec {
-  readonly filterId: string;
-  readonly defaultValue: string;
-  readonly values: readonly string[];
-}
-
-export type FilterSelection = Readonly<Record<string, string>>;
-
-export interface FilterSelector {
-  readonly visibleIds: (
-    components: readonly ComponentInstance[],
-    selection: FilterSelection,
-    childIds: (component: ComponentInstance) => readonly string[],
-    rootId?: string,
-  ) => Set<string>;
-  readonly collectFilters: (components: readonly ComponentInstance[]) => FilterSpec[];
-  readonly enumerateSelections: (filters: readonly FilterSpec[]) => FilterSelection[];
-}
-
 export interface ReportAdmitOptions {
   readonly defaultCatalogId: string;
   readonly catalogs: ReadonlyMap<string, RegisteredCatalog>;
@@ -181,8 +162,6 @@ export interface ReportAdmitOptions {
   readonly checkText?: CheckTextHook;
   /** Optional custom number comparator hook; defaults to the generic comparator. */
   readonly numberComparator?: NumberCheckHook;
-  /** Optional filter selector (wired to `src/core/select/` once gen-ui#3 merges). */
-  readonly filterSelector?: FilterSelector;
   readonly prior?: PriorReportSurfaceState;
   readonly validationConfig?: ValidationConfig;
   readonly turnQuota?: TurnQuotaTracker;
