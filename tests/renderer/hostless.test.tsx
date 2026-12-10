@@ -239,6 +239,24 @@ describe("hostless pre-mount A2UI v1.0 admission through the public renderer ent
     expect(runtime.surface("hl_proto")).toBeUndefined();
   });
 
+  test("treats literal createSurface.dataModel path values as data rather than renderer pointers", () => {
+    const { runtime, hostless } = makeHostlessSession();
+    const res = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "hl_literal_dm",
+          catalogId: STD_ID,
+          components: [{ id: "root", component: "Narrative", text: "hello" }],
+          dataModel: { document: { path: "/api/constructor" } },
+        },
+      },
+    ]);
+    expect(res.ok).toBe(true);
+    expect(res.runtimeErrors).toEqual([]);
+    expect(runtime.surface("hl_literal_dm")?.dataModel.get("/document/path")).toBe("/api/constructor");
+  });
+
   test("admits and mounts a canonical A2UI v1.0 batch", () => {
     const { runtime, hostless } = makeHostlessSession();
     const res = hostless.process([

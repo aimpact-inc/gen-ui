@@ -97,27 +97,25 @@ export function validatePayloadDepthAndPaths(
     return null;
   }
   if (isPlainObject(value)) {
-    if (checkBindingPaths) {
-      for (const pathKey of ["@path", "path"] as const) {
-        const raw = value[pathKey];
-        if (typeof raw === "string") {
-          if (!isRelaxedDataPath(raw)) {
-            return {
-              code: "schema_invalid",
-              category: "ValidationError",
-              pointer: joinPointer(basePointer, pathKey),
-              message: `Invalid path syntax: '${raw}'`,
-            };
-          }
-          const forbidden = findForbiddenDataPathSegment(raw);
-          if (forbidden !== null) {
-            return {
-              code: "schema_invalid",
-              category: "ValidationError",
-              pointer: joinPointer(basePointer, pathKey),
-              message: `Forbidden path segment '${forbidden}' in path '${raw}'`,
-            };
-          }
+    if (checkBindingPaths && Object.hasOwn(value, "@path")) {
+      const raw = value["@path"];
+      if (typeof raw === "string") {
+        if (!isRelaxedDataPath(raw)) {
+          return {
+            code: "schema_invalid",
+            category: "ValidationError",
+            pointer: joinPointer(basePointer, "@path"),
+            message: `Invalid path syntax: '${raw}'`,
+          };
+        }
+        const forbidden = findForbiddenDataPathSegment(raw);
+        if (forbidden !== null) {
+          return {
+            code: "schema_invalid",
+            category: "ValidationError",
+            pointer: joinPointer(basePointer, "@path"),
+            message: `Forbidden path segment '${forbidden}' in path '${raw}'`,
+          };
         }
       }
     }

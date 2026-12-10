@@ -355,6 +355,26 @@ export function runHostlessAndTestkitSuite(
     assert(!badBinding.ok && !badBinding.admitted, "binding @path '/constructor' must reject before mount");
     assert(spy.calls.length === 0, "target.process must not be called for binding @path '/constructor'");
     parityLog.push(`hl:reserved_binding=>${badBinding.errors[0]!.code}@${badBinding.errors[0]!.pointer}`);
+
+    // Literal dataModel values containing `path` or `@path` strings with `/constructor` are literal data, not pointers.
+    const literalDm = makeHostless();
+    const okLiteral = literalDm.wrapped.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_literal_dm",
+          catalogId: STD_ID,
+          components: [{ id: "root", component: "Narrative", text: "hello" }],
+          dataModel: {
+            document: { path: "/api/constructor" },
+            raw: { "@path": "/api/constructor" },
+          },
+        },
+      },
+    ]);
+    assert(okLiteral.ok && okLiteral.admitted, `literal dataModel must pass admission: ${JSON.stringify(okLiteral)}`);
+    assert(literalDm.spy.calls.length === 1, "literal dataModel batch must forward to target.process");
+    parityLog.push("hl:literal_dataModel_path=>ok");
   });
 
   runCase("hostless.enforces_agent_rpc_caller_role_outer_and_nested", () => {

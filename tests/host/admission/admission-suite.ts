@@ -2317,6 +2317,68 @@ export async function runAdmissionSuite(
       parityLog,
       "/components/0/tags/1",
     );
+
+    // Nested ChildList template paths (e.g. sections[].children) must enforce renderer reserved segments.
+    const nestedTemplateCatReg = registerCatalog({
+      catalogId: "test/nested-template-path/v1",
+      protocolVersion: "1.0",
+      components: {
+        Accordion: {
+          type: "object",
+          properties: {
+            component: { const: "Accordion" },
+            sections: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  children: { $ref: "common_types.json#/$defs/ChildList" },
+                },
+                required: ["children"],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ["component", "sections"],
+        },
+        ItemText: {
+          type: "object",
+          properties: {
+            component: { const: "ItemText" },
+            text: { type: "string" },
+          },
+          required: ["component", "text"],
+        },
+      },
+    });
+    assert(nestedTemplateCatReg.ok, `nested-template catalog failed: ${JSON.stringify(nestedTemplateCatReg)}`);
+    const nestedTemplateCats = new Map<string, RegisteredCatalog>([
+      [nestedTemplateCatReg.catalog.catalogId, nestedTemplateCatReg.catalog],
+    ]);
+    assertHasErrorCode(
+      admitModelSubmission(
+        {
+          components: [
+            {
+              id: "root",
+              component: "Accordion",
+              sections: [{ children: { componentId: "row", path: "/constructor" } }],
+            },
+            { id: "row", component: "ItemText", text: "Safe" },
+          ],
+        },
+        {
+          defaultCatalogId: nestedTemplateCatReg.catalog.catalogId,
+          catalogs: nestedTemplateCats,
+          presentation: "card",
+          checkText: () => ({ ok: true }),
+        },
+      ),
+      "schema_invalid",
+      "nested_childlist_template_reserved_path",
+      parityLog,
+      "/components/0/sections/0/children/path",
+    );
   });
 
   const passed = results.filter((r) => r.passed).length;

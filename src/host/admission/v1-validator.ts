@@ -11,7 +11,11 @@ import {
   validateValueAgainstSchemaWithText,
   type SchemaEvalStringMatch,
 } from "./schema-interpreter.ts";
-import { validateSurfaceTopology, type TopologyEntry } from "./topology.ts";
+import {
+  extractComponentChildren,
+  validateSurfaceTopology,
+  type TopologyEntry,
+} from "./topology.ts";
 import {
   describeUntrustedValue,
   isPlainObject,
@@ -722,32 +726,36 @@ export function validateV1Component(
     validateNestedCallsInValue(v, joinPointer(ptr, k), fnCallOpts, errors);
   }
 
-  // Validate template ChildList `path` values against syntax and renderer reserved segments.
-  for (const listProp of def.childRefs.listRefs) {
-    const rawList = comp[listProp];
-    if (isPlainObject(rawList) && typeof rawList.path === "string") {
-      const pathPtr = joinPointer(joinPointer(ptr, listProp), "path");
-      if (!isRelaxedDataPath(rawList.path)) {
+  // Validate all schema-declared ChildList template `path` values (top-level and nested in array items)
+  // against RFC 6901 syntax and renderer reserved segments.
+  for (const childRef of extractComponentChildren(comp, def.childRefs, ptr)) {
+    if (
+      !childRef.viaTemplate ||
+      childRef.templatePath === undefined ||
+      childRef.templatePathPointer === undefined
+    ) {
+      continue;
+    }
+    if (!isRelaxedDataPath(childRef.templatePath)) {
+      errors.push(
+        makeError({
+          code: "schema_invalid",
+          surfaceId,
+          pointer: childRef.templatePathPointer,
+          message: `Invalid path syntax: '${childRef.templatePath}'`,
+        }),
+      );
+    } else {
+      const forbidden = findForbiddenDataPathSegment(childRef.templatePath);
+      if (forbidden !== null) {
         errors.push(
           makeError({
             code: "schema_invalid",
             surfaceId,
-            pointer: pathPtr,
-            message: `Invalid path syntax: '${rawList.path}'`,
+            pointer: childRef.templatePathPointer,
+            message: `Forbidden path segment '${forbidden}' in path '${childRef.templatePath}'`,
           }),
         );
-      } else {
-        const forbidden = findForbiddenDataPathSegment(rawList.path);
-        if (forbidden !== null) {
-          errors.push(
-            makeError({
-              code: "schema_invalid",
-              surfaceId,
-              pointer: pathPtr,
-              message: `Forbidden path segment '${forbidden}' in path '${rawList.path}'`,
-            }),
-          );
-        }
       }
     }
   }
@@ -880,14 +888,9 @@ export class A2uiV1MessageValidator {
       const body = msg[op];
       const opPtr = `${msgPtr}/${op}`;
 
-      // Check global depth (starting at depth 0 on the message object) and binding paths.
-      // For updateDataModel, skip relaxed path check on body.path because strict RFC 6901 check runs below.
-      const depthHit = validatePayloadDepthAndPaths(
-        msg,
-        0,
-        msgPtr,
-        op !== "updateDataModel",
-      );
+      // Check global JSON nesting depth (`<= 50`) without misreading literal dataModel values as paths;
+      // actual renderer pointers are validated at updateDataModel.path, binding @path, and template paths.
+      const depthHit = validatePayloadDepthAndPaths(msg, 0, msgPtr, false);
       if (depthHit !== null) {
         errors.push(
           makeError({

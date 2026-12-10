@@ -127,6 +127,8 @@ export interface ExtractedChildRef {
   readonly pointer: string;
   readonly fieldPath: string;
   readonly viaTemplate: boolean;
+  readonly templatePath?: string;
+  readonly templatePathPointer?: string;
 }
 
 /**
@@ -199,6 +201,8 @@ export function extractComponentChildren(
                 pointer: joinPointer(subPtr, "componentId"),
                 fieldPath: `${key}[${idx}].${subKey}.componentId`,
                 viaTemplate: true,
+                templatePath: subVal.path,
+                templatePathPointer: joinPointer(subPtr, "path"),
               });
             }
           }
@@ -214,6 +218,8 @@ export function extractComponentChildren(
         pointer: joinPointer(propPtr, "componentId"),
         fieldPath: `${key}.componentId`,
         viaTemplate: true,
+        templatePath: val.path,
+        templatePathPointer: joinPointer(propPtr, "path"),
       });
     }
   }

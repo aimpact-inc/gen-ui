@@ -246,6 +246,30 @@ export function runHostlessSurfaceRuntimeSuite(
     parityLog.push(`hlrt:reserved_path=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
   });
 
+  runCase("hostless.surface_runtime.treats_createSurface_dataModel_path_as_literal_data", () => {
+    const { runtime, hostless } = makeSession();
+    const res = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_literal_dm",
+          catalogId: STD_ID,
+          components: [{ id: "root", component: "Narrative", text: "hello" }],
+          dataModel: { document: { path: "/api/constructor" } },
+        },
+      },
+    ]);
+    assert(res.ok && res.admitted, `literal dataModel path must be admitted: ${JSON.stringify(res)}`);
+    assert(res.runtimeErrors.length === 0, `unexpected runtimeErrors: ${JSON.stringify(res.runtimeErrors)}`);
+    const surface = runtime.surface("s_literal_dm");
+    assert(surface !== undefined, "surface with literal dataModel.document.path must mount");
+    assert(
+      surface.dataModel.get("/document/path") === "/api/constructor",
+      `literal dataModel path must be stored unchanged, got ${JSON.stringify(surface.dataModel.get("/document/path"))}`,
+    );
+    parityLog.push("hlrt:literal_dataModel_path=>ok");
+  });
+
   runCase("hostless.surface_runtime.rejects_renderer_only_agent_rpc_before_mount", () => {
     const { hostless, diagnostics } = makeSession();
     const res = hostless.process([
