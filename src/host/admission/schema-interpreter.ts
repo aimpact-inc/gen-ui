@@ -287,11 +287,15 @@ export function validateSupportedSchemaSubset(
   }
 
   if (rawSchema.multipleOf !== undefined) {
-    if (typeof rawSchema.multipleOf !== "number" || !Number.isFinite(rawSchema.multipleOf) || rawSchema.multipleOf <= 0) {
+    if (
+      typeof rawSchema.multipleOf !== "number" ||
+      !Number.isSafeInteger(rawSchema.multipleOf) ||
+      rawSchema.multipleOf <= 0
+    ) {
       errors.push({
         code: "schema_invalid",
         pointer: joinPointer(pointer, "multipleOf"),
-        message: "multipleOf must be a finite number > 0",
+        message: "multipleOf must be a positive safe integer in gen-ui supported subset",
       });
     }
   }
@@ -481,6 +485,109 @@ function isValidIsoTime(value: string): boolean {
   return true;
 }
 
+const RFC3986_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*$/;
+const RFC3986_USERINFO_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*$/;
+const RFC3986_REG_NAME_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})*$/;
+const RFC3986_PATH_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*$/;
+const RFC3986_QUERY_FRAG_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*$/;
+const RFC3986_IPV4_OCTET_RE = /^(?:0|[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])$/;
+const RFC3986_IPV6_H16_RE = /^[0-9A-Fa-f]{1,4}$/;
+const RFC3986_IPVFUTURE_RE = /^v[0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+$/;
+
+function isValidIPv4(addr: string): boolean {
+  const octets = addr.split(".");
+  return octets.length === 4 && octets.every((o) => RFC3986_IPV4_OCTET_RE.test(o));
+}
+
+function isValidIPv6(addr: string): boolean {
+  const dblIdx = addr.indexOf("::");
+  if (dblIdx >= 0) {
+    if (addr.indexOf("::", dblIdx + 2) >= 0) return false;
+    const leftStr = addr.slice(0, dblIdx);
+    const rightStr = addr.slice(dblIdx + 2);
+    const leftParts = leftStr === "" ? [] : leftStr.split(":");
+    const rightParts = rightStr === "" ? [] : rightStr.split(":");
+    let ipv4Groups = 0;
+    if (rightParts.length > 0 && rightParts[rightParts.length - 1]!.includes(".")) {
+      const last = rightParts.pop()!;
+      if (!isValidIPv4(last)) return false;
+      ipv4Groups = 2;
+    }
+    if (!leftParts.every((p) => RFC3986_IPV6_H16_RE.test(p))) return false;
+    if (!rightParts.every((p) => RFC3986_IPV6_H16_RE.test(p))) return false;
+    return leftParts.length + rightParts.length + ipv4Groups <= 7;
+  }
+  const parts = addr.split(":");
+  let ipv4Groups = 0;
+  if (parts.length > 0 && parts[parts.length - 1]!.includes(".")) {
+    const last = parts.pop()!;
+    if (!isValidIPv4(last)) return false;
+    ipv4Groups = 2;
+  }
+  if (!parts.every((p) => RFC3986_IPV6_H16_RE.test(p))) return false;
+  return parts.length + ipv4Groups === 8;
+}
+
+function isValidRfc3986Uri(value: string): boolean {
+  const colonIdx = value.indexOf(":");
+  if (colonIdx <= 0) return false;
+  const scheme = value.slice(0, colonIdx);
+  if (!RFC3986_SCHEME_RE.test(scheme)) return false;
+
+  const rest = value.slice(colonIdx + 1);
+  const hashIdx = rest.indexOf("#");
+  let beforeHash = rest;
+  if (hashIdx >= 0) {
+    const fragment = rest.slice(hashIdx + 1);
+    if (!RFC3986_QUERY_FRAG_RE.test(fragment)) return false;
+    beforeHash = rest.slice(0, hashIdx);
+  }
+
+  const qIdx = beforeHash.indexOf("?");
+  let hierPart = beforeHash;
+  if (qIdx >= 0) {
+    const query = beforeHash.slice(qIdx + 1);
+    if (!RFC3986_QUERY_FRAG_RE.test(query)) return false;
+    hierPart = beforeHash.slice(0, qIdx);
+  }
+
+  if (hierPart.startsWith("//")) {
+    const afterSlashes = hierPart.slice(2);
+    const slashIdx = afterSlashes.indexOf("/");
+    const authority = slashIdx >= 0 ? afterSlashes.slice(0, slashIdx) : afterSlashes;
+    const path = slashIdx >= 0 ? afterSlashes.slice(slashIdx) : "";
+    if (!RFC3986_PATH_RE.test(path)) return false;
+
+    const atIdx = authority.indexOf("@");
+    let hostPort = authority;
+    if (atIdx >= 0) {
+      const userinfo = authority.slice(0, atIdx);
+      if (!RFC3986_USERINFO_RE.test(userinfo)) return false;
+      hostPort = authority.slice(atIdx + 1);
+    }
+
+    if (hostPort.startsWith("[")) {
+      const closeIdx = hostPort.indexOf("]");
+      if (closeIdx < 0) return false;
+      const literal = hostPort.slice(1, closeIdx);
+      const afterBracket = hostPort.slice(closeIdx + 1);
+      if (afterBracket.length > 0 && !/^:[0-9]*$/.test(afterBracket)) return false;
+      return RFC3986_IPVFUTURE_RE.test(literal) || isValidIPv6(literal);
+    }
+
+    const portColon = hostPort.indexOf(":");
+    let host = hostPort;
+    if (portColon >= 0) {
+      const port = hostPort.slice(portColon + 1);
+      if (!/^[0-9]*$/.test(port)) return false;
+      host = hostPort.slice(0, portColon);
+    }
+    return RFC3986_REG_NAME_RE.test(host);
+  }
+
+  return RFC3986_PATH_RE.test(hierPart);
+}
+
 function isValidFormat(value: string, format: string): boolean {
   switch (format) {
     case "date":
@@ -493,7 +600,7 @@ function isValidFormat(value: string, format: string): boolean {
       return isValidIsoDate(value.slice(0, idx)) && isValidIsoTime(value.slice(idx + 1));
     }
     case "uri":
-      return /^[A-Za-z][A-Za-z0-9+.-]*:[^\s<>"\\^`{|}\x00-\x1f\x7f]+$/.test(value);
+      return isValidRfc3986Uri(value);
     case "email":
       return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
     default:
@@ -737,13 +844,21 @@ function evalSchema(
           message: `Number ${value} >= exclusiveMaximum ${schema.exclusiveMaximum}`,
         });
       }
-      if (schema.multipleOf !== undefined && schema.multipleOf > 0) {
-        const ratio = value / schema.multipleOf;
-        if (Math.abs(ratio - Math.round(ratio)) > 1e-9) {
+      if (schema.multipleOf !== undefined) {
+        const divisor = schema.multipleOf;
+        const isExactMultiple =
+          typeof divisor === "number" &&
+          Number.isSafeInteger(divisor) &&
+          divisor > 0 &&
+          Number.isInteger(value) &&
+          (Number.isSafeInteger(value)
+            ? value % divisor === 0
+            : BigInt(value) % BigInt(divisor) === 0n);
+        if (!isExactMultiple) {
           errors.push({
             code: "schema_invalid",
             pointer,
-            message: `Number ${value} is not a multiple of ${schema.multipleOf}`,
+            message: `Number ${value} is not an exact multiple of ${divisor}`,
           });
         }
       }

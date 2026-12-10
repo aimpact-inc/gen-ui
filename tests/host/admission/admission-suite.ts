@@ -935,6 +935,8 @@ export async function runAdmissionSuite(
           properties: {
             component: { const: "Gauge" },
             score: { type: "number", minimum: 0, maximum: 100 },
+            step: { type: "number", multipleOf: 1 },
+            tri: { type: "number", multipleOf: 3 },
             link: { type: "string", format: "uri" },
             day: { type: "string", format: "date" },
             at: { type: "string", format: "date-time" },
@@ -1015,6 +1017,82 @@ export async function runAdmissionSuite(
       parityLog,
       "/components/0/contact",
     );
+
+    // Schema assertions: non-integer multipleOf rejects at registration; integer multipleOf is exact;
+    // format: uri enforces RFC 3986 including percent escapes.
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/non-integer-multipleof/v1",
+        protocolVersion: "1.0",
+        components: {
+          Frac: {
+            type: "object",
+            properties: {
+              component: { const: "Frac" },
+              n: { type: "number", multipleOf: 0.5 },
+            },
+            required: ["component"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "kw_multipleOf_non_integer_rejected",
+      parityLog,
+    );
+    assertHasErrorCode(
+      admitModelSubmission(
+        { components: [{ id: "root", component: "Gauge", score: 50, step: 0.0000000001 }] },
+        strictOpts,
+      ),
+      "schema_invalid",
+      "kw_multipleOf_exact_rejects_epsilon",
+      parityLog,
+      "/components/0/step",
+    );
+    assertHasErrorCode(
+      admitModelSubmission(
+        { components: [{ id: "root", component: "Gauge", score: 50, tri: 1e20 }] },
+        strictOpts,
+      ),
+      "schema_invalid",
+      "kw_multipleOf_exact_large_int",
+      parityLog,
+      "/components/0/tri",
+    );
+    const okMultiples = admitModelSubmission(
+      { components: [{ id: "root", component: "Gauge", score: 50, step: 0, tri: -6 }] },
+      strictOpts,
+    );
+    assert(okMultiples.ok, `Exact integer multiples should pass: ${JSON.stringify(okMultiples)}`);
+
+    for (const [label, badUri] of [
+      ["kw_format_uri_bad_pct_hex", "https://example.com/%zz"],
+      ["kw_format_uri_truncated_pct", "https://example.com/%2"],
+      ["kw_format_uri_bad_query_pct", "https://example.com/a?q=%2g"],
+      ["kw_format_uri_bad_port", "https://example.com:abc/"],
+      ["kw_format_uri_bad_ipv6", "https://[bad::ipv6::1]/"],
+    ] as const) {
+      assertHasErrorCode(
+        admitModelSubmission({ components: [{ id: "root", component: "Gauge", score: 50, link: badUri }] }, strictOpts),
+        "schema_invalid",
+        label,
+        parityLog,
+        "/components/0/link",
+      );
+    }
+    for (const goodUri of [
+      "https://example.com/%20ok?q=1&b=%2F#f%201",
+      "https://[::1]:8080/a",
+      "https://[::ffff:192.0.2.128]/test",
+      "mailto:user@example.com",
+      "urn:isbn:0451450523",
+    ]) {
+      const okUri = admitModelSubmission(
+        { components: [{ id: "root", component: "Gauge", score: 50, link: goodUri }] },
+        strictOpts,
+      );
+      assert(okUri.ok, `Valid RFC 3986 URI "${goodUri}" should pass: ${JSON.stringify(okUri)}`);
+    }
 
     // Topology: local $ref chain to Child + 6,000-node flat chain (no RangeError).
     const localChildCatReg = registerCatalog({
