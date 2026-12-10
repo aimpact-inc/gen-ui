@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import YAML from "yaml";
 import { ensureAllUpstreams, REPO_ROOT } from "../../s0/setup-upstream.mjs";
 import { runAdmissionSuite } from "./admission-suite.ts";
@@ -84,12 +85,61 @@ const hostlessRuntimeReport = runHostlessSurfaceRuntimeSuite(runtime, {
   standardCatalog: publishedStandardCatalog,
 });
 
+function runCiPipefailCheck() {
+  const results = [];
+  const ciPath = resolve(REPO_ROOT, ".github/workflows/ci.yml");
+  try {
+    const ciDoc = loadYaml(ciPath);
+    const steps = ciDoc?.jobs?.["host-admission"]?.steps ?? [];
+    const runnerStep = steps.find(
+      (s) => typeof s?.run === "string" && s.run.includes("test:host:node"),
+    );
+    if (!runnerStep) {
+      throw new Error("Could not find host-admission test:host:node step in .github/workflows/ci.yml");
+    }
+    const tmpDir = mkdtempSync(join(tmpdir(), "gen-ui-ci-pipefail-"));
+    try {
+      const stubNpm = join(tmpDir, "npm");
+      writeFileSync(
+        stubNpm,
+        "#!/bin/sh\necho \"[stub] ParityFingerprint: SAME_FP\"\nexit 1\n",
+        "utf8",
+      );
+      chmodSync(stubNpm, 0o755);
+      const adaptedRun = runnerStep.run.replaceAll("/tmp/host-", `${tmpDir}/host-`);
+      const proc = spawnSync("bash", ["-e", "-c", adaptedRun], {
+        env: { ...process.env, PATH: `${tmpDir}:${process.env.PATH ?? ""}` },
+        encoding: "utf8",
+      });
+      if (proc.status === 0) {
+        throw new Error(
+          "host-admission CI step exited 0 despite nonzero host runner exit with matching ParityFingerprint (missing pipefail)",
+        );
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+    results.push({ name: "ci.host_admission_propagates_runner_exit_status", passed: true });
+  } catch (err) {
+    results.push({
+      name: "ci.host_admission_propagates_runner_exit_status",
+      passed: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  const passed = results.filter((r) => r.passed).length;
+  return { runtime, passed, failed: results.length - passed, results, parityFingerprint: "" };
+}
+
+const ciPipefailReport = runCiPipefailCheck();
+
 const allReports = [
   admissionReport,
   conformanceReport,
   differentialReport,
   hostlessTestkitReport,
   hostlessRuntimeReport,
+  ciPipefailReport,
 ];
 let totalPassed = 0;
 let totalFailed = 0;

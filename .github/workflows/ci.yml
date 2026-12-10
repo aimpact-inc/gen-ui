@@ -287,7 +287,9 @@ jobs:
               print(f"VALID com_aimpact_genui declarations: {p}")
           PY
       - name: Run Host admission, hostless, testkit and differential suites on Node and Bun with parity check
+        shell: bash
         run: |
+          set -euo pipefail
           npm run test:host:node | tee /tmp/host-node.log
           npm run test:host:bun | tee /tmp/host-bun.log
           node --input-type=module -e '
