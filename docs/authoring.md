@@ -24,13 +24,19 @@ component-specific meaning gets its own name.
 - Example: a required `report | dashboard` enum on a report root and a nullable child
   prop must not both be called `layout`. Models conflate such pairs.
 - "Same type" means the prop schemas are equal after removing `description`, `title`,
-  `examples` and `$comment`. `default`, `enum`, `minLength` and nullability count.
+  `examples` and `$comment`. `default`, `const`, `enum`, `minLength` and nullability count.
+  `default`, `const` and `enum` compare as literal JSON with nothing stripped or resolved
+  inside them. A catalog-local `$ref` at an allowed schema position resolves against its
+  declaring catalog's root; a malformed `$ref` in a schema position throws.
+- Prop schemas must stay within the closed A2UI basic keyword subset
+  (`PROP_SCHEMA_KEYWORDS` in `testkit/catalog-checks.ts`). Any keyword outside that
+  subset is a finding (fail closed; never traversed by guess and never skipped).
 - The text format counts too. A `text` prop declared `markdown-subset` and a plain
   `text` prop are two meanings.
 - Reuse the standard catalog's schema for a shared name. For example, `title`, `label`
   and `message` are `{ "type": "string", "minLength": 1 }`; `tone` is
   `neutral | positive | warning | negative`; `value` is an input's `DataBinding`.
-- The test kit has no check for this rule yet; review it by hand.
+- Check: `checkPropNames([standard, ...yourCatalogs])`.
 
 ## Filtering: `visibleWhen`
 
@@ -150,6 +156,7 @@ byok-sdk desktop app installs none of them.
 | Check | Function | Broken fixture that must fail |
 |---|---|---|
 | `visibleWhen` copy | `checkVisibleWhenCopy` | `testkit/fixtures/broken/visible-when-*.catalog.json` |
+| One prop name, one meaning | `checkPropNames` | `testkit/fixtures/broken/prop-name-*.catalog.json` |
 | Missing value | `checkMissingValue` | `exampleBlockDashForMissing` |
 | Data as of | `checkDataAsOf` | `exampleBlockFixedDate` |
 | Failed and degraded appearance | `checkBlockAppearance` | `destructiveBlockAppearance`, `destructiveBackgroundAppearance` |
