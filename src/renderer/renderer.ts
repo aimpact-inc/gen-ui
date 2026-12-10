@@ -109,7 +109,7 @@ export class ItemController {
   readonly #renderer: GenUiRenderer;
   readonly #hooks: ItemHooks;
   readonly #listeners = new Set<() => void>();
-  #mounted: { readonly rev: number; readonly surfaceId: string; readonly catalogId: string } | null = null;
+  #mounted: { readonly rev: number; readonly surfaceId: string } | null = null;
   #upgradeRequired: UpgradeRequiredRead | null = null;
   #acceptedActions: readonly AcceptedAction[] = [];
   /** Highest projection revision whose read result was applied; reset on unmount. */
@@ -125,7 +125,7 @@ export class ItemController {
     this.#hooks = hooks;
   }
 
-  get mounted(): { readonly rev: number; readonly surfaceId: string; readonly catalogId: string } | null {
+  get mounted(): { readonly rev: number; readonly surfaceId: string } | null {
     return this.#mounted;
   }
 
@@ -219,7 +219,7 @@ export class ItemController {
     }
 
     const runtime = this.#renderer.runtime;
-    const { surfaceId, catalogId } = result.createSurface.createSurface;
+    const { surfaceId } = result.createSurface.createSurface;
     const previous = this.#mounted;
     if (previous && previous.surfaceId === surfaceId) {
       this.#renderer.diagnostics({
@@ -234,9 +234,9 @@ export class ItemController {
     if (!runtime.surface(surfaceId)) return;
 
     this.#upgradeRequired = null;
-    this.#mounted = { rev: result.rev, surfaceId, catalogId };
+    this.#mounted = { rev: result.rev, surfaceId };
     this.#hooks.bind(surfaceId, this);
-    this.#revalidateReaderState(surfaceId, catalogId);
+    this.#revalidateReaderState(surfaceId);
     this.#hooks.emit({ type: "createSurface", itemKey: this.itemKey, surfaceId, rev: result.rev });
     this.#notify();
 
@@ -247,12 +247,12 @@ export class ItemController {
     }
   }
 
-  #revalidateReaderState(surfaceId: string, defaultCatalogId: string): void {
+  #revalidateReaderState(surfaceId: string): void {
     const { runtime, registry, readerState } = this.#renderer;
     readerState.revalidate(this.botId, this.itemKey, (componentId, value) => {
       const instance = runtime.instance(surfaceId, componentId);
-      if (!instance) return undefined;
-      const catalogId = typeof instance["@catalogId"] === "string" ? instance["@catalogId"] : defaultCatalogId;
+      const catalogId = runtime.catalogIdOf(surfaceId, componentId);
+      if (!instance || !catalogId) return undefined;
       const revalidate = registry.component(catalogId, instance.component)?.implementation.revalidateReaderState;
       return revalidate ? revalidate(value, instance) : value;
     });

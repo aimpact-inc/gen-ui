@@ -57,7 +57,6 @@ export function GenUiItem(props: GenUiItemProps): JSX.Element {
           botId={props.botId}
           itemKey={props.itemKey}
           surfaceId={() => mounted()?.surfaceId ?? null}
-          catalogId={() => mounted()?.catalogId ?? null}
           acceptedActions={() => {
             tick();
             return controller.acceptedActions;

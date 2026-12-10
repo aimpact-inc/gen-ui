@@ -106,6 +106,11 @@ export class SurfaceRuntime {
     return model ? ({ id: model.id, component: model.type, ...model.properties } as ComponentInstance) : undefined;
   }
 
+  /** The catalog a component of a surface resolved to: its `@catalogId`, else the surface's. */
+  catalogIdOf(surfaceId: string, componentId: string): string | undefined {
+    return this.surface(surfaceId)?.componentsModel.get(componentId)?.catalog?.id;
+  }
+
   instances(surfaceId: string): readonly ComponentInstance[] {
     const components = this.surface(surfaceId)?.componentsModel;
     if (!components) return [];

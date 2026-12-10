@@ -43,8 +43,6 @@ export interface SurfaceViewProps {
   readonly botId: string;
   readonly itemKey: string;
   readonly surfaceId: () => string | null;
-  /** Catalog of components without `@catalogId`: the surface's `createSurface.catalogId`. */
-  readonly catalogId: () => string | null;
   readonly acceptedActions?: () => readonly AcceptedAction[];
   readonly retryBlock?: (componentId: string) => void;
   readonly appearance?: BlockAppearance;
@@ -155,15 +153,9 @@ function childEntries(env: Env, nodes: readonly ComponentNode[]): ChildEntry[] {
   return shown.map((node, index) => ({ key: keys[index]!, node }));
 }
 
-function catalogIdOf(env: Env, node: ComponentNode): string | null {
-  const surfaceId = env.surfaceId();
-  const instance = surfaceId ? env.runtime.instance(surfaceId, node.componentId) : undefined;
-  const own = instance?.["@catalogId"];
-  return typeof own === "string" ? own : env.catalogId();
-}
-
 function implementationOf(env: Env, node: ComponentNode) {
-  const catalogId = catalogIdOf(env, node);
+  const surfaceId = env.surfaceId();
+  const catalogId = surfaceId ? env.runtime.catalogIdOf(surfaceId, node.componentId) : undefined;
   return catalogId ? env.registry.component(catalogId, node.type) : undefined;
 }
 
