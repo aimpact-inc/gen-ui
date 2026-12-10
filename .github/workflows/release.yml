@@ -68,7 +68,8 @@ jobs:
         run: |
           set -euo pipefail
           name_re='^@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$'
-          version_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          pre_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          version_re="^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-$pre_id(\\.$pre_id)*)?\$"
           if ! [[ "$PKG_NAME" =~ $name_re ]] || [ "${#PKG_NAME}" -gt 214 ]; then
             echo "::error::package_name is not a scoped npm package name"
             exit 1
@@ -208,12 +209,10 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
-          path: ${{ runner.temp }}/sealed
-      - name: Require the tarball build recorded
-        id: sealed
+      # download-artifact reads an empty selector as every artifact in the run and a
+      # comma list as several, so the selector is validated before the download.
+      - name: Validate the build outputs
+        id: selector
         env:
           ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
           TARBALL_NAME: ${{ needs.build.outputs.tarball_name }}
@@ -224,6 +223,19 @@ jobs:
             echo "::error::build outputs are malformed"
             exit 1
           fi
+          echo "artifact_id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.selector.outputs.artifact_id }}
+          path: ${{ runner.temp }}/sealed
+      - name: Require the tarball build recorded
+        id: sealed
+        env:
+          ARTIFACT_ID: ${{ steps.selector.outputs.artifact_id }}
+          TARBALL_NAME: ${{ needs.build.outputs.tarball_name }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
+        run: |
+          set -euo pipefail
           dir="$RUNNER_TEMP/sealed"
           tarball="$dir/$TARBALL_NAME"
           if [ "$(ls -A "$dir")" != "$TARBALL_NAME" ] || [ -L "$tarball" ] || [ ! -f "$tarball" ]; then
