@@ -71,7 +71,7 @@ describe("model-text parser (src/core/text)", () => {
   });
 
   test("markup outside the subset stays literal text, never dropped", () => {
-    const source = "# H1 [x](http://9.9) ![i](y) <https://a.b> ~~s~~ $9$ [^1] snake_case_name";
+    const source = "# H1 [x](http://9.9) ![i](y) ~~s~~ $9$ [^1] snake_case_name";
     const parsed = accepted(source);
     expect(parsed.plainText).toBe(source);
     expect(parsed.document.blocks).toEqual([{ type: "paragraph", content: [{ type: "text", text: source }] }]);
@@ -93,11 +93,21 @@ describe("model-text parser (src/core/text)", () => {
     // A backtick cannot open a code span across paragraphs, so the tag between them is raw HTML.
     expect(md("Start `\n\n<b>9</b>\n\nend `")).toEqual(rejectedAt(9));
     expect(md('See <img alt="<3" src="x">')).toEqual(rejectedAt(4));
-    // Emphasis would close at the `*` inside the attribute; the tag is matched against the source, not the slice.
+    // Emphasis would close at the `*` inside the attribute; the `<` is checked against the source, not the slice.
     expect(md('*<img alt="x* y" src="x">')).toEqual(rejectedAt(1));
     expect(md('a <img\n\nsrc="x">')).toEqual(rejectedAt(2));
     // The first identical tag is inside a code span; the offset is the second one's own.
     expect(md("code `<b>` then <b>")).toEqual(rejectedAt(16));
+  });
+
+  test("raw HTML is any < with a letter, /, ! or ? after it, in the source or in the shown text; the first one is reported", () => {
+    expect(md("See <br **hidden**>")).toEqual(rejectedAt(4));
+    expect(md("See <br **hidden**> then <hr>")).toEqual(rejectedAt(4));
+    expect(md("See <br\n- x>")).toEqual(rejectedAt(4));
+    // `<**br**>` would show `<br>`.
+    expect(md("See <**br**>")).toEqual(rejectedAt(4));
+    expect(md("<https://a.b>")).toEqual(rejectedAt(0));
+    expect(md("x </p> <!-- c --> <?php")).toEqual(rejectedAt(2));
   });
 
   test("rejection offsets map through headings, line breaks, indentation and list markers", () => {

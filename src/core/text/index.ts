@@ -63,15 +63,13 @@ export function parseModelText(text: string, format: TextFormat): ParsedText {
       plainText: text,
     };
   }
-  let blocks: TextBlock[];
-  try {
-    blocks = parseBlocks(splitLines(text), text);
-  } catch (error) {
-    if (!(error instanceof RawHtml)) throw error;
+  const scan: Scan = { source: text, rejected: null };
+  const blocks = parseBlocks(splitLines(text), scan);
+  if (scan.rejected !== null) {
     return {
       ok: false,
       code: "text_markup",
-      offset: error.offset,
+      offset: scan.rejected,
       message: "Raw HTML is outside the markdown subset and cannot be shown as literal text",
     };
   }
@@ -94,7 +92,7 @@ interface Line {
 
 /**
  * Text cut out of the source with the source offset of each character. Block and inline parsing slice and
- * rejoin lines, so a rejection reads its offset here and the raw-HTML match reads the source itself.
+ * rejoin lines, so a rejection reads its offset here and the raw-HTML check reads the source itself.
  */
 interface Span {
   readonly text: string;
@@ -190,7 +188,7 @@ function isBlank(line: Line): boolean {
   return line.text.trim().length === 0;
 }
 
-function parseBlocks(lines: readonly Line[], source: string): TextBlock[] {
+function parseBlocks(lines: readonly Line[], scan: Scan): TextBlock[] {
   const blocks: TextBlock[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -203,25 +201,25 @@ function parseBlocks(lines: readonly Line[], source: string): TextBlock[] {
     // never code, a list or a heading.
     if (FENCE.test(line.text)) {
       const end = fenceEnd(lines, i);
-      blocks.push(literalBlock(lines.slice(i, end).map((l) => lineSpan(l, 0, l.text.length)), source));
+      blocks.push(literalBlock(lines.slice(i, end).map((l) => lineSpan(l, 0, l.text.length)), scan));
       i = end;
       continue;
     }
     if (BREAK_LINE.test(line.text)) {
-      blocks.push(literalBlock([trimmedLine(line)], source));
+      blocks.push(literalBlock([trimmedLine(line)], scan));
       i += 1;
       continue;
     }
     const heading = HEADING.exec(line.text);
     if (heading) {
       const from = heading[1]!.length + heading[2]!.length;
-      const content = parseInline(lineSpan(line, from, from + heading[3]!.length), source);
+      const content = parseInline(lineSpan(line, from, from + heading[3]!.length), scan);
       blocks.push({ type: "heading", level: heading[1]!.length as 2 | 3 | 4, content });
       i += 1;
       continue;
     }
     if (isTopLevelMarker(line)) {
-      const parsed = parseList(lines, i, 0, 1, source);
+      const parsed = parseList(lines, i, 0, 1, scan);
       blocks.push(parsed.block);
       i = parsed.next;
       continue;
@@ -230,7 +228,7 @@ function parseBlocks(lines: readonly Line[], source: string): TextBlock[] {
     while (i < lines.length && !isBlank(lines[i]!) && (i === start || (!HEADING.test(lines[i]!.text) && !isTopLevelMarker(lines[i]!) && !isLiteralLine(lines[i]!)))) {
       i += 1;
     }
-    blocks.push(paragraphOf(lines.slice(start, i).map(trimmedLine), source));
+    blocks.push(paragraphOf(lines.slice(start, i).map(trimmedLine), scan));
   }
   return blocks;
 }
@@ -251,11 +249,9 @@ function fenceEnd(lines: readonly Line[], from: number): number {
 }
 
 /** Lines shown exactly as written in one text node; raw HTML in them is rejected, as no code span exempts it. */
-function literalBlock(lines: readonly LineSpan[], source: string): TextBlock {
+function literalBlock(lines: readonly LineSpan[], scan: Scan): TextBlock {
   const span = joinLines(lines);
-  span.text.split("").forEach((ch, i) => {
-    if (ch === "<" && isRawHtmlAt(source, span.at[i]!)) throw new RawHtml(span.at[i]!);
-  });
+  checkRun(scan, span.text, span.at);
   return { type: "paragraph", content: span.text.length > 0 ? [{ type: "text", text: span.text }] : [] };
 }
 
@@ -273,7 +269,7 @@ function parseList(
   from: number,
   baseIndent: number,
   depth: number,
-  source: string,
+  scan: Scan,
 ): { block: TextBlock; next: number } {
   const first = listMarker(lines[from]!.text.slice(baseIndent))!;
   const items: TextListItem[] = [];
@@ -290,8 +286,8 @@ function parseList(
     while (i < lines.length && !isBlank(lines[i]!) && !isLiteralLine(lines[i]!) && indentOf(lines[i]!.text) >= contentIndent) {
       const nested = depth < MAX_LIST_DEPTH ? listMarker(lines[i]!.text.slice(contentIndent)) : null;
       if (nested && nested.indent === 0) {
-        if (textLines.length > 0) children.push(paragraphOf(textLines.splice(0), source));
-        const parsed = parseList(lines, i, contentIndent, depth + 1, source);
+        if (textLines.length > 0) children.push(paragraphOf(textLines.splice(0), scan));
+        const parsed = parseList(lines, i, contentIndent, depth + 1, scan);
         children.push(parsed.block);
         i = parsed.next;
         continue;
@@ -299,7 +295,7 @@ function parseList(
       textLines.push(trimmedLine(lines[i]!));
       i += 1;
     }
-    if (textLines.length > 0) children.push(paragraphOf(textLines, source));
+    if (textLines.length > 0) children.push(paragraphOf(textLines, scan));
     items.push({ children });
   }
   const block: TextBlock = first.ordered
@@ -308,8 +304,8 @@ function parseList(
   return { block, next: i };
 }
 
-function paragraphOf(lines: readonly LineSpan[], source: string): TextBlock {
-  return { type: "paragraph", content: parseInline(joinLines(lines), source) };
+function paragraphOf(lines: readonly LineSpan[], scan: Scan): TextBlock {
+  return { type: "paragraph", content: parseInline(joinLines(lines), scan) };
 }
 
 function indentOf(line: string): number {
@@ -343,13 +339,14 @@ interface Delimiter {
  * Code spans, then strong and emphasis by the CommonMark delimiter-run algorithm (flanking runs, the rule of
  * three, openers bottoms) limited to `*` and `_`; every other character, unmatched delimiters included, is text.
  */
-function parseInline(span: Span, source: string): TextInline[] {
-  const nodes = tokenize(span, source);
+function parseInline(span: Span, scan: Scan): TextInline[] {
+  const nodes = tokenize(span);
   resolveEmphasis(nodes);
+  checkProjection(scan, nodes);
   return toTextInlines(nodes);
 }
 
-function tokenize(span: Span, source: string): InlineNode[] {
+function tokenize(span: Span): InlineNode[] {
   const input = span.text;
   const nodes: InlineNode[] = [];
   let text = "";
@@ -385,7 +382,6 @@ function tokenize(span: Span, source: string): InlineNode[] {
       i += run;
       continue;
     }
-    if (ch === "<" && isRawHtmlAt(source, span.at[i]!)) throw new RawHtml(span.at[i]!);
     text += ch;
     at.push(span.at[i]!);
     i += 1;
@@ -509,24 +505,50 @@ function isPunctuation(ch: string | undefined): boolean {
 
 // --- raw HTML ---------------------------------------------------------------------------------------------
 
-/**
- * An opening tag (attribute values may be quoted and hold `<`, `>`, delimiters or line breaks), a closing tag,
- * a comment, CDATA, a declaration or a processing instruction. Sticky: it matches at `lastIndex` only.
- */
-const HTML_TAG =
-  /<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>|<!--|<!\[CDATA\[|<![A-Za-z]|<\?/y;
-
-function isRawHtmlAt(source: string, offset: number): boolean {
-  HTML_TAG.lastIndex = offset;
-  return HTML_TAG.test(source);
+/** The source being parsed and the offset of the first raw-HTML `<` found in it so far. */
+interface Scan {
+  readonly source: string;
+  rejected: number | null;
 }
 
-class RawHtml extends Error {
-  readonly offset: number;
-  constructor(offset: number) {
-    super("raw HTML");
-    this.offset = offset;
+/** A character after `<` that opens raw HTML: a tag name, a closing tag, a comment or declaration, a processing instruction. */
+const TAG_OPEN = /^[A-Za-z/!?]$/;
+
+/**
+ * Raw HTML is a `<` outside an emitted code node followed by a tag-open character, either in the source or in
+ * the text the reader sees (`<**br**>` shows `<br>`). The first such `<` in the source is the rejected one.
+ */
+function checkRun(scan: Scan, text: string, at: readonly number[]): void {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== "<") continue;
+    const offset = at[i]!;
+    const next = [text[i + 1], scan.source[offset + 1]];
+    if (next.some((ch) => ch !== undefined && TAG_OPEN.test(ch)) && (scan.rejected === null || offset < scan.rejected)) {
+      scan.rejected = offset;
+    }
   }
+}
+
+/** Checks each run of non-code text as the reader sees it: strong and emphasis are transparent, code ends a run. */
+function checkProjection(scan: Scan, nodes: readonly InlineNode[]): void {
+  let text = "";
+  let at: number[] = [];
+  const walk = (list: readonly InlineNode[]) => {
+    for (const node of list) {
+      if (node.kind === "elem") {
+        walk(node.children);
+      } else if (node.kind === "code") {
+        checkRun(scan, text, at);
+        text = "";
+        at = [];
+      } else {
+        text += node.kind === "text" ? node.text : node.ch.repeat(node.at.length);
+        for (const offset of node.at) at.push(offset);
+      }
+    }
+  };
+  walk(nodes);
+  checkRun(scan, text, at);
 }
 
 // --- plain-text projection ---------------------------------------------------------------------------------
