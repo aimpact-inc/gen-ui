@@ -74,6 +74,30 @@ const VALID_JSON_TYPES = new Set([
   "object",
 ]);
 
+export const SUPPORTED_FORMATS: ReadonlySet<string> = new Set([
+  "date",
+  "time",
+  "date-time",
+  "uri",
+  "email",
+]);
+
+const NON_NEGATIVE_INT_KEYWORDS = [
+  "minLength",
+  "maxLength",
+  "minItems",
+  "maxItems",
+  "minProperties",
+  "maxProperties",
+] as const;
+
+const FINITE_NUMBER_KEYWORDS = [
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+] as const;
+
 const REGEX_CACHE = new Map<string, RegExp>();
 
 function compileUnicodeRegex(pattern: string): RegExp | null {
@@ -194,6 +218,76 @@ export function validateSupportedSchemaSubset(
         code: "schema_invalid",
         pointer: joinPointer(pointer, "pattern"),
         message: `Invalid regular expression pattern "${String(rawSchema.pattern)}"`,
+      });
+    }
+  }
+
+  if (rawSchema.format !== undefined) {
+    if (typeof rawSchema.format !== "string" || !SUPPORTED_FORMATS.has(rawSchema.format)) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "format"),
+        message: `Unsupported JSON Schema format "${String(rawSchema.format)}" in gen-ui supported subset`,
+      });
+    }
+  }
+
+  if (rawSchema.enum !== undefined) {
+    if (!Array.isArray(rawSchema.enum) || rawSchema.enum.length === 0) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "enum"),
+        message: "enum must be a non-empty array",
+      });
+    }
+  }
+
+  if (rawSchema.required !== undefined) {
+    if (!Array.isArray(rawSchema.required) || rawSchema.required.some((k) => typeof k !== "string")) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "required"),
+        message: "required must be an array of strings",
+      });
+    }
+  }
+
+  if (rawSchema.uniqueItems !== undefined && typeof rawSchema.uniqueItems !== "boolean") {
+    errors.push({
+      code: "schema_invalid",
+      pointer: joinPointer(pointer, "uniqueItems"),
+      message: "uniqueItems must be a boolean",
+    });
+  }
+
+  for (const intKey of NON_NEGATIVE_INT_KEYWORDS) {
+    const val = rawSchema[intKey];
+    if (val !== undefined && (typeof val !== "number" || !Number.isInteger(val) || val < 0)) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, intKey),
+        message: `${intKey} must be a non-negative integer`,
+      });
+    }
+  }
+
+  for (const numKey of FINITE_NUMBER_KEYWORDS) {
+    const val = rawSchema[numKey];
+    if (val !== undefined && (typeof val !== "number" || !Number.isFinite(val))) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, numKey),
+        message: `${numKey} must be a finite number`,
+      });
+    }
+  }
+
+  if (rawSchema.multipleOf !== undefined) {
+    if (typeof rawSchema.multipleOf !== "number" || !Number.isFinite(rawSchema.multipleOf) || rawSchema.multipleOf <= 0) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "multipleOf"),
+        message: "multipleOf must be a finite number > 0",
       });
     }
   }
@@ -395,11 +489,11 @@ function isValidFormat(value: string, format: string): boolean {
       return isValidIsoDate(value.slice(0, idx)) && isValidIsoTime(value.slice(idx + 1));
     }
     case "uri":
-      return /^[A-Za-z][A-Za-z0-9+.-]*:[^\s]*$/.test(value);
+      return /^[A-Za-z][A-Za-z0-9+.-]*:[^\s<>"\\^`{|}\x00-\x1f\x7f]+$/.test(value);
     case "email":
       return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
     default:
-      return true;
+      return false;
   }
 }
 
@@ -607,35 +701,47 @@ function evalSchema(
     }
   }
 
-  if (typeof value === "number" && Number.isFinite(value)) {
-    if (schema.minimum !== undefined && value < schema.minimum) {
-      errors.push({ code: "schema_invalid", pointer, message: `Number ${value} < minimum ${schema.minimum}` });
-    }
-    if (schema.maximum !== undefined && value > schema.maximum) {
-      errors.push({ code: "schema_invalid", pointer, message: `Number ${value} > maximum ${schema.maximum}` });
-    }
-    if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) {
-      errors.push({
-        code: "schema_invalid",
-        pointer,
-        message: `Number ${value} <= exclusiveMinimum ${schema.exclusiveMinimum}`,
-      });
-    }
-    if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) {
-      errors.push({
-        code: "schema_invalid",
-        pointer,
-        message: `Number ${value} >= exclusiveMaximum ${schema.exclusiveMaximum}`,
-      });
-    }
-    if (schema.multipleOf !== undefined && schema.multipleOf > 0) {
-      const ratio = value / schema.multipleOf;
-      if (Math.abs(ratio - Math.round(ratio)) > 1e-9) {
+  if (typeof value === "number") {
+    const hasNumericConstraint =
+      schema.minimum !== undefined ||
+      schema.maximum !== undefined ||
+      schema.exclusiveMinimum !== undefined ||
+      schema.exclusiveMaximum !== undefined ||
+      schema.multipleOf !== undefined;
+    if (!Number.isFinite(value)) {
+      if (hasNumericConstraint) {
+        errors.push({ code: "schema_invalid", pointer, message: `Non-finite number ${String(value)}` });
+      }
+    } else {
+      if (schema.minimum !== undefined && value < schema.minimum) {
+        errors.push({ code: "schema_invalid", pointer, message: `Number ${value} < minimum ${schema.minimum}` });
+      }
+      if (schema.maximum !== undefined && value > schema.maximum) {
+        errors.push({ code: "schema_invalid", pointer, message: `Number ${value} > maximum ${schema.maximum}` });
+      }
+      if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) {
         errors.push({
           code: "schema_invalid",
           pointer,
-          message: `Number ${value} is not a multiple of ${schema.multipleOf}`,
+          message: `Number ${value} <= exclusiveMinimum ${schema.exclusiveMinimum}`,
         });
+      }
+      if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) {
+        errors.push({
+          code: "schema_invalid",
+          pointer,
+          message: `Number ${value} >= exclusiveMaximum ${schema.exclusiveMaximum}`,
+        });
+      }
+      if (schema.multipleOf !== undefined && schema.multipleOf > 0) {
+        const ratio = value / schema.multipleOf;
+        if (Math.abs(ratio - Math.round(ratio)) > 1e-9) {
+          errors.push({
+            code: "schema_invalid",
+            pointer,
+            message: `Number ${value} is not a multiple of ${schema.multipleOf}`,
+          });
+        }
       }
     }
   }

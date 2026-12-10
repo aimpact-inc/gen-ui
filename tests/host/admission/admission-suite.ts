@@ -655,6 +655,131 @@ export async function runAdmissionSuite(
       },
     });
     assertHasErrorCode(unsupportedKwCatalog, "schema_invalid", "subset_unsupported_keyword", parityLog);
+
+    // Unsupported format must fail closed at registration (never silently skipped at runtime).
+    const unsupportedFormatCatalog = registerCatalog({
+      catalogId: "test/unsupported-format/v1",
+      protocolVersion: "1.0",
+      components: {
+        Bad: {
+          type: "object",
+          properties: {
+            component: { const: "Bad" },
+            idToken: { type: "string", format: "uuid" },
+          },
+          required: ["component"],
+        },
+      },
+    });
+    assertHasErrorCode(unsupportedFormatCatalog, "schema_invalid", "subset_unsupported_format", parityLog);
+
+    // Malformed numeric/length constraints fail closed at registration.
+    const badBoundsCatalog = registerCatalog({
+      catalogId: "test/bad-bounds/v1",
+      protocolVersion: "1.0",
+      components: {
+        Bad: {
+          type: "object",
+          properties: {
+            component: { const: "Bad" },
+            n: { type: "number", minimum: "zero" as unknown as number, multipleOf: 0 },
+          },
+          required: ["component"],
+        },
+      },
+    });
+    assertHasErrorCode(badBoundsCatalog, "schema_invalid", "subset_malformed_bounds", parityLog);
+
+    // Supported keywords `minimum`, `maximum`, and `format` MUST be actively enforced at runtime.
+    const strictKeywordsReg = registerCatalog({
+      catalogId: "test/strict-keywords/v1",
+      protocolVersion: "1.0",
+      components: {
+        Gauge: {
+          type: "object",
+          properties: {
+            component: { const: "Gauge" },
+            score: { type: "number", minimum: 0, maximum: 100 },
+            link: { type: "string", format: "uri" },
+            day: { type: "string", format: "date" },
+            at: { type: "string", format: "date-time" },
+            contact: { type: "string", format: "email" },
+          },
+          required: ["component", "score"],
+        },
+      },
+    });
+    assert(strictKeywordsReg.ok, `strict-keywords catalog failed registration: ${JSON.stringify(strictKeywordsReg)}`);
+    const strictCats = new Map<string, RegisteredCatalog>([
+      [strictKeywordsReg.catalog.catalogId, strictKeywordsReg.catalog],
+    ]);
+    const strictOpts = {
+      defaultCatalogId: strictKeywordsReg.catalog.catalogId,
+      catalogs: strictCats,
+      presentation: "card" as const,
+      checkText: () => ({ ok: true as const }),
+    };
+
+    const okGauge = admitModelSubmission(
+      {
+        components: [
+          {
+            id: "root",
+            component: "Gauge",
+            score: 42,
+            link: "https://example.com/report",
+            day: "2026-12-10",
+            at: "2026-12-10T15:00:00Z",
+            contact: "ops@example.com",
+          },
+        ],
+      },
+      strictOpts,
+    );
+    assert(okGauge.ok, `In-range Gauge should pass: ${JSON.stringify(okGauge)}`);
+
+    assertHasErrorCode(
+      admitModelSubmission({ components: [{ id: "root", component: "Gauge", score: -1 }] }, strictOpts),
+      "schema_invalid",
+      "kw_minimum_enforced",
+      parityLog,
+      "/components/0/score",
+    );
+    assertHasErrorCode(
+      admitModelSubmission({ components: [{ id: "root", component: "Gauge", score: 101 }] }, strictOpts),
+      "schema_invalid",
+      "kw_maximum_enforced",
+      parityLog,
+      "/components/0/score",
+    );
+    assertHasErrorCode(
+      admitModelSubmission({ components: [{ id: "root", component: "Gauge", score: 50, link: "not-a-uri" }] }, strictOpts),
+      "schema_invalid",
+      "kw_format_uri_enforced",
+      parityLog,
+      "/components/0/link",
+    );
+    assertHasErrorCode(
+      admitModelSubmission({ components: [{ id: "root", component: "Gauge", score: 50, day: "2026-02-30" }] }, strictOpts),
+      "schema_invalid",
+      "kw_format_date_enforced",
+      parityLog,
+      "/components/0/day",
+    );
+    assertHasErrorCode(
+      admitModelSubmission({ components: [{ id: "root", component: "Gauge", score: 50, at: "2026-12-10" }] }, strictOpts),
+      "schema_invalid",
+      "kw_format_datetime_enforced",
+      parityLog,
+      "/components/0/at",
+    );
+    assertHasErrorCode(
+      admitModelSubmission({ components: [{ id: "root", component: "Gauge", score: 50, contact: "bad-email" }] }, strictOpts),
+      "schema_invalid",
+      "kw_format_email_enforced",
+      parityLog,
+      "/components/0/contact",
+    );
   });
 
   // ---------------------------------------------------------------------------
