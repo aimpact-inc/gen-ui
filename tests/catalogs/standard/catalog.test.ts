@@ -353,6 +353,23 @@ test("checkPropNames throws on malformed $ref in a schema position and reports u
     assert.throws(() => checkPropNames([catalog]), /URI|Malformed \$ref/, JSON.stringify(propSchema));
   }
 
+  // RFC 3986 IPvFuture prefix is case-insensitive (`v` or `V`).
+  assert.deepEqual(
+    checkPropNames([
+      {
+        catalogId: "example.org/ipvfuture/v1",
+        components: {
+          Example: {
+            properties: {
+              source: { $ref: "https://[V1.foo]/schema.json#/$defs/X" },
+            },
+          },
+        },
+      },
+    ]),
+    [],
+  );
+
   // Two catalogs with the same unresolved local $ref both fail closed instead of silently matching.
   const dangling = (catalogId: string): CatalogDocument => ({
     catalogId,
