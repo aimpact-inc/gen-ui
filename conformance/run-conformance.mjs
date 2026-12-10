@@ -29,54 +29,27 @@ const LEGACY_REJECTION_CASES = new Set([
 ]);
 
 function parseArgs(argv) {
-  let requestedOutputDir = process.env.GEN_UI_CONFORMANCE_OUT_DIR
-    ? resolve(process.env.GEN_UI_CONFORMANCE_OUT_DIR)
-    : null;
   let allowedSkipsPath = resolve(HERE, "allowed_skips.yaml");
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = argv[i + 1];
-    if (arg === "--output-dir" && next) {
-      requestedOutputDir = resolve(next);
-      i += 1;
-    } else if (arg === "--allowed-skips" && next) {
+    if (arg === "--allowed-skips" && next) {
       allowedSkipsPath = resolve(next);
       i += 1;
     } else {
       throw new Error(`Unknown or incomplete argument: ${arg}`);
     }
   }
-  return { requestedOutputDir, allowedSkipsPath };
+  return { allowedSkipsPath };
 }
 
 /**
- * Allocates a fresh output directory created in this run without ever deleting,
- * unlinking, or modifying pre-existing paths. Default runs allocate an isolated
- * temp directory via `mkdtempSync`. Caller-selected `--output-dir` paths must not
- * exist and are created via non-recursive `mkdirSync` (failing atomically on any
- * existing file, directory, or symlink).
+ * Allocates a fresh isolated run directory via `mkdtempSync` for all staging
+ * inputs and executed-case record outputs. The runner never accepts caller
+ * output paths and never deletes, unlinks, or overwrites pre-existing paths.
  */
-function allocateOutputDir(requestedOutputDir) {
-  let outputDir;
-  if (requestedOutputDir === null) {
-    outputDir = mkdtempSync(join(tmpdir(), "gen-ui-conformance-"));
-  } else {
-    try {
-      mkdirSync(requestedOutputDir);
-    } catch (err) {
-      if (err && typeof err === "object" && err.code === "EEXIST") {
-        console.error(
-          `[conformance] OUTPUT_DIR_EXISTS: refusing to write into existing path ${requestedOutputDir}`,
-        );
-        process.exit(1);
-      }
-      console.error(
-        `[conformance] OUTPUT_DIR_INVALID: cannot create output directory ${requestedOutputDir}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      process.exit(1);
-    }
-    outputDir = requestedOutputDir;
-  }
+function allocateOutputDir() {
+  const outputDir = mkdtempSync(join(tmpdir(), "gen-ui-conformance-"));
   const manifestDir = join(outputDir, "manifest");
   const stagingDir = join(outputDir, "staging");
   mkdirSync(manifestDir);
@@ -141,8 +114,8 @@ function renderSummaryMarkdown(record) {
 }
 
 function main() {
-  const { requestedOutputDir, allowedSkipsPath } = parseArgs(process.argv.slice(2));
-  const { outputDir, manifestDir, stagingDir } = allocateOutputDir(requestedOutputDir);
+  const { allowedSkipsPath } = parseArgs(process.argv.slice(2));
+  const { outputDir, manifestDir, stagingDir } = allocateOutputDir();
   const a2uiRoot = ensurePinnedA2ui();
   const conformanceRoot = resolve(a2uiRoot, "conformance");
   const basicCatalogDoc = JSON.parse(

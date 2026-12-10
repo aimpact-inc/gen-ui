@@ -58,10 +58,20 @@ Prerequisites: Node 24, Bun 1.4.5, NSH CLI 0.9.0, and Python 3.12+ with `pyyaml`
 
 ```sh
 bun install
-npm run test:conformance
+node conformance/run-conformance.mjs
 ```
 
-`npm run test:conformance` runs `conformance/run-conformance.mjs` into a fresh temporary directory under `os.tmpdir()` (printed as `CONFORMANCE_RECORD_DIR=<path>`) and verifies the executed-case record. To write a record to a specific path, pass `--output-dir <new-dir>` to `node conformance/run-conformance.mjs` (the target path must not exist beforehand).
+`node conformance/run-conformance.mjs` writes the executed-case record (`executed-case-record.json`, `matrix.md`, `summary.md`, and `manifest/gen-ui-nsh-*.jsonl`) and its staging inputs into a fresh temporary directory created with `mkdtemp`, retains that directory on disk, and prints its path on a single marker line:
+
+```text
+CONFORMANCE_RECORD_DIR=<path>
+```
+
+To run the disposable conformance verification suite (which executes the harness in a private temporary directory, verifies the record and all negative skip-policy and CI checks, and removes its temporary directory on exit):
+
+```sh
+npm run test:conformance
+```
 
 ## Repository Layout
 

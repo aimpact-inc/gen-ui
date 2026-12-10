@@ -96,25 +96,42 @@ jobs:
       - name: Install dependencies
         run: bun install
       - name: Run A2UI v1.0 conformance harness and check_executed_cases.py
-        run: node conformance/run-conformance.mjs --output-dir "$RUNNER_TEMP/conformance-record"
+        id: run-conformance
+        run: |
+          log="$RUNNER_TEMP/conformance-run.log"
+          set +e
+          node conformance/run-conformance.mjs | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          record_dir="$(sed -n 's/^CONFORMANCE_RECORD_DIR=//p' "$log" | tail -n 1)"
+          if [ -z "$record_dir" ] || [ ! -d "$record_dir" ]; then
+            echo "::error::conformance/run-conformance.mjs did not print a valid CONFORMANCE_RECORD_DIR marker."
+            exit 1
+          fi
+          echo "record_dir=$record_dir" >> "$GITHUB_OUTPUT"
+          exit "$status"
       - name: Publish conformance summary
         if: always()
+        env:
+          CONFORMANCE_RECORD_DIR: ${{ steps.run-conformance.outputs.record_dir }}
         run: |
-          if [ -f "$RUNNER_TEMP/conformance-record/summary.md" ]; then
-            cat "$RUNNER_TEMP/conformance-record/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$CONFORMANCE_RECORD_DIR" ] && [ -f "$CONFORMANCE_RECORD_DIR/summary.md" ]; then
+            cat "$CONFORMANCE_RECORD_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Upload executed-case record artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: a2ui-conformance-record
-          path: ${{ runner.temp }}/conformance-record
+          path: ${{ steps.run-conformance.outputs.record_dir }}
           if-no-files-found: error
       - name: Type check conformance harness (nsh check)
         working-directory: conformance
         run: nsh check
       - name: Run conformance harness and negative skip-reason checks
-        run: node tests/conformance/run-conformance-tests.mjs --record-dir "$RUNNER_TEMP/conformance-record"
+        env:
+          CONFORMANCE_RECORD_DIR: ${{ steps.run-conformance.outputs.record_dir }}
+        run: node tests/conformance/run-conformance-tests.mjs --record-dir "$CONFORMANCE_RECORD_DIR"
 
   nsh-test:
     name: Hardened nsh test (S0 gates, renderer revisions and lifecycle, O2)
