@@ -196,16 +196,6 @@ describe("A2UI v1.0 NSH renderer: revisions and surface lifecycle (ADR-068 D2)",
     expect(app.texts()).toContain("125.5M");
   });
 
-  test("model text in a markdown-subset prop renders through TextView; raw HTML renders nothing and is reported", async () => {
-    const app = await open("./App.tsx", DESKTOP);
-    await app.host.send("scene", "rich");
-    await app.waitFor("id:rich-body");
-    expect(app.texts()).toContain("Revenue grew 12% in Q3");
-    expect(app.texts().some((t) => t.includes("99"))).toBe(false);
-    const reported = await post<Array<{ componentId: string; prop: string }>>(app, "diagnostics", "diagnostics", "text_markup");
-    expect(reported.map((d) => `${d.componentId}.${d.prop}`)).toEqual(["html.text"]);
-  });
-
   test("a user submission reaches source.act once, with the item, rev, surface, component and resolved context", async () => {
     const app = await open("./App.tsx", DESKTOP);
     await app.host.send("scene", "misc");

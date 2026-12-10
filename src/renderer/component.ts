@@ -1,6 +1,5 @@
 import type { JSX } from "nsh";
 import type { ComponentNode } from "@a2ui/web_core";
-import type { TextFormat } from "../core/text/index.ts";
 import type { AcceptedAction, BlockStatus, ComponentInstance, RendererDiagnostic, WriteResult } from "./types.ts";
 
 /** Canonical A2UI v1.0 `@accessibility` attributes as native NSH accessibility props. */
@@ -44,8 +43,6 @@ export interface ComponentContext {
   accessibility(): NativeAccessibility;
   /** Ref callback that records the native view for diagnostics; pass it to the outer view. */
   ref(view: unknown): void;
-  /** The text format the catalog declares for `prop`. */
-  textFormat(prop: string): TextFormat;
   /** The Host-written status of this block, if the Host wrote one. */
   blockStatus(): BlockStatus | undefined;
   /** Asks the Host to retry this block. */
