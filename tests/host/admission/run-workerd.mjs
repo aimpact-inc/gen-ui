@@ -73,10 +73,20 @@ for (const forbidden of [
   /\brequire\s*\(\s*["']node:/,
   /\bnew\s+Function\b/,
   /\beval\s*\(/,
-  /\bdocument\./,
-  /\bwindow\./,
 ]) {
   if (forbidden.test(hostEntryCode)) {
+    throw new Error(`Bundled Host entry matched forbidden pattern ${forbidden}`);
+  }
+}
+// Minify local identifiers so bound params (e.g. `projectPlainText(document)` in src/core/text/)
+// do not false-positive while free/global DOM references (`document.*`, `window.*`) remain intact.
+const hostEntryMangled = esbuild.transformSync(hostEntryCode, {
+  loader: "js",
+  format: "esm",
+  minifyIdentifiers: true,
+}).code;
+for (const forbidden of [/\bdocument\./, /\bwindow\./]) {
+  if (forbidden.test(hostEntryMangled)) {
     throw new Error(`Bundled Host entry matched forbidden pattern ${forbidden}`);
   }
 }
