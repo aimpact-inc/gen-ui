@@ -135,7 +135,7 @@ jobs:
           const distDir = resolve("dist/gen-ui-host");
 
           rmSync(distDir, { recursive: true, force: true });
-          mkdirSync(resolve(distDir, "schemas"), { recursive: true });
+          mkdirSync(distDir, { recursive: true });
 
           const build = await esbuild.build({
             entryPoints: [resolve("src/host/index.ts")],
@@ -174,8 +174,6 @@ jobs:
 
           copyFileSync("LICENSE", resolve(distDir, "LICENSE"));
           copyFileSync("NOTICE", resolve(distDir, "NOTICE"));
-          copyFileSync("schemas/com_aimpact_genui.json", resolve(distDir, "schemas/com_aimpact_genui.json"));
-          copyFileSync("schemas/visible-when.json", resolve(distDir, "schemas/visible-when.json"));
 
           const manifest = {
             name: pkgName,
@@ -188,10 +186,8 @@ jobs:
             main: "./index.mjs",
             exports: {
               ".": "./index.mjs",
-              "./schemas/com_aimpact_genui.json": "./schemas/com_aimpact_genui.json",
-              "./schemas/visible-when.json": "./schemas/visible-when.json",
             },
-            files: ["index.mjs", "schemas/", "LICENSE", "NOTICE"],
+            files: ["index.mjs", "LICENSE", "NOTICE"],
             engines: {
               node: ">=24",
             },
@@ -292,17 +288,45 @@ jobs:
           rmSync(tmp, { recursive: true, force: true });
           JS
 
-      - name: Pack tarball and record file listing
+      - name: Pack tarball and assert exact file listing
         run: |
           node --input-type=module - <<'JS'
           import { execFileSync } from "node:child_process";
-          import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+          import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
           import { resolve } from "node:path";
 
           const distDir = resolve("dist/gen-ui-host");
           const artifactDir = resolve("dist/gen-ui-host-artifact");
           rmSync(artifactDir, { recursive: true, force: true });
           mkdirSync(artifactDir, { recursive: true });
+
+          const manifest = JSON.parse(readFileSync(resolve(distDir, "package.json"), "utf8"));
+          const allowedSchemas = new Set([
+            "schemas/com_aimpact_genui.json",
+            "schemas/visible-when.json",
+          ]);
+          const expected = new Set(["LICENSE", "NOTICE", "index.mjs", "package.json"]);
+          if (typeof manifest.types === "string") {
+            const typesPath = manifest.types.replace(/^\.\//, "");
+            if (!/^[A-Za-z0-9._-]+\.d\.m?ts$/.test(typesPath)) {
+              throw new Error(`Unsupported manifest.types path: ${JSON.stringify(manifest.types)}`);
+            }
+            expected.add(typesPath);
+          }
+          const exportsObj = manifest.exports ?? {};
+          for (const [subpath, target] of Object.entries(exportsObj)) {
+            if (typeof target !== "string" || !target.startsWith("./")) {
+              throw new Error(`Unsupported manifest.exports entry ${subpath}: ${JSON.stringify(target)}`);
+            }
+            const rel = target.slice(2);
+            if (subpath === "." && rel === "index.mjs") continue;
+            if (allowedSchemas.has(rel) && subpath === `./${rel}`) {
+              expected.add(rel);
+              continue;
+            }
+            throw new Error(`Unexpected manifest.exports entry ${subpath}: ${JSON.stringify(target)}`);
+          }
+          const expectedFiles = Array.from(expected).sort();
 
           const packRaw = execFileSync("npm", ["pack", "--json"], {
             cwd: distDir,
@@ -317,9 +341,35 @@ jobs:
             throw new Error(`Unexpected npm pack metadata: ${packRaw}`);
           }
           const packedPaths = files.map((entry) => entry.path).sort();
-          renameSync(resolve(distDir, filename), resolve(artifactDir, filename));
-          writeFileSync(resolve(artifactDir, "pack-files.txt"), `${packedPaths.join("\n")}\n`);
-          console.log(`Packed ${filename} (${packedPaths.length} files): ${packedPaths.join(", ")}`);
+          if (JSON.stringify(packedPaths) !== JSON.stringify(expectedFiles)) {
+            throw new Error(
+              `npm pack file list mismatch.\nExpected: ${JSON.stringify(expectedFiles)}\nActual:   ${JSON.stringify(packedPaths)}`,
+            );
+          }
+
+          const tarballDest = resolve(artifactDir, filename);
+          renameSync(resolve(distDir, filename), tarballDest);
+
+          const tarMembers = execFileSync("tar", ["-tzf", tarballDest], { encoding: "utf8" })
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0);
+          const tarPaths = [];
+          for (const member of tarMembers) {
+            if (!member.startsWith("package/") || member.includes("..") || member.endsWith("/")) {
+              throw new Error(`Unexpected tarball member path: ${JSON.stringify(member)}`);
+            }
+            tarPaths.push(member.slice("package/".length));
+          }
+          tarPaths.sort();
+          if (JSON.stringify(tarPaths) !== JSON.stringify(expectedFiles)) {
+            throw new Error(
+              `Tarball contents mismatch.\nExpected: ${JSON.stringify(expectedFiles)}\nActual:   ${JSON.stringify(tarPaths)}`,
+            );
+          }
+
+          writeFileSync(resolve(artifactDir, "pack-files.txt"), `${expectedFiles.join("\n")}\n`);
+          console.log(`Packed and verified ${filename} (${expectedFiles.length} files): ${expectedFiles.join(", ")}`);
           JS
 
       - name: Upload packed tarball and file listing artifact
@@ -420,6 +470,47 @@ jobs:
           }
           if (npmTag !== "latest" && npmTag !== "next") {
             throw new Error(`Unsupported npm dist-tag: ${JSON.stringify(npmTag)}`);
+          }
+
+          const allowedSchemas = new Set([
+            "schemas/com_aimpact_genui.json",
+            "schemas/visible-when.json",
+          ]);
+          const expected = new Set(["LICENSE", "NOTICE", "index.mjs", "package.json"]);
+          if (typeof manifest.types === "string") {
+            const typesPath = manifest.types.replace(/^\.\//, "");
+            if (!/^[A-Za-z0-9._-]+\.d\.m?ts$/.test(typesPath)) {
+              throw new Error(`Unsupported manifest.types path: ${JSON.stringify(manifest.types)}`);
+            }
+            expected.add(typesPath);
+          }
+          const exportsObj = manifest.exports ?? {};
+          for (const [subpath, target] of Object.entries(exportsObj)) {
+            if (typeof target !== "string" || !target.startsWith("./")) {
+              throw new Error(`Unsupported manifest.exports entry ${subpath}: ${JSON.stringify(target)}`);
+            }
+            const rel = target.slice(2);
+            if (subpath === "." && rel === "index.mjs") continue;
+            if (allowedSchemas.has(rel) && subpath === `./${rel}`) {
+              expected.add(rel);
+              continue;
+            }
+            throw new Error(`Unexpected manifest.exports entry ${subpath}: ${JSON.stringify(target)}`);
+          }
+          const expectedFiles = Array.from(expected).sort();
+          if (JSON.stringify(actualFiles) !== JSON.stringify(expectedFiles)) {
+            throw new Error(
+              `Tarball file set violates package contract.\nExpected: ${JSON.stringify(expectedFiles)}\nActual:   ${JSON.stringify(actualFiles)}`,
+            );
+          }
+
+          const tarVerbose = execFileSync("tar", ["-tvzf", tarballPath], { encoding: "utf8" })
+            .split(/\r?\n/)
+            .filter((line) => line.length > 0);
+          for (const line of tarVerbose) {
+            if (!line.startsWith("-")) {
+              throw new Error(`Tarball contains non-regular entry: ${line}`);
+            }
           }
 
           if (process.env.GITHUB_OUTPUT) {

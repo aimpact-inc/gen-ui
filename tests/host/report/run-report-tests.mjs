@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import YAML from "yaml";
 import { ensureAllUpstreams, REPO_ROOT } from "../../s0/setup-upstream.mjs";
@@ -162,6 +164,140 @@ function verifyReleaseWorkflow() {
   const rootPkg = loadJson(resolve(REPO_ROOT, "package.json"));
   if (rootPkg.private !== true) {
     throw new Error("root package.json must remain private: true");
+  }
+
+  // Exact tarball contract: execute the workflow's build, pack, and publish artifact-verification
+  // scripts against an isolated temp copy of the repo and verify both the exact packed file list
+  // (index.mjs, package.json, LICENSE, NOTICE — no unexported schemas) and fail-closed rejection
+  // of extra files in both `build` and `publish`.
+  const buildBundleStep = buildSteps.find(
+    (s) => typeof s?.run === "string" && s.run.includes("esbuild.build"),
+  );
+  const packStep = buildSteps.find(
+    (s) => typeof s?.run === "string" && s.run.includes("pack-files.txt"),
+  );
+  const verifyArtifactStep = publishSteps.find((s) => s?.id === "verify-artifact");
+  if (!buildBundleStep || !packStep || !verifyArtifactStep) {
+    throw new Error("release.yml must define build bundle, pack listing, and publish verify-artifact steps");
+  }
+
+  const workDir = mkdtempSync(resolve(tmpdir(), "gen-ui-release-pack-test-"));
+  try {
+    for (const entry of ["src", "node_modules", "LICENSE", "NOTICE", "package.json", "schemas"]) {
+      symlinkSync(resolve(REPO_ROOT, entry), resolve(workDir, entry));
+    }
+
+    const baseEnv = {
+      ...process.env,
+      PKG_NAME: "@aimpact-inc/gen-ui-host",
+      PKG_VERSION: "0.1.0",
+      NPM_TAG: "latest",
+      npm_config_cache: resolve(workDir, ".npm-cache"),
+    };
+
+    execFileSync("bash", ["-euo", "pipefail", "-c", buildBundleStep.run], {
+      cwd: workDir,
+      env: baseEnv,
+      stdio: "pipe",
+    });
+
+    const stagedManifest = loadJson(resolve(workDir, "dist/gen-ui-host/package.json"));
+    const expectedFiles = ["LICENSE", "NOTICE", "index.mjs", "package.json"];
+    if (JSON.stringify(stagedManifest.exports) !== JSON.stringify({ ".": "./index.mjs" })) {
+      throw new Error(
+        `release.yml generated manifest.exports must only export ".", got: ${JSON.stringify(stagedManifest.exports)}`,
+      );
+    }
+
+    execFileSync("bash", ["-euo", "pipefail", "-c", packStep.run], {
+      cwd: workDir,
+      env: baseEnv,
+      stdio: "pipe",
+    });
+
+    const packedList = readFileSync(resolve(workDir, "dist/gen-ui-host-artifact/pack-files.txt"), "utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .sort();
+    if (JSON.stringify(packedList) !== JSON.stringify(expectedFiles)) {
+      throw new Error(
+        `release.yml npm pack file list mismatch: expected ${JSON.stringify(expectedFiles)}, got ${JSON.stringify(packedList)}`,
+      );
+    }
+
+    // Verify publish job's verify-artifact step accepts the clean packed artifact.
+    const publishWorkDir = resolve(workDir, "publish-clean");
+    mkdirSync(publishWorkDir, { recursive: true });
+    symlinkSync(resolve(workDir, "dist/gen-ui-host-artifact"), resolve(publishWorkDir, "artifact"));
+    const ghOut = resolve(publishWorkDir, "github-output.txt");
+    writeFileSync(ghOut, "");
+    execFileSync("bash", ["-euo", "pipefail", "-c", verifyArtifactStep.run], {
+      cwd: publishWorkDir,
+      env: { ...baseEnv, GITHUB_OUTPUT: ghOut },
+      stdio: "pipe",
+    });
+
+    // Negative check 1: build job pack step must fail when npm pack includes any extra file
+    // (npm pack always includes README.md even when omitted from package.json#files).
+    writeFileSync(resolve(workDir, "dist/gen-ui-host/README.md"), "# Unexpected extra file\n");
+    let buildExtraErr = "";
+    try {
+      execFileSync("bash", ["-euo", "pipefail", "-c", packStep.run], {
+        cwd: workDir,
+        env: baseEnv,
+        stdio: "pipe",
+      });
+    } catch (err) {
+      buildExtraErr = String(err?.stderr ?? err?.message ?? err);
+    }
+    if (!buildExtraErr.includes("npm pack file list mismatch")) {
+      throw new Error(
+        `jobs.build pack step must fail with file list mismatch on extra file, got: ${buildExtraErr || "(did not fail)"}`,
+      );
+    }
+
+    // Negative check 2: publish job verify-artifact step must fail on an artifact tarball with an
+    // extra file even if pack-files.txt is also tampered to list it.
+    const tamperDir = resolve(workDir, "publish-tamper");
+    const tamperStage = resolve(tamperDir, "stage/package");
+    const tamperArtifact = resolve(tamperDir, "artifact");
+    mkdirSync(tamperStage, { recursive: true });
+    mkdirSync(tamperArtifact, { recursive: true });
+    for (const f of expectedFiles) {
+      writeFileSync(resolve(tamperStage, f), readFileSync(resolve(workDir, "dist/gen-ui-host", f)));
+    }
+    writeFileSync(resolve(tamperStage, "extra.txt"), "tampered\n");
+    const tamperMembers = [...expectedFiles, "extra.txt"].sort();
+    execFileSync(
+      "tar",
+      [
+        "-czf",
+        resolve(tamperArtifact, "aimpact-inc-gen-ui-host-0.1.0.tgz"),
+        "-C",
+        resolve(tamperDir, "stage"),
+        ...tamperMembers.map((f) => `package/${f}`),
+      ],
+      { stdio: "pipe" },
+    );
+    writeFileSync(resolve(tamperArtifact, "pack-files.txt"), `${tamperMembers.join("\n")}\n`);
+    let publishExtraErr = "";
+    try {
+      execFileSync("bash", ["-euo", "pipefail", "-c", verifyArtifactStep.run], {
+        cwd: tamperDir,
+        env: baseEnv,
+        stdio: "pipe",
+      });
+    } catch (err) {
+      publishExtraErr = String(err?.stderr ?? err?.message ?? err);
+    }
+    if (!publishExtraErr.includes("Tarball file set violates package contract")) {
+      throw new Error(
+        `jobs.publish verify-artifact step must reject tarballs containing extra files, got: ${publishExtraErr || "(did not fail)"}`,
+      );
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
   }
 }
 
