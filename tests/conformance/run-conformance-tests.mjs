@@ -765,6 +765,10 @@ try {
     const ciWorkflowPath = resolve(workflowsDir, "ci.yml");
     const ci = YAML.parse(readFileSync(ciWorkflowPath, "utf8"));
     assert.ok(ci && typeof ci === "object" && ci.jobs, "ci.yml must define jobs");
+    assert.ok(
+      ci.on && typeof ci.on === "object" && Object.hasOwn(ci.on, "workflow_dispatch"),
+      "ci.yml must preserve workflow_dispatch for manual conformance runs",
+    );
 
     const conformanceJob = ci.jobs.conformance;
     assert.ok(conformanceJob && Array.isArray(conformanceJob.steps), "ci.yml must define jobs.conformance");
