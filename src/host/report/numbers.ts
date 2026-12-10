@@ -255,7 +255,7 @@ function buildTokenPattern(units: readonly NumberUnitExtension[]): {
   });
   const unitGroup = unitBranches.length > 0 ? `(?:\\s*(${unitBranches.join("|")}))?` : "";
   const regex = new RegExp(
-    `([+\\-−]?)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?(?:([eEｅＥ])([+\\-−]?)(\\d+))?${unitGroup}`,
+    `([+\\-−]?)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?([eEｅＥ][+\\-−]?\\d+)?${unitGroup}`,
     "g",
   );
   return { regex, unitMap: deduped };
@@ -321,10 +321,11 @@ export function createNumberComparator(config: NumberComparatorConfig = {}): Num
     const found: { token: ReportNumberToken; start: number; end: number }[] = [];
     for (const match of scrubbed.matchAll(tokenRegex)) {
       const start = match.index;
-      const [, sign = "", whole = "", fraction, expMarker, expSign = "", expDigits] = match;
-      let rawUnit: string | undefined = match[7];
+      const [, sign = "", whole = "", fraction, exponent] = match;
+      let rawUnit: string | undefined = match[5];
       let end = start + match[0].length;
-      const hasExponent = expMarker !== undefined;
+      // Exponent notation is scanned as one token but never interpreted, so it is always unsupported.
+      const hasExponent = exponent !== undefined;
       const coreEnd =
         start +
         sign.length +
@@ -363,53 +364,15 @@ export function createNumberComparator(config: NumberComparatorConfig = {}): Num
       if (/^\.[A-Za-z]/.test(after) && isPlainIdentifierDigits) continue;
 
       const digits = whole.replace(/,/g, "");
-      const fractionDecimals = fraction?.length ?? 0;
-      const mantissaExpr = `${digits}${fraction === undefined ? "" : `.${fraction}`}`;
-      const mantissaHasNonZero =
-        /[1-9]/.test(digits) || (fraction !== undefined && /[1-9]/.test(fraction));
-
-      let value: number;
-      let decimals: number;
-      let validNotation = true;
-
-      if (hasExponent) {
-        if (whole.includes(",")) {
-          // Comma-grouped mantissa with exponent fails closed as unsupported notation.
-          validNotation = false;
-          value = Number.NaN;
-          decimals = 0;
-        } else {
-          const normalizedExpSign = expSign === "-" || expSign === "−" ? "-" : "+";
-          const expValue = Number(`${normalizedExpSign}${expDigits}`);
-          if (!Number.isFinite(expValue) || Math.abs(expValue) > 308) {
-            validNotation = false;
-            value = Number.NaN;
-            decimals = 0;
-          } else {
-            value = Number(`${mantissaExpr}e${normalizedExpSign}${expDigits}`);
-            if (!Number.isFinite(value) || (mantissaHasNonZero && value === 0)) {
-              validNotation = false;
-              value = Number.NaN;
-              decimals = 0;
-            } else {
-              const effectiveDecimals = fractionDecimals - expValue;
-              decimals = mantissaHasNonZero ? effectiveDecimals : Math.max(0, effectiveDecimals);
-            }
-          }
-        }
-      } else {
-        value = Number(mantissaExpr);
-        decimals = fractionDecimals;
-        if (!Number.isFinite(value)) {
-          validNotation = false;
-          value = Number.NaN;
-        }
-      }
+      const decimals = fraction?.length ?? 0;
+      const parsed = Number(`${digits}${fraction === undefined ? "" : `.${fraction}`}`);
+      const validNotation = !hasExponent && Number.isFinite(parsed);
+      const value = validNotation ? parsed : Number.NaN;
 
       const unitDef = rawUnit !== undefined ? unitMap.get(rawUnit) : undefined;
       const unit: NumberTokenUnit = unitDef?.kind ?? "none";
       const scale = unit === "scaled" ? (unitDef?.scale ?? 1) : 1;
-      const integer = validNotation && decimals === 0 && unit === "none" && !hasExponent;
+      const integer = validNotation && decimals === 0 && unit === "none";
       const signed = sign !== "";
       const signedValue = validNotation ? (sign === "-" || sign === "−" ? -value : value) : Number.NaN;
       const rawText = text.slice(normToOrig[start]!, normToOrig[end]!).trim();

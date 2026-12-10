@@ -330,7 +330,7 @@ export function runNumberComparatorGoldenSuite(): NumberSuiteReport {
     parity.push("generic_scales=OK");
   });
 
-  // 4. Full-width/Unicode decimal digits (\p{Nd}), exponent notation, and fail-closed edge cases.
+  // 4. Full-width/Unicode decimal digits (\p{Nd}); exponent notation is never interpreted and fails closed.
   runCase("generic.comparator.unicode_decimal_digits_and_exponent_notation", () => {
     const notationCases: readonly {
       readonly label: string;
@@ -384,11 +384,11 @@ export function runNumberComparatorGoldenSuite(): NumberSuiteReport {
         expected: "１ｅ６",
       },
       {
-        label: "fullwidth_exponent_supported",
+        label: "fullwidth_exponent_matching_evidence_unsupported",
         text: "Revenue was １ｅ６ units.",
         evidence: [{ value: 1_000_000, unit: "plain" }],
         cited: true,
-        expected: null,
+        expected: "１ｅ６",
       },
       // Other Unicode decimal digit scripts (\p{Nd}), including surrogate-pair math digits.
       {
@@ -426,13 +426,13 @@ export function runNumberComparatorGoldenSuite(): NumberSuiteReport {
         cited: true,
         expected: "𝟗𝟗𝟗",
       },
-      // Scientific notation evidence matching & precision.
+      // Exponent notation is unsupported even when its value equals the evidence.
       {
-        label: "exponent_1e6_supported",
+        label: "exponent_1e6_matching_evidence_unsupported",
         text: "Revenue was 1e6 units.",
         evidence: [{ value: 1_000_000, unit: "plain" }],
         cited: true,
-        expected: null,
+        expected: "1e6",
       },
       {
         label: "exponent_1E6_wrong_evidence",
@@ -442,11 +442,11 @@ export function runNumberComparatorGoldenSuite(): NumberSuiteReport {
         expected: "1E6",
       },
       {
-        label: "exponent_decimal_supported",
+        label: "exponent_decimal_matching_evidence_unsupported",
         text: "Revenue was 1.255e8 units.",
         evidence: [{ value: 125_500_000, unit: "plain" }],
         cited: true,
-        expected: null,
+        expected: "1.255e8",
       },
       {
         label: "exponent_decimal_precision_mismatch",
@@ -456,11 +456,11 @@ export function runNumberComparatorGoldenSuite(): NumberSuiteReport {
         expected: "1.255e8",
       },
       {
-        label: "exponent_negative_supported",
+        label: "exponent_negative_matching_evidence_unsupported",
         text: "Ratio was 1.5e-3 units.",
         evidence: [{ value: 0.00154, unit: "plain" }],
         cited: true,
-        expected: null,
+        expected: "1.5e-3",
       },
       {
         label: "exponent_negative_unsupported",
@@ -470,11 +470,19 @@ export function runNumberComparatorGoldenSuite(): NumberSuiteReport {
         expected: "1.5e-3",
       },
       {
-        label: "exponent_signed_negative_supported",
+        label: "exponent_signed_negative_matching_evidence_unsupported",
         text: "Delta was -2.5E+4 units.",
         evidence: [{ value: -25_000, unit: "plain" }],
         cited: true,
-        expected: null,
+        expected: "-2.5E+4",
+      },
+      {
+        // The scan has no leading-dot branch, so the flagged token omits the dot.
+        label: "exponent_leading_decimal_matching_evidence_unsupported",
+        text: "The yield was .5e-3 units.",
+        evidence: [{ value: 0.005, unit: "plain" }],
+        cited: true,
+        expected: "5e-3",
       },
       {
         label: "exponent_signed_negative_sign_mismatch",
