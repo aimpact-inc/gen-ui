@@ -1,20 +1,58 @@
 import {
   admitModelSubmission,
+  joinPointer,
   snapshotDigest,
-  type AdmitOptions,
-  type ModelSubmission,
-  type PriorSurfaceState,
-} from "./admission.ts";
+  type AdmittedBindingRecord as CoreAdmittedBindingRecord,
+  type AdmissionError as CoreAdmissionError,
+  type ComponentInstance,
+  type RegisteredCatalog,
+} from "../../src/host/index.ts";
+import { checkFilterEmptyContainers } from "./select.ts";
 import type {
   A2uiCreateSurfaceMessage,
   AdmissionError,
   AdmittedBindingRecord,
+  BindingResolver,
+  BindingSourceRef,
   BlockStatus,
-  ComponentInstance,
+  CatalogPolicy,
+  DomainComponentAdapter,
+  EvidenceNumber,
   Presentation,
   RendererReadEnvelope,
   ResolvedBindingPayload,
+  TextCheckHook,
 } from "./types.ts";
+
+export interface ModelSubmission {
+  readonly components: readonly unknown[];
+  readonly bindings?: Readonly<Record<string, BindingSourceRef>>;
+  readonly [extraKey: string]: unknown;
+}
+
+export interface PriorSurfaceState {
+  readonly components: readonly ComponentInstance[];
+  readonly bindings: ReadonlyMap<string, AdmittedBindingRecord>;
+  readonly hostBoundIdentities: ReadonlyMap<
+    string,
+    { readonly component: string; readonly catalogId: string; readonly bindingName: string }
+  >;
+  readonly retiredHostBoundIds: ReadonlySet<string>;
+}
+
+export interface AdmitOptions {
+  readonly defaultCatalogId: string;
+  readonly catalogs: ReadonlyMap<string, RegisteredCatalog>;
+  readonly adapters: ReadonlyMap<string, DomainComponentAdapter>;
+  readonly presentation: Presentation;
+  readonly profileEnabled?: boolean;
+  readonly policy?: CatalogPolicy;
+  readonly resolver: BindingResolver;
+  readonly trustedSources: ReadonlySet<string>;
+  readonly checkText: TextCheckHook;
+  readonly prior?: PriorSurfaceState;
+  readonly initialStatusOverrides?: ReadonlyMap<string, BlockStatus>;
+}
 
 export interface HostItemConfig extends Omit<AdmitOptions, "prior"> {
   readonly itemId: string;
@@ -43,7 +81,12 @@ export interface HostItemSnapshot {
 
 export type EditResult =
   | { readonly ok: true; readonly rev: number; readonly editsUsed: number }
-  | { readonly ok: false; readonly code: AdmissionError["code"]; readonly currentRev: number; readonly errors: readonly AdmissionError[] };
+  | {
+      readonly ok: false;
+      readonly code: AdmissionError["code"];
+      readonly currentRev: number;
+      readonly errors: readonly AdmissionError[];
+    };
 
 export type RerunResult = ResolvedBindingPayload | null;
 
@@ -61,23 +104,312 @@ export type RetryResult =
   | { readonly ok: true; readonly rev: number; readonly attemptId: string; readonly status: BlockStatus }
   | {
       readonly ok: false;
-      readonly code: "unknown_block" | "attempt_limit" | "binding_unavailable" | "block_replaced" | "source_untrusted" | "snapshot_invalid";
+      readonly code:
+        | "unknown_block"
+        | "attempt_limit"
+        | "binding_unavailable"
+        | "block_replaced"
+        | "source_untrusted"
+        | "snapshot_invalid";
       readonly currentRev: number;
       readonly message: string;
     };
 
 const LAYOUT_COMPONENTS = new Set(["Column", "Row", "Card", "Tabs", "List"]);
+const REPORT_STANDARD_COMPONENTS = new Set([
+  "Column",
+  "Row",
+  "Card",
+  "Tabs",
+  "List",
+  "Narrative",
+  "Callout",
+  "FilterBar",
+  "UpgradeRequired",
+]);
 
 function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function adapterKey(catalogId: string, componentName: string): string {
+  return `${catalogId}#${componentName}`;
+}
+
+function collectMountedIds(components: readonly ComponentInstance[]): Set<string> {
+  const byId = new Map<string, ComponentInstance>();
+  for (const c of components) {
+    if (typeof c.id === "string") byId.set(c.id, c);
+  }
+  const mounted = new Set<string>();
+  const stack = byId.has("root") ? ["root"] : [];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (mounted.has(id)) continue;
+    mounted.add(id);
+    const comp = byId.get(id);
+    if (!comp) continue;
+    if (typeof comp.child === "string") stack.push(comp.child);
+    if (Array.isArray(comp.children)) {
+      for (const childId of comp.children) {
+        if (typeof childId === "string") stack.push(childId);
+      }
+    } else if (comp.children && typeof comp.children === "object" && typeof (comp.children as { componentId?: unknown }).componentId === "string") {
+      stack.push((comp.children as { componentId: string }).componentId);
+    }
+    if (Array.isArray(comp.tabs)) {
+      for (const tab of comp.tabs) {
+        if (tab && typeof tab === "object" && typeof (tab as { child?: unknown }).child === "string") {
+          stack.push((tab as { child: string }).child);
+        }
+      }
+    }
+  }
+  return mounted;
+}
+
 /**
- * In-memory S0 Host item state machine proving ADR-068 D2, D3, D4, D6, and D8 report gates:
- * - all-or-nothing create & edit with `baseRev` concurrency and quota charged only on commit
- * - Host-owned single-block retry without opening a Turn, calling a model, or touching siblings
- * - `binding_unavailable`, attempt cap, stale `baseRev`, and block deleted/replaced during retry
- * - unknown item / unknown layout -> envelope `upgrade_required`; unknown single domain block -> in-place `UpgradeRequired`
+ * S0 report-layer adapter over the public `src/host/` admission entry (`admitModelSubmission`).
+ * TODO(#6): delete once #6 replaces this spike report layer.
+ */
+export function admitReportSubmission(
+  submission: unknown,
+  options: AdmitOptions,
+):
+  | {
+      readonly ok: true;
+      readonly components: readonly ComponentInstance[];
+      readonly bindings: Map<string, AdmittedBindingRecord>;
+      readonly hostBoundByComponentId: Map<
+        string,
+        { readonly component: string; readonly catalogId: string; readonly bindingName: string }
+      >;
+      readonly statusByComponentId: Record<string, BlockStatus>;
+    }
+  | { readonly ok: false; readonly errors: AdmissionError[] } {
+  const snapshotValidators = new Map<string, (raw: unknown) => { ok: true } | { ok: false; error?: string }>();
+  for (const [k, adapter] of options.adapters.entries()) {
+    snapshotValidators.set(k, (raw) => {
+      const r = adapter.validateSnapshot(raw);
+      return r.ok ? { ok: true } : { ok: false, error: r.error };
+    });
+  }
+
+  const corePrior = options.prior
+    ? {
+        components: options.prior.components,
+        bindings: new Map<string, CoreAdmittedBindingRecord>(
+          Array.from(options.prior.bindings.entries()).map(([k, v]) => [
+            k,
+            {
+              bindingName: v.bindingName,
+              componentType: v.componentType,
+              catalogId: v.catalogId,
+              sourceId: v.sourceId,
+              snapshotRoot: v.snapshotRoot,
+              digest: v.digest,
+            },
+          ]),
+        ),
+        hostBoundIdentities: options.prior.hostBoundIdentities,
+        retiredHostBoundIds: options.prior.retiredHostBoundIds,
+      }
+    : undefined;
+
+  const admitted = admitModelSubmission(submission, {
+    defaultCatalogId: options.defaultCatalogId,
+    catalogs: options.catalogs,
+    snapshotValidators,
+    presentation: options.presentation,
+    profileEnabled: options.profileEnabled,
+    policy: options.policy,
+    resolver: (entry, bindingName) => {
+      const r = options.resolver(bindingName, entry);
+      return r === null ? { ok: false } : { ok: true, snapshotRoot: r.snapshotRoot, sourceId: r.sourceId };
+    },
+    trustedSources: options.trustedSources,
+    // Report-level checkText runs below once citations and block status are computed.
+    checkText: () => ({ ok: true }),
+    prior: corePrior,
+    // Report S0 gate tests explicitly exercise unmounted orphan blocks (`report_cite_unmounted_block`)
+    // and NSH Scene 5 keeps an unmounted `banner` component before rev 2 inserts it.
+    validationConfig: { allowOrphanComponents: true },
+  });
+
+  if (!admitted.ok) {
+    return {
+      ok: false,
+      errors: admitted.errors.map((e: CoreAdmissionError) => ({
+        code: e.code,
+        pointer: e.pointer,
+        message: e.message,
+      })),
+    };
+  }
+
+  const reportErrors: AdmissionError[] = [];
+
+  // D3.6 presentation allow-list.
+  if (options.presentation === "report") {
+    for (let i = 0; i < admitted.components.length; i += 1) {
+      const comp = admitted.components[i]!;
+      const catId = comp["@catalogId"] ?? options.defaultCatalogId;
+      const def = options.catalogs.get(catId)?.components.get(comp.component);
+      if (!def?.hostBound && !REPORT_STANDARD_COMPONENTS.has(comp.component)) {
+        reportErrors.push({
+          code: "presentation_disallowed",
+          pointer: `/components/${i}/component`,
+          message: `Model-filled component "${comp.component}" is not allowed in "report" presentation`,
+        });
+      }
+    }
+  }
+  if (reportErrors.length > 0) return { ok: false, errors: reportErrors };
+
+  // D6 filter_empty_container.
+  reportErrors.push(...checkFilterEmptyContainers(admitted.components));
+  if (reportErrors.length > 0) return { ok: false, errors: reportErrors };
+
+  // Build report binding records with block status & attempt history.
+  const bindings = new Map<string, AdmittedBindingRecord>();
+  const statusByComponentId: Record<string, BlockStatus> = {};
+  for (const [compId, ident] of admitted.hostBoundByComponentId.entries()) {
+    const coreRec = admitted.bindings.get(ident.bindingName)!;
+    const prevRec = options.prior?.bindings.get(ident.bindingName);
+    if (prevRec) {
+      bindings.set(ident.bindingName, prevRec);
+      statusByComponentId[compId] = prevRec.status;
+    } else {
+      const adapter = options.adapters.get(adapterKey(ident.catalogId, ident.component))!;
+      const status =
+        options.initialStatusOverrides?.get(compId) ?? adapter.deriveStatus(coreRec.snapshotRoot);
+      const rec: AdmittedBindingRecord = {
+        ...coreRec,
+        status,
+        attempts: [{ attemptId: "a1", status, digest: coreRec.digest }],
+      };
+      bindings.set(ident.bindingName, rec);
+      statusByComponentId[compId] = status;
+    }
+  }
+
+  // D3.6 citations & report-aware checkText.
+  const mountedIds = collectMountedIds(admitted.components);
+  const compById = new Map(admitted.components.map((c) => [c.id, c]));
+
+  for (let i = 0; i < admitted.components.length; i += 1) {
+    const comp = admitted.components[i]!;
+    const ptr = `/components/${i}`;
+    const catId = comp["@catalogId"] ?? options.defaultCatalogId;
+    const def = options.catalogs.get(catId)?.components.get(comp.component);
+
+    let ownBinding:
+      | {
+          readonly bindingName: string;
+          readonly snapshotRoot: unknown;
+          readonly evidence: readonly EvidenceNumber[];
+          readonly subjectCodes: readonly string[];
+        }
+      | undefined;
+
+    if (def?.hostBound) {
+      const ident = admitted.hostBoundByComponentId.get(comp.id)!;
+      const bRec = bindings.get(ident.bindingName)!;
+      const adapter = options.adapters.get(adapterKey(ident.catalogId, ident.component))!;
+      ownBinding = {
+        bindingName: ident.bindingName,
+        snapshotRoot: bRec.snapshotRoot,
+        evidence: bRec.status === "ready" ? adapter.extractEvidence(bRec.snapshotRoot) : [],
+        subjectCodes: adapter.extractSubjectCodes?.(bRec.snapshotRoot) ?? [],
+      };
+    }
+
+    let citedEvidence: EvidenceNumber[] | undefined;
+    let citedSubjectCodes: string[] | undefined;
+
+    if (options.presentation === "report" && (comp.component === "Narrative" || comp.component === "Callout")) {
+      citedEvidence = [];
+      citedSubjectCodes = [];
+      if (Array.isArray(comp.citations)) {
+        for (let cIdx = 0; cIdx < comp.citations.length; cIdx += 1) {
+          const citedId = comp.citations[cIdx];
+          const citePtr = `${ptr}/citations/${cIdx}`;
+          if (typeof citedId !== "string" || !mountedIds.has(citedId)) {
+            reportErrors.push({
+              code: "citation_invalid",
+              pointer: citePtr,
+              message: `Citation "${String(citedId)}" does not refer to a mounted component`,
+            });
+            continue;
+          }
+          const citedComp = compById.get(citedId);
+          const citedCatId = citedComp?.["@catalogId"] ?? options.defaultCatalogId;
+          const citedDef = citedComp
+            ? options.catalogs.get(citedCatId)?.components.get(citedComp.component)
+            : undefined;
+          if (!citedComp || !citedDef?.hostBound || !citedDef.hostBound.citable) {
+            reportErrors.push({
+              code: "citation_invalid",
+              pointer: citePtr,
+              message: `Component "${citedId}" is not a citable Host-bound block`,
+            });
+            continue;
+          }
+          const ident = admitted.hostBoundByComponentId.get(citedId);
+          const bRec = ident ? bindings.get(ident.bindingName) : undefined;
+          if (!bRec || bRec.status !== "ready") {
+            reportErrors.push({
+              code: "citation_invalid",
+              pointer: citePtr,
+              message: `Cited block "${citedId}" is not ready (status: ${bRec?.status ?? "missing"})`,
+            });
+            continue;
+          }
+          const adapter = options.adapters.get(adapterKey(citedCatId, citedComp.component))!;
+          citedEvidence.push(...adapter.extractEvidence(bRec.snapshotRoot));
+          citedSubjectCodes.push(...(adapter.extractSubjectCodes?.(bRec.snapshotRoot) ?? []));
+        }
+      }
+    }
+
+    if ((options.profileEnabled ?? true) && def) {
+      for (const propKey of ["title", "text", "label", "placeholder", "message"] as const) {
+        const val = comp[propKey];
+        if (typeof val !== "string") continue;
+        const textResult = options.checkText({
+          text: val,
+          pointer: joinPointer(ptr, propKey),
+          componentId: comp.id,
+          componentType: comp.component,
+          presentation: options.presentation,
+          ...(ownBinding ? { ownBinding } : {}),
+          ...(citedEvidence ? { citedEvidence, citedSubjectCodes } : {}),
+        });
+        if (!textResult.ok) {
+          reportErrors.push({
+            code: textResult.code ?? "text_rejected",
+            pointer: joinPointer(ptr, propKey),
+            message: textResult.reason,
+          });
+        }
+      }
+    }
+  }
+
+  if (reportErrors.length > 0) return { ok: false, errors: reportErrors };
+
+  return {
+    ok: true,
+    components: admitted.components,
+    bindings,
+    hostBoundByComponentId: admitted.hostBoundByComponentId,
+    statusByComponentId,
+  };
+}
+
+/**
+ * In-memory S0 Host item state machine; admission and profile checks delegate to `src/host/`.
+ * TODO(#6): delete once #6 implements the public report Host state machine.
  */
 export class HostSurfaceItem {
   readonly #config: HostItemConfig;
@@ -91,7 +423,10 @@ export class HostSurfaceItem {
   #modelCalls = 0;
   #components: ComponentInstance[] = [];
   #bindings = new Map<string, AdmittedBindingRecord>();
-  #hostBoundByComponentId = new Map<string, { component: string; catalogId: string; bindingName: string }>();
+  #hostBoundByComponentId = new Map<
+    string,
+    { component: string; catalogId: string; bindingName: string }
+  >();
   #retiredHostBoundIds = new Set<string>();
   #statusByComponentId: Record<string, BlockStatus> = {};
   #uiInitial: Record<string, unknown> = {};
@@ -109,7 +444,7 @@ export class HostSurfaceItem {
     submission: unknown,
     uiInitial: Record<string, unknown> = {},
   ): { ok: true; item: HostSurfaceItem } | { ok: false; errors: AdmissionError[] } {
-    const admitted = admitModelSubmission(submission, config);
+    const admitted = admitReportSubmission(submission, config);
     if (!admitted.ok) return admitted;
 
     const item = new HostSurfaceItem(config);
@@ -141,10 +476,6 @@ export class HostSurfaceItem {
     };
   }
 
-  /**
-   * Edits the surface against `baseRev`. All-or-nothing: any rejection changes no content,
-   * bindings, rev, or edit quota (ADR-068 D8, ADR-062 D3–D5).
-   */
   edit(params: { readonly baseRev: number; readonly submission: unknown }): EditResult {
     if (params.baseRev !== this.#rev) {
       return {
@@ -183,7 +514,7 @@ export class HostSurfaceItem {
       retiredHostBoundIds: this.#retiredHostBoundIds,
     };
 
-    const admitted = admitModelSubmission(params.submission, {
+    const admitted = admitReportSubmission(params.submission, {
       ...this.#config,
       prior,
       initialStatusOverrides: undefined,
@@ -198,7 +529,6 @@ export class HostSurfaceItem {
       };
     }
 
-    // Track deleted Host-bound component ids so they can never be reused (D3.7).
     const nextRetired = new Set(this.#retiredHostBoundIds);
     for (const prevId of this.#hostBoundByComponentId.keys()) {
       if (!admitted.hostBoundByComponentId.has(prevId)) {
@@ -217,17 +547,9 @@ export class HostSurfaceItem {
     return { ok: true, rev: this.#rev, editsUsed: this.#editsUsed };
   }
 
-  /**
-   * Host-owned single-block retry (ADR-068 D2, D8):
-   * - Never calls a model, never opens a Turn, never consumes edit quota, never touches siblings.
-   * - Coalesces overlapping retries for the same `componentId` so concurrent calls share one attempt.
-   * - Handles attempt cap, `binding_unavailable`, and block deleted/replaced during async rerun.
-   */
   retryBlock(componentId: string, rerun: RerunHandler): Promise<RetryResult> {
     const inFlight = this.#inFlightRetries.get(componentId);
-    if (inFlight) {
-      return inFlight;
-    }
+    if (inFlight) return inFlight;
     const task = this.#executeRetryBlock(componentId, rerun).finally(() => {
       if (this.#inFlightRetries.get(componentId) === task) {
         this.#inFlightRetries.delete(componentId);
@@ -277,7 +599,6 @@ export class HostSurfaceItem {
       attemptId,
     );
 
-    // Re-check live item state after async rerun: detect deletion or replacement while in flight.
     const liveIdentity = this.#hostBoundByComponentId.get(componentId);
     if (
       !liveIdentity ||
@@ -366,12 +687,6 @@ export class HostSurfaceItem {
     return { ok: true, rev: this.#rev, attemptId, status: nextStatus };
   }
 
-  /**
-   * Builds the current rev's A2UI v1.0 `createSurface` snapshot for a renderer declaring
-   * `supportedCatalogIds` (ADR-068 D2, D4):
-   * - Unknown item default catalog or unknown layout component catalog -> envelope `upgrade_required`
-   * - Unknown single domain block catalog -> replaced in place with standard `UpgradeRequired`
-   */
   readForRenderer(supportedCatalogIds: ReadonlySet<string>): RendererReadEnvelope {
     if (!supportedCatalogIds.has(this.#config.defaultCatalogId)) {
       return {
@@ -386,7 +701,10 @@ export class HostSurfaceItem {
     for (const comp of this.#components) {
       const catId = comp["@catalogId"] ?? this.#config.defaultCatalogId;
       if (supportedCatalogIds.has(catId)) continue;
-      const isRootOrLayout = comp.id === "root" || LAYOUT_COMPONENTS.has(comp.component) || !this.#hostBoundByComponentId.has(comp.id);
+      const isRootOrLayout =
+        comp.id === "root" ||
+        LAYOUT_COMPONENTS.has(comp.component) ||
+        !this.#hostBoundByComponentId.has(comp.id);
       if (isRootOrLayout) {
         unknownLayoutCatalogs.add(catId);
       }
@@ -448,5 +766,3 @@ export class HostSurfaceItem {
     };
   }
 }
-
-export type { ModelSubmission };

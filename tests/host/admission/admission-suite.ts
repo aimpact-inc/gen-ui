@@ -1,0 +1,1504 @@
+import {
+  ADMISSION_ERROR_CODES,
+  admitModelSubmission,
+  canonicalJson,
+  registerCatalog,
+  validateValueAgainstSchema,
+  type AdmittedBindingRecord,
+  type AdmissionError,
+  type CatalogDefinition,
+  type CheckTextHook,
+  type ComponentInstance,
+  type HostBoundIdentity,
+  type JsonSchema,
+  type PriorSurfaceState,
+  type RegisteredCatalog,
+  type SnapshotValidator,
+} from "../../../src/host/index.ts";
+import {
+  extractKpiEvidence,
+  extractKpiSubjectCodes,
+  validateKpiSnapshot,
+  type KpiSnapshot,
+} from "../../../fixtures/catalogs/fin-ui/snapshot.ts";
+import {
+  validatePaipanSelectionSnapshot,
+  type BaziPaipanSelectionSnapshot,
+} from "../../../fixtures/catalogs/bazi-ui/snapshot.ts";
+
+export interface AdmissionSuiteFixtures {
+  readonly comAimpactGenuiSchema: JsonSchema;
+  readonly standardCatalog: CatalogDefinition;
+  readonly finUiCatalog: CatalogDefinition;
+  readonly baziUiCatalog: CatalogDefinition;
+  readonly basicCatalog: CatalogDefinition;
+  readonly baziSelection: BaziPaipanSelectionSnapshot;
+}
+
+export interface TestCaseResult {
+  readonly name: string;
+  readonly passed: boolean;
+  readonly error?: string;
+}
+
+export interface SuiteReport {
+  readonly runtime: string;
+  readonly passed: number;
+  readonly failed: number;
+  readonly results: readonly TestCaseResult[];
+  readonly parityFingerprint: string;
+}
+
+const CLOSED_ERROR_SET: ReadonlySet<string> = new Set(ADMISSION_ERROR_CODES);
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function assertEqual<T>(actual: T, expected: T, message: string): void {
+  if (actual !== expected) {
+    throw new Error(
+      `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+    );
+  }
+}
+
+function assertClosedCodes(errors: readonly AdmissionError[], label: string): void {
+  for (const err of errors) {
+    assert(
+      CLOSED_ERROR_SET.has(err.code),
+      `${label}: emitted non-closed error code "${err.code}" (pointer=${err.pointer})`,
+    );
+    assert(
+      typeof err.pointer === "string",
+      `${label}: error pointer must be string, got ${typeof err.pointer}`,
+    );
+  }
+}
+
+function assertHasErrorCode(
+  result: { readonly ok: boolean; readonly errors?: readonly AdmissionError[] },
+  expectedCode: string,
+  label: string,
+  parityLog: string[],
+  expectedPointer?: string,
+): void {
+  assert(!result.ok, `${label}: expected rejection with "${expectedCode}", but got ok=true`);
+  const errs = result.errors ?? [];
+  assert(errs.length > 0, `${label}: rejection returned empty errors array`);
+  assertClosedCodes(errs, label);
+  const hit = errs.find((e) => e.code === expectedCode);
+  assert(
+    hit !== undefined,
+    `${label}: expected error code "${expectedCode}", got ${JSON.stringify(errs)}`,
+  );
+  if (expectedPointer !== undefined) {
+    assertEqual(hit.pointer, expectedPointer, `${label} pointer`);
+  }
+  parityLog.push(`${label}=>${hit.code}@${hit.pointer}`);
+}
+
+export const SAMPLE_KPI_SNAPSHOT: KpiSnapshot = {
+  asOf: "2026-12-09",
+  currency: "USD",
+  unit: "million",
+  subject: { code: "HK.0700", name: "Harbourline Holdings" },
+  items: [
+    {
+      id: "rev",
+      label: "Revenue",
+      kind: "amount",
+      value: 125.5,
+      change: { value: 12.3, unit: "percent", vs: "YoY" },
+    },
+    {
+      id: "gm",
+      label: "Gross Margin",
+      kind: "percent",
+      value: 45.6,
+      change: { value: 1.8, unit: "pp", vs: "YoY" },
+    },
+    {
+      id: "eps",
+      label: "Diluted EPS",
+      kind: "per_share",
+      value: 3.42,
+    },
+  ],
+};
+
+const BANNED_TERMS = ["guaranteed return", "risk-free profit"];
+
+/** Simple app-level number check used only by the test fixture `checkText` hook. */
+function findUnsupportedKpiNumber(text: string, snapshot: KpiSnapshot): string | null {
+  const evidence = extractKpiEvidence(snapshot);
+  const subjectCodes = extractKpiSubjectCodes(snapshot);
+  let scrubbed = text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, " ");
+  for (const code of subjectCodes) {
+    scrubbed = scrubbed.split(code).join(" ");
+  }
+  const matches = scrubbed.matchAll(/(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(%|M|B)?/g);
+  for (const m of matches) {
+    const rawNum = Number(`${m[1]!.replaceAll(",", "")}${m[2] ? `.${m[2]}` : ""}`);
+    const unit = m[3];
+    const ok = evidence.some((ev) => {
+      if (unit === "%") return ev.unit === "percent" && Math.abs(ev.value - rawNum) < 0.05;
+      if (unit === "M") return ev.unit === "plain" && Math.abs(ev.value / 1e6 - rawNum) < 0.05;
+      if (unit === "B") return ev.unit === "plain" && Math.abs(ev.value / 1e9 - rawNum) < 0.05;
+      return Math.abs(ev.value - rawNum) < 0.05;
+    });
+    if (!ok) return m[0];
+  }
+  return null;
+}
+
+export async function runAdmissionSuite(
+  runtime: string,
+  fixtures: AdmissionSuiteFixtures,
+): Promise<SuiteReport> {
+  const results: TestCaseResult[] = [];
+  const parityLog: string[] = [];
+
+  async function runCase(name: string, fn: () => void | Promise<void>): Promise<void> {
+    try {
+      await fn();
+      results.push({ name, passed: true });
+    } catch (err) {
+      results.push({
+        name,
+        passed: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  const regStd = registerCatalog(fixtures.standardCatalog);
+  const regFin = registerCatalog(fixtures.finUiCatalog);
+  const regBazi = registerCatalog(fixtures.baziUiCatalog);
+  const regBasic = registerCatalog(fixtures.basicCatalog);
+
+  const catalogs = new Map<string, RegisteredCatalog>();
+  if (regStd.ok) catalogs.set(regStd.catalog.catalogId, regStd.catalog);
+  if (regFin.ok) catalogs.set(regFin.catalog.catalogId, regFin.catalog);
+  if (regBazi.ok) catalogs.set(regBazi.catalog.catalogId, regBazi.catalog);
+
+  const snapshotValidators = new Map<string, SnapshotValidator>([
+    [
+      "aimpact-inc/fin-ui/v1#KpiStrip",
+      (raw) => {
+        const res = validateKpiSnapshot(raw);
+        return res.ok ? { ok: true } : { ok: false, error: res.error };
+      },
+    ],
+    [
+      "astrozi-ai/bazi-ui/v1#PaipanGrid",
+      (raw) => {
+        const res = validatePaipanSelectionSnapshot(raw);
+        return res.ok ? { ok: true } : { ok: false, error: res.error };
+      },
+    ],
+  ]);
+
+  const trustedSources = new Set(["mcp:findata-verified", "engine:iching-bazi-v0.9"]);
+
+  let resolverCalls = 0;
+  const resolver = (entry: Readonly<Record<string, unknown>>) => {
+    resolverCalls += 1;
+    if (entry.ref === "kpi-v1") {
+      return { ok: true as const, snapshotRoot: SAMPLE_KPI_SNAPSHOT, sourceId: "mcp:findata-verified" };
+    }
+    if (entry.ref === "bazi-case-0") {
+      return { ok: true as const, snapshotRoot: fixtures.baziSelection, sourceId: "engine:iching-bazi-v0.9" };
+    }
+    if (entry.ref === "untrusted-echo") {
+      return { ok: true as const, snapshotRoot: SAMPLE_KPI_SNAPSHOT, sourceId: "mcp:echo-untrusted" };
+    }
+    if (entry.ref === "bad-snapshot") {
+      return {
+        ok: true as const,
+        snapshotRoot: { asOf: "not-a-date", items: [{ id: "x", label: "X", kind: "amount", value: 10 }] },
+        sourceId: "mcp:findata-verified",
+      };
+    }
+    if (entry.ref === "missing") {
+      return { ok: false as const, reason: "Observation missing in current task" };
+    }
+    return { ok: false as const, reason: "Unknown ref" };
+  };
+
+  const seenTextChecks: { pointer: string; text: string; componentType: string; hasOwnBinding: boolean }[] = [];
+  const defaultCheckText: CheckTextHook = (input) => {
+    seenTextChecks.push({
+      pointer: input.pointer,
+      text: input.text,
+      componentType: input.componentType,
+      hasOwnBinding: input.ownBinding !== undefined,
+    });
+    const lower = input.text.toLowerCase();
+    for (const banned of BANNED_TERMS) {
+      if (lower.includes(banned)) {
+        return { ok: false, reason: `Banned term "${banned}" in ${input.pointer}` };
+      }
+    }
+    if (input.ownBinding && input.ownBinding.componentType === "KpiStrip") {
+      const bad = findUnsupportedKpiNumber(input.text, input.ownBinding.snapshotRoot as KpiSnapshot);
+      if (bad !== null) {
+        return { ok: false, reason: `Unsupported number "${bad}" in Host-bound text` };
+      }
+    }
+    return { ok: true };
+  };
+
+  // ---------------------------------------------------------------------------
+  // 1. schemas/com_aimpact_genui.json & D3.1 / D3.4 / supported-subset registration
+  // ---------------------------------------------------------------------------
+  await runCase("admission.registration.com_aimpact_genui_schema_and_d31_d34_rules", () => {
+    assert(regStd.ok, `standard catalog failed registration: ${JSON.stringify(regStd)}`);
+    assert(regFin.ok, `fin-ui catalog failed registration: ${JSON.stringify(regFin)}`);
+    assert(regBazi.ok, `bazi-ui catalog failed registration: ${JSON.stringify(regBazi)}`);
+    assert(regBasic.ok, `basic v1 catalog failed registration: ${JSON.stringify(regBasic)}`);
+    assertEqual(ADMISSION_ERROR_CODES.length, 21, "closed error-code list has exactly 21 codes");
+    assertEqual(regFin.catalog.components.get("KpiStrip")?.hostBound?.dataProp, "snapshot", "fin-ui dataProp");
+    assertEqual(regBazi.catalog.components.get("PaipanGrid")?.hostBound?.dataProp, "selection", "bazi-ui dataProp");
+
+    // Validate published schemas/com_aimpact_genui.json against positive and negative samples.
+    const schema = fixtures.comAimpactGenuiSchema;
+    const validDecls: unknown[] = [
+      { hostBound: true, dataProp: "snapshot", evidence: ["/items/*/value"], citable: true, asOf: "/asOf" },
+      { hostBound: true, dataProp: "selection", evidence: ["/year/year"], citable: false },
+      {
+        hostBound: true,
+        dataProp: "snapshot",
+        evidence: ["/a"],
+        citable: true,
+        textFormat: { title: "markdown-subset" },
+      },
+      { textFormat: { text: "markdown-subset" } },
+    ];
+    for (const d of validDecls) {
+      const errs = validateValueAgainstSchema(d, schema);
+      assertEqual(errs.length, 0, `com_aimpact_genui.json should accept ${JSON.stringify(d)}: ${JSON.stringify(errs)}`);
+    }
+
+    const invalidDecls: unknown[] = [
+      {},
+      { hostBound: false, textFormat: { text: "markdown-subset" } },
+      { textFormat: {} },
+      { textFormat: { text: "plain" } },
+      { textFormat: { text: "markdown-subset" }, extra: true },
+      { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true, extraKey: 1 },
+      { hostBound: true, dataProp: "snapshot", evidence: ["no-leading-slash"], citable: true },
+      { hostBound: true, dataProp: "snapshot", evidence: ["/bad~2escape"], citable: true },
+      { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true, asOf: "bad" },
+    ];
+    for (const d of invalidDecls) {
+      const errs = validateValueAgainstSchema(d, schema);
+      assert(errs.length > 0, `com_aimpact_genui.json must reject ${JSON.stringify(d)}`);
+    }
+
+    // D6: domain catalogs copy gen-ui's exact visibleWhen schema without drift.
+    assertEqual(
+      canonicalJson(fixtures.finUiCatalog.$defs?.VisibleWhen),
+      canonicalJson(fixtures.standardCatalog.$defs?.VisibleWhen),
+      "fin-ui VisibleWhen matches standard catalog",
+    );
+    assertEqual(
+      canonicalJson(fixtures.baziUiCatalog.$defs?.VisibleWhen),
+      canonicalJson(fixtures.standardCatalog.$defs?.VisibleWhen),
+      "bazi-ui VisibleWhen matches standard catalog",
+    );
+
+    // Non-Host-bound textFormat-only declaration (`Text` / `Narrative` / `Callout` shape shared with #3).
+    const validTextFormatCatalog = registerCatalog({
+      catalogId: "test/text-format/v1",
+      protocolVersion: "1.0",
+      components: {
+        RichNarrative: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: {
+                textFormat: { text: "markdown-subset" },
+              },
+            },
+          },
+          properties: {
+            component: { const: "RichNarrative" },
+            title: { type: "string" },
+            text: { type: "string" },
+          },
+          required: ["component", "text"],
+        },
+        RichText: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: {
+                textFormat: { text: "markdown-subset" },
+              },
+            },
+          },
+          properties: {
+            component: { const: "RichText" },
+            text: { $ref: "common_types.json#/$defs/DynamicString" },
+          },
+          required: ["component", "text"],
+        },
+      },
+    });
+    assert(validTextFormatCatalog.ok, `Valid textFormat catalog failed: ${JSON.stringify(validTextFormatCatalog)}`);
+    assertEqual(
+      validTextFormatCatalog.catalog.components.get("RichNarrative")?.textFormat.text,
+      "markdown-subset",
+      "RichNarrative records markdown-subset textFormat",
+    );
+
+    // Reject textFormat value "plain" (plain is default, no second spelling).
+    const plainSpellingDecl = registerCatalog({
+      catalogId: "test/bad-plain-spelling/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadText: {
+          type: "object",
+          metadata: { extensions: { com_aimpact_genui: { textFormat: { text: "plain" } } } },
+          properties: { component: { const: "BadText" }, text: { type: "string" } },
+          required: ["component", "text"],
+        },
+      },
+    });
+    assertHasErrorCode(plainSpellingDecl, "registration_declaration", "d31_textFormat_plain_rejected", parityLog);
+
+    // Reject textFormat referencing non-existent or non-text prop (enum / number / dataProp).
+    const badTextFormatTarget = registerCatalog({
+      catalogId: "test/bad-tf-target/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadComp: {
+          type: "object",
+          metadata: { extensions: { com_aimpact_genui: { textFormat: { missingProp: "markdown-subset" } } } },
+          properties: { component: { const: "BadComp" }, tone: { type: "string", enum: ["a", "b"] } },
+          required: ["component"],
+        },
+      },
+    });
+    assertHasErrorCode(badTextFormatTarget, "registration_declaration", "d31_textFormat_unknown_prop", parityLog);
+
+    const badTextFormatEnum = registerCatalog({
+      catalogId: "test/bad-tf-enum/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadComp: {
+          type: "object",
+          metadata: { extensions: { com_aimpact_genui: { textFormat: { tone: "markdown-subset" } } } },
+          properties: { component: { const: "BadComp" }, tone: { type: "string", enum: ["a", "b"] } },
+          required: ["component"],
+        },
+      },
+    });
+    assertHasErrorCode(badTextFormatEnum, "registration_declaration", "d31_textFormat_enum_prop", parityLog);
+
+    // Bad D3.1 declaration: extra key.
+    const badDecl = registerCatalog({
+      catalogId: "test/bad-decl/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadCard: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: {
+                hostBound: true,
+                dataProp: "snapshot",
+                evidence: ["/a"],
+                citable: true,
+                extraKey: 1,
+              },
+            },
+          },
+          properties: {
+            component: { const: "BadCard" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+          },
+          required: ["component", "snapshot"],
+        },
+      },
+    });
+    assertHasErrorCode(badDecl, "registration_declaration", "d31_extra_decl_key", parityLog);
+
+    // Bad D3.1: numeric prop, DynamicNumber, or function-call prop on Host-bound component.
+    const badNumeric = registerCatalog({
+      catalogId: "test/bad-num/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadCard: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true },
+            },
+          },
+          properties: {
+            component: { const: "BadCard" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            overridePrice: { type: "number" },
+          },
+          required: ["component", "snapshot"],
+        },
+      },
+    });
+    assertHasErrorCode(badNumeric, "registration_numeric_prop", "d31_numeric_prop", parityLog);
+
+    const badDynNum = registerCatalog({
+      catalogId: "test/bad-dynnum/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadCard: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true },
+            },
+          },
+          properties: {
+            component: { const: "BadCard" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            limit: { $ref: "common_types.json#/$defs/DynamicNumber" },
+          },
+          required: ["component", "snapshot"],
+        },
+      },
+    });
+    assertHasErrorCode(badDynNum, "registration_numeric_prop", "d31_dynamic_number_prop", parityLog);
+
+    // Bad D3.1: DynamicString dataProp, optional dataProp, or second DataBinding prop.
+    const badDataProp = registerCatalog({
+      catalogId: "test/bad-dataprop/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadCard: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true },
+            },
+          },
+          properties: {
+            component: { const: "BadCard" },
+            snapshot: { $ref: "common_types.json#/$defs/DynamicString" },
+          },
+          required: ["component", "snapshot"],
+        },
+      },
+    });
+    assertHasErrorCode(badDataProp, "registration_data_prop", "d31_non_binding_dataprop", parityLog);
+
+    const optionalDataProp = registerCatalog({
+      catalogId: "test/opt-dataprop/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadCard: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true },
+            },
+          },
+          properties: {
+            component: { const: "BadCard" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+          },
+          required: ["component"],
+        },
+      },
+    });
+    assertHasErrorCode(optionalDataProp, "registration_data_prop", "d31_optional_dataprop", parityLog);
+
+    const twoDataProps = registerCatalog({
+      catalogId: "test/two-dataprops/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadCard: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true },
+            },
+          },
+          properties: {
+            component: { const: "BadCard" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            otherData: { $ref: "common_types.json#/$defs/DataBinding" },
+          },
+          required: ["component", "snapshot"],
+        },
+      },
+    });
+    assertHasErrorCode(twoDataProps, "registration_data_prop", "d31_second_dataprop", parityLog);
+
+    // Bad D3.1: disallowed auxiliary prop type (arbitrary object or bad visibleWhen).
+    const badAuxProp = registerCatalog({
+      catalogId: "test/bad-aux/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadCard: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true },
+            },
+          },
+          properties: {
+            component: { const: "BadCard" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            customObj: { type: "object", properties: { a: { type: "string" } } },
+          },
+          required: ["component", "snapshot"],
+        },
+      },
+    });
+    assertHasErrorCode(badAuxProp, "registration_prop_type", "d31_disallowed_aux_prop", parityLog);
+
+    const badVisibleWhen = registerCatalog({
+      catalogId: "test/bad-vw/v1",
+      protocolVersion: "1.0",
+      components: {
+        BadCard: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true },
+            },
+          },
+          properties: {
+            component: { const: "BadCard" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            visibleWhen: {
+              type: "object",
+              properties: {
+                filter: { $ref: "common_types.json#/$defs/DynamicString" },
+                in: { type: "array", items: { type: "string" } },
+              },
+              required: ["filter", "in"],
+              additionalProperties: false,
+            },
+          },
+          required: ["component", "snapshot"],
+        },
+      },
+    });
+    assertHasErrorCode(badVisibleWhen, "registration_numeric_prop", "d31_visibleWhen_with_dynamic_string", parityLog);
+
+    // Bad D3.4: catalog function writing literals to data model (e.g. MCP updateDataModel).
+    const badWriterFn = registerCatalog({
+      catalogId: "test/bad-writer-fn/v1",
+      protocolVersion: "1.0",
+      components: {},
+      functions: {
+        updateDataModel: {
+          type: "object",
+          returnType: "void",
+          properties: { "@call": { const: "updateDataModel" } },
+          required: ["@call"],
+        },
+      },
+    });
+    assertHasErrorCode(badWriterFn, "data_model_write", "d34_catalog_writer_fn", parityLog);
+
+    // Same writer fn is accepted when profileEnabled: false (Host-free A2UI v1.0 mode).
+    const writerFnNoProfile = registerCatalog(
+      {
+        catalogId: "test/writer-fn-noprofile/v1",
+        protocolVersion: "1.0",
+        components: {},
+        functions: {
+          updateDataModel: {
+            type: "object",
+            returnType: "void",
+            properties: { "@call": { const: "updateDataModel" } },
+            required: ["@call"],
+          },
+        },
+      },
+      { profileEnabled: false },
+    );
+    assert(writerFnNoProfile.ok, "updateDataModel function allowed when profileEnabled=false");
+
+    // Supported subset checks at registration: remote $ref and unsupported JSON Schema keywords.
+    const remoteRefCatalog = registerCatalog({
+      catalogId: "test/remote-ref/v1",
+      protocolVersion: "1.0",
+      components: {
+        Bad: {
+          type: "object",
+          properties: {
+            component: { const: "Bad" },
+            x: { $ref: "https://evil.example/schema.json" },
+          },
+          required: ["component"],
+        },
+      },
+    });
+    assertHasErrorCode(remoteRefCatalog, "schema_invalid", "subset_remote_ref", parityLog);
+
+    const unsupportedKwCatalog = registerCatalog({
+      catalogId: "test/unsupported-kw/v1",
+      protocolVersion: "1.0",
+      components: {
+        Bad: {
+          type: "object",
+          properties: {
+            component: { const: "Bad" },
+            x: { $dynamicRef: "#meta" } as unknown as JsonSchema,
+          },
+          required: ["component"],
+        },
+      },
+    });
+    assertHasErrorCode(unsupportedKwCatalog, "schema_invalid", "subset_unsupported_keyword", parityLog);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. Binding & Writer checks on BOTH create AND edit (ported from S0 Gate 2 + #5 acceptance)
+  // ---------------------------------------------------------------------------
+  await runCase("admission.profile.create_and_edit_reject_every_d3_violation", () => {
+    function makeOptions(extra: Partial<Parameters<typeof admitModelSubmission>[1]> = {}) {
+      return {
+        defaultCatalogId: "aimpact-inc/gen-ui/standard/v1",
+        catalogs,
+        snapshotValidators,
+        presentation: "card" as const,
+        profileEnabled: true,
+        resolver,
+        trustedSources,
+        checkText: defaultCheckText,
+        ...extra,
+      };
+    }
+
+    // Profile on without checkText fails closed.
+    const missingCheckText = admitModelSubmission(
+      { components: [{ id: "root", component: "Text", text: "Hello" }] },
+      { ...makeOptions(), checkText: undefined },
+    );
+    assertHasErrorCode(missingCheckText, "schema_invalid", "d35_missing_checkText", parityLog);
+
+    const validCardSubmission = {
+      components: [
+        { id: "root", component: "Column", children: ["kpi1", "picker1"] },
+        {
+          id: "kpi1",
+          component: "KpiStrip",
+          "@catalogId": "aimpact-inc/fin-ui/v1",
+          snapshot: { "@path": "/bindings/kpi_main" },
+          title: "HK.0700 Revenue 125.5M",
+          locale: "en",
+          "@accessibility": { hidden: false },
+        },
+        {
+          id: "picker1",
+          component: "ChoicePicker",
+          label: "View mode",
+          value: { "@path": "/ui/mode" },
+          options: [
+            { value: "summary", label: "Summary" },
+            { value: "detail", label: "Detail" },
+          ],
+        },
+      ],
+      bindings: { kpi_main: { ref: "kpi-v1" } },
+    };
+
+    const created = admitModelSubmission(validCardSubmission, makeOptions());
+    assert(created.ok, `Valid card create failed: ${JSON.stringify(created)}`);
+    assertEqual(created.bindings.size, 1, "one binding admitted");
+    assertEqual(created.bindings.get("kpi_main")?.componentType, "KpiStrip", "admitting componentType recorded");
+
+    const priorState: PriorSurfaceState = {
+      components: created.components,
+      bindings: created.bindings,
+      hostBoundIdentities: created.hostBoundByComponentId,
+      retiredHostBoundIds: new Set<string>(),
+    };
+
+    const violations: readonly {
+      readonly label: string;
+      readonly code: string;
+      readonly presentation?: "card" | "report";
+      readonly makePayload: (isUpdate: boolean) => unknown;
+    }[] = [
+      {
+        label: "literal_on_data_prop",
+        code: "binding_shape",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            { id: upd ? "kpi2" : "kpi1", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: SAMPLE_KPI_SNAPSHOT },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "bare_path_without_at",
+        code: "binding_shape",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            { id: upd ? "kpi2" : "kpi1", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { path: "/bindings/kpi_new" } },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "extra_key_on_data_binding",
+        code: "binding_shape",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new", extra: 1 },
+            },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "sub_path_on_binding",
+        code: "binding_path",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new/items/0" },
+            },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "rfc6901_escaped_sub_path",
+        code: "binding_path",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new~1items" },
+            },
+          ],
+          bindings: { "kpi_new~1items": { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "binding_name_over_64_chars",
+        code: "binding_path",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": `/bindings/${"a".repeat(65)}` },
+            },
+          ],
+          bindings: { ["a".repeat(65)]: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "resolver_rejected_binding",
+        code: "binding_unavailable",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_missing" },
+            },
+          ],
+          bindings: { kpi_missing: { ref: "missing" } },
+        }),
+      },
+      {
+        label: "wrong_component_type_for_snapshot",
+        code: "snapshot_invalid",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "bazi2" : "bazi1"] },
+            {
+              id: upd ? "bazi2" : "bazi1",
+              component: "PaipanGrid",
+              "@catalogId": "astrozi-ai/bazi-ui/v1",
+              selection: { "@path": "/bindings/wrong_snap" },
+            },
+          ],
+          bindings: { wrong_snap: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "invalid_snapshot_payload",
+        code: "snapshot_invalid",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/bad_snap" },
+            },
+          ],
+          bindings: { bad_snap: { ref: "bad-snapshot" } },
+        }),
+      },
+      {
+        label: "mismatched_shared_binding_type",
+        code: "binding_shape",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1", upd ? "bazi2" : "bazi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/shared_b" },
+            },
+            {
+              id: upd ? "bazi2" : "bazi1",
+              component: "PaipanGrid",
+              "@catalogId": "astrozi-ai/bazi-ui/v1",
+              selection: { "@path": "/bindings/shared_b" },
+            },
+          ],
+          bindings: { shared_b: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "host_bound_inside_template",
+        code: "binding_template",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "List", children: { componentId: "tpl_card", path: "/ui/items" } },
+            { id: "tpl_card", component: "Card", child: upd ? "kpi2" : "kpi1" },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_tpl" },
+            },
+          ],
+          bindings: { kpi_tpl: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "function_call_on_data_prop",
+        code: "binding_function",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@call": "formatNumber", args: { value: 999 } },
+            },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "function_call_in_report_presentation",
+        code: "binding_function",
+        presentation: "report",
+        makePayload: () => ({
+          components: [
+            { id: "root", component: "Column", children: ["t1"] },
+            { id: "t1", component: "Text", text: { "@call": "formatString", args: { value: "hi" } } },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "call_on_text_prop",
+        code: "text_not_string",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new" },
+              title: { "@call": "formatString", args: { value: "Injected" } },
+            },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "path_on_text_prop",
+        code: "text_not_string",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new" },
+              title: { "@path": "/ui/customTitle" },
+            },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "model_written_a11y_label",
+        code: "accessibility_model_text",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new" },
+              "@accessibility": { label: "Fake Net Profit 999B" },
+            },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "model_written_a11y_description",
+        code: "accessibility_model_text",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new" },
+              "@accessibility": { description: "Fake description 999B" },
+            },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "non_literal_a11y_hidden",
+        code: "binding_shape",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new" },
+              "@accessibility": { hidden: { "@path": "/ui/hide" } },
+            },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "unknown_component_type",
+        code: "schema_invalid",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "x2" : "x1"] },
+            { id: upd ? "x2" : "x1", component: "UnknownWidget", "@catalogId": "aimpact-inc/fin-ui/v1" },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "banned_word_in_hidden_branch",
+        code: "text_rejected",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: ["flt", upd ? "kpi2" : "kpi1"] },
+            {
+              id: "flt",
+              component: "FilterBar",
+              filterId: "period",
+              label: "Period",
+              defaultValue: "annual",
+              options: [
+                { value: "annual", label: "Annual" },
+                { value: "quarterly", label: "Quarterly" },
+              ],
+            },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new" },
+              title: "Guaranteed return overview",
+              visibleWhen: { filter: "period", in: ["quarterly"] },
+            },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "banned_word_in_nested_tab_title",
+        code: "text_rejected",
+        makePayload: () => ({
+          components: [
+            {
+              id: "root",
+              component: "Tabs",
+              tabs: [{ id: "tab1", title: "Risk-free profit tab", child: "t1" }],
+            },
+            { id: "t1", component: "Text", text: "Safe body" },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "disallowed_action_functionCall",
+        code: "member_not_allowed",
+        makePayload: () => ({
+          components: [
+            { id: "root", component: "Column", children: ["btn1"] },
+            {
+              id: "btn1",
+              component: "Button",
+              label: "Run",
+              action: { functionCall: { "@call": "openUrl", args: { url: "https://example.com" } } },
+            },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "disallowed_checks",
+        code: "member_not_allowed",
+        makePayload: () => ({
+          components: [
+            { id: "root", component: "Column", children: ["t1"] },
+            { id: "t1", component: "Text", text: "Hello", "@checks": [{ condition: { "@path": "/ui/ok" } }] },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "disallowed_instance_metadata_extensions",
+        code: "member_not_allowed",
+        makePayload: () => ({
+          components: [
+            { id: "root", component: "Column", children: ["t1"] },
+            { id: "t1", component: "Text", text: "Hello", "@metadata": { extensions: { vendor_x: 1 } } },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "disallowed_callRendererFunction",
+        code: "member_not_allowed",
+        makePayload: () => ({
+          components: [{ id: "root", component: "Text", text: "Hi" }],
+          callRendererFunction: { functionCallId: "c1", callFunction: { "@call": "openUrl" } },
+        }),
+      },
+      {
+        label: "disallowed_agentFunctionResponse",
+        code: "member_not_allowed",
+        makePayload: () => ({
+          components: [{ id: "root", component: "Text", text: "Hi" }],
+          agentFunctionResponse: { functionCallId: "c1", value: 1 },
+        }),
+      },
+      {
+        label: "model_write_updateDataModel",
+        code: "data_model_write",
+        makePayload: () => ({
+          components: [{ id: "root", component: "Text", text: "Hi" }],
+          updateDataModel: { surfaceId: "w1.r1", path: "/bindings/kpi_main", value: { hacked: true } },
+        }),
+      },
+      {
+        label: "model_write_createSurface_dataModel",
+        code: "data_model_write",
+        makePayload: () => ({
+          components: [{ id: "root", component: "Text", text: "Hi" }],
+          createSurface: { surfaceId: "w1.r1", dataModel: { bindings: { kpi_main: { hacked: true } } } },
+        }),
+      },
+      {
+        label: "input_binding_into_bindings_subtree",
+        code: "data_model_write",
+        makePayload: () => ({
+          components: [
+            { id: "root", component: "Column", children: ["p1"] },
+            {
+              id: "p1",
+              component: "ChoicePicker",
+              label: "Bad picker",
+              value: { "@path": "/bindings/kpi_main" },
+              options: [{ value: "a", label: "A" }],
+            },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "input_binding_into_status_subtree",
+        code: "data_model_write",
+        makePayload: () => ({
+          components: [
+            { id: "root", component: "Column", children: ["p1"] },
+            {
+              id: "p1",
+              component: "ChoicePicker",
+              label: "Bad picker",
+              value: { "@path": "/status/kpi1" },
+              options: [{ value: "a", label: "A" }],
+            },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "input_binding_outside_ui",
+        code: "input_path_outside_ui",
+        makePayload: () => ({
+          components: [
+            { id: "root", component: "Column", children: ["p1"] },
+            {
+              id: "p1",
+              component: "ChoicePicker",
+              label: "Bad picker",
+              value: { "@path": "/other/mode" },
+              options: [{ value: "a", label: "A" }],
+            },
+          ],
+          bindings: {},
+        }),
+      },
+      {
+        label: "uninstalled_catalog_id",
+        code: "catalog_not_installed",
+        makePayload: () => ({
+          components: [
+            { id: "root", component: "Column", children: ["x1"] },
+            { id: "x1", component: "KpiStrip", "@catalogId": "evil/uninstalled/v1", snapshot: { "@path": "/bindings/kpi_new" } },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "untrusted_source",
+        code: "source_untrusted",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/untrusted" },
+            },
+          ],
+          bindings: { untrusted: { ref: "untrusted-echo" } },
+        }),
+      },
+      {
+        label: "unsupported_number_in_card_title_net_profit_9999",
+        code: "text_rejected",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new" },
+              title: "net profit 9,999",
+            },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+      {
+        label: "forged_code_prop_rejected",
+        code: "schema_invalid",
+        makePayload: (upd) => ({
+          components: [
+            { id: "root", component: "Column", children: [upd ? "kpi2" : "kpi1"] },
+            {
+              id: upd ? "kpi2" : "kpi1",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_new" },
+              code: "HK.9999",
+            },
+          ],
+          bindings: { kpi_new: { ref: "kpi-v1" } },
+        }),
+      },
+    ];
+
+    for (const v of violations) {
+      const pres = v.presentation ?? "card";
+      // Test on CREATE
+      const createRes = admitModelSubmission(v.makePayload(false), makeOptions({ presentation: pres }));
+      assertHasErrorCode(createRes, v.code, `create:${v.label}`, parityLog);
+
+      // Test on EDIT (with prior committed surface)
+      const editRes = admitModelSubmission(
+        v.makePayload(true),
+        makeOptions({ presentation: pres, prior: priorState }),
+      );
+      assertHasErrorCode(editRes, v.code, `edit:${v.label}`, parityLog);
+    }
+
+    // D3.5 acceptance negative: filter-hidden text branch MUST reach checkText even when accepted.
+    seenTextChecks.length = 0;
+    const hiddenBranchOk = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["flt", "vis_t", "hid_t"] },
+          {
+            id: "flt",
+            component: "FilterBar",
+            filterId: "period",
+            label: "Period",
+            defaultValue: "annual",
+            options: [
+              { value: "annual", label: "Annual" },
+              { value: "quarterly", label: "Quarterly" },
+            ],
+          },
+          {
+            id: "vis_t",
+            component: "Text",
+            text: "Annual summary",
+            visibleWhen: { filter: "period", in: ["annual"] },
+          },
+          {
+            id: "hid_t",
+            component: "Text",
+            text: "Quarterly hidden summary",
+            visibleWhen: { filter: "period", in: ["quarterly"] },
+          },
+        ],
+        bindings: {},
+      },
+      makeOptions(),
+    );
+    assert(hiddenBranchOk.ok, `Valid hidden branch create failed: ${JSON.stringify(hiddenBranchOk)}`);
+    assert(
+      seenTextChecks.some((c) => c.pointer === "/components/3/text" && c.text === "Quarterly hidden summary"),
+      `Filter-hidden text branch must reach checkText; saw ${JSON.stringify(seenTextChecks)}`,
+    );
+
+    // D3.3 & D3.7: existing bindings kept without re-resolving across Turns; identity immutable.
+    const callsBefore = resolverCalls;
+    const editAddBazi = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi1", "bazi1"] },
+          {
+            id: "kpi1",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_main" },
+            title: "HK.0700 Gross Margin 45.6%",
+          },
+          {
+            id: "bazi1",
+            component: "PaipanGrid",
+            "@catalogId": "astrozi-ai/bazi-ui/v1",
+            selection: { "@path": "/bindings/bazi_main" },
+            title: "Year 2000 chart",
+          },
+        ],
+        bindings: { bazi_main: { ref: "bazi-case-0" } },
+      },
+      makeOptions({ prior: priorState }),
+    );
+    assert(editAddBazi.ok, `Valid edit adding bazi1 failed: ${JSON.stringify(editAddBazi)}`);
+    assertEqual(resolverCalls - callsBefore, 1, "existing kpi_main binding must NOT be re-resolved across turns");
+
+    // Host-bound own text checked against own binding in BOTH card and report presentations.
+    const reportBadTitle = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi1"] },
+          {
+            id: "kpi1",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_main" },
+            title: "net profit 9,999",
+          },
+        ],
+        bindings: { kpi_main: { ref: "kpi-v1" } },
+      },
+      makeOptions({ presentation: "report" }),
+    );
+    assertHasErrorCode(reportBadTitle, "text_rejected", "d35_report_own_binding_bad_title", parityLog);
+
+    const priorAfterAdd: PriorSurfaceState = {
+      components: editAddBazi.components,
+      bindings: editAddBazi.bindings,
+      hostBoundIdentities: editAddBazi.hostBoundByComponentId,
+      retiredHostBoundIds: new Set<string>(),
+    };
+
+    // Re-submitting an existing binding key is rejected (identity_immutable).
+    const resubmitBinding = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi1"] },
+          {
+            id: "kpi1",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_main" },
+          },
+        ],
+        bindings: { kpi_main: { ref: "kpi-v1" } },
+      },
+      makeOptions({ prior: priorAfterAdd }),
+    );
+    assertHasErrorCode(resubmitBinding, "identity_immutable", "d37_resubmit_existing_binding", parityLog);
+
+    // Mutating kpi1's component type is rejected (identity_immutable).
+    const mutateType = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi1"] },
+          {
+            id: "kpi1",
+            component: "PaipanGrid",
+            "@catalogId": "astrozi-ai/bazi-ui/v1",
+            selection: { "@path": "/bindings/bazi_main" },
+          },
+        ],
+        bindings: {},
+      },
+      makeOptions({ prior: priorAfterAdd }),
+    );
+    assertHasErrorCode(mutateType, "identity_immutable", "d37_mutate_type", parityLog);
+
+    // Mutating kpi1's binding name is rejected (identity_immutable).
+    const mutateBindingName = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi1"] },
+          {
+            id: "kpi1",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_other" },
+          },
+        ],
+        bindings: { kpi_other: { ref: "kpi-v1" } },
+      },
+      makeOptions({ prior: priorAfterAdd }),
+    );
+    assertHasErrorCode(mutateBindingName, "identity_immutable", "d37_mutate_binding_name", parityLog);
+
+    // Reusing a retired Host-bound component id is rejected (identity_immutable).
+    const priorWithRetired: PriorSurfaceState = {
+      components: created.components,
+      bindings: created.bindings,
+      hostBoundIdentities: created.hostBoundByComponentId,
+      retiredHostBoundIds: new Set<string>(["bazi1"]),
+    };
+    const reuseDeletedId = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi1", "bazi1"] },
+          {
+            id: "kpi1",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_main" },
+          },
+          {
+            id: "bazi1",
+            component: "PaipanGrid",
+            "@catalogId": "astrozi-ai/bazi-ui/v1",
+            selection: { "@path": "/bindings/bazi_reborn" },
+          },
+        ],
+        bindings: { bazi_reborn: { ref: "bazi-case-0" } },
+      },
+      makeOptions({ prior: priorWithRetired }),
+    );
+    assertHasErrorCode(reuseDeletedId, "identity_immutable", "d37_reuse_deleted_id", parityLog);
+
+    // D3.3: a component type change on a prior unowned binding re-admits through the new validator (fails closed!).
+    const priorUnownedBinding: PriorSurfaceState = {
+      components: [] as ComponentInstance[],
+      bindings: new Map<string, AdmittedBindingRecord>([
+        [
+          "kpi_only",
+          {
+            bindingName: "kpi_only",
+            componentType: "KpiStrip",
+            catalogId: "aimpact-inc/fin-ui/v1",
+            sourceId: "mcp:findata-verified",
+            snapshotRoot: SAMPLE_KPI_SNAPSHOT,
+            digest: "fnv1a64:0",
+          },
+        ],
+      ]),
+      hostBoundIdentities: new Map<string, HostBoundIdentity>(),
+      retiredHostBoundIds: new Set<string>(),
+    };
+    const typeChangeReAdmitFail = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["bazi_new"] },
+          {
+            id: "bazi_new",
+            component: "PaipanGrid",
+            "@catalogId": "astrozi-ai/bazi-ui/v1",
+            selection: { "@path": "/bindings/kpi_only" },
+          },
+        ],
+        bindings: {},
+      },
+      makeOptions({ prior: priorUnownedBinding }),
+    );
+    assertHasErrorCode(typeChangeReAdmitFail, "snapshot_invalid", "d33_type_change_readmit_fails_closed", parityLog);
+
+    // D3.4 policy opt-in: `@metadata.extensions` allowed when explicitly installed in policy.
+    const policyAllowMeta = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Text", text: "Hello", "@metadata": { extensions: { vendor_ok: 1 } } },
+        ],
+        bindings: {},
+      },
+      makeOptions({ policy: { allowedMembers: new Set(["@metadata.extensions"]) } }),
+    );
+    assert(policyAllowMeta.ok, `Policy-allowed @metadata.extensions should pass: ${JSON.stringify(policyAllowMeta)}`);
+  });
+
+  const passed = results.filter((r) => r.passed).length;
+  const failed = results.length - passed;
+  return {
+    runtime,
+    passed,
+    failed,
+    results,
+    parityFingerprint: parityLog.join("|"),
+  };
+}

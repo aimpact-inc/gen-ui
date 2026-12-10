@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aimpact.dev/gen-ui/schemas/com_aimpact_genui.json",
+  "title": "gen-ui Component Extension Declaration (com_aimpact_genui)",
+  "description": "Closed declaration placed at ComponentDefinition.metadata.extensions.com_aimpact_genui in an A2UI v1.0 catalog.json (ADR-068 D3.1 and rich-text decision).",
+  "type": "object",
+  "oneOf": [
+    {
+      "title": "HostBoundComponentDeclaration",
+      "description": "Declares a Host-bound verified-data component whose data prop traces exclusively to a Host-resolved snapshot.",
+      "type": "object",
+      "properties": {
+        "hostBound": {
+          "const": true,
+          "description": "Marks this component as Host-bound under the ADR-068 D3 profile."
+        },
+        "dataProp": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The single component property name typed strictly as A2UI DataBinding."
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonPointer"
+          },
+          "description": "RFC 6901 JSON Pointers into the bound snapshot identifying numeric evidence paths."
+        },
+        "citable": {
+          "type": "boolean",
+          "description": "Whether report narratives and callouts may cite this component as an evidence source."
+        },
+        "asOf": {
+          "$ref": "#/$defs/JsonPointer",
+          "description": "Optional RFC 6901 JSON Pointer into the bound snapshot identifying the 'data as of' timestamp/date."
+        },
+        "textFormat": {
+          "$ref": "#/$defs/TextFormatMap"
+        }
+      },
+      "required": ["hostBound", "dataProp", "evidence", "citable"],
+      "additionalProperties": false
+    },
+    {
+      "title": "TextFormatOnlyDeclaration",
+      "description": "Declares markdown-subset formatting for one or more text props on a non-Host-bound component.",
+      "type": "object",
+      "properties": {
+        "textFormat": {
+          "$ref": "#/$defs/TextFormatMap"
+        }
+      },
+      "required": ["textFormat"],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "JsonPointer": {
+      "type": "string",
+      "pattern": "^(/([^~/]|~[01])*)+$",
+      "description": "Non-empty RFC 6901 JSON Pointer targeting a field inside the bound snapshot."
+    },
+    "TextFormatMap": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "const": "markdown-subset"
+      },
+      "description": "Maps string text prop names on this component to 'markdown-subset'. Plain text is the default and has no second spelling."
+    }
+  }
+}

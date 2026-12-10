@@ -1,0 +1,909 @@
+import {
+  BUILTIN_COMMON_DEFS,
+  resolveCommonTypeRef,
+  type CommonTypeName,
+} from "./common-types.ts";
+import { joinPointer } from "./pointer.ts";
+import {
+  isPlainObject,
+  type AdmissionError,
+  type CatalogDefinition,
+  type JsonSchema,
+} from "./types.ts";
+
+const SUPPORTED_SCHEMA_KEYWORDS = new Set([
+  // Validation keywords
+  "type",
+  "const",
+  "enum",
+  "properties",
+  "patternProperties",
+  "propertyNames",
+  "required",
+  "additionalProperties",
+  "unevaluatedProperties",
+  "minProperties",
+  "maxProperties",
+  "items",
+  "contains",
+  "minItems",
+  "maxItems",
+  "uniqueItems",
+  "minLength",
+  "maxLength",
+  "pattern",
+  "format",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+  "oneOf",
+  "anyOf",
+  "allOf",
+  "not",
+  "if",
+  "then",
+  "else",
+  "$ref",
+  // Annotations & A2UI catalog metadata keywords
+  "$schema",
+  "$id",
+  "$defs",
+  "$comment",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "discriminator",
+  "metadata",
+  "allowedParents",
+  "allowedChildren",
+  "allowedCallers",
+  "requiresUserActivation",
+  "returnType",
+]);
+
+const VALID_JSON_TYPES = new Set([
+  "string",
+  "number",
+  "integer",
+  "boolean",
+  "null",
+  "array",
+  "object",
+]);
+
+const REGEX_CACHE = new Map<string, RegExp>();
+
+function compileUnicodeRegex(pattern: string): RegExp | null {
+  const cached = REGEX_CACHE.get(pattern);
+  if (cached) return cached;
+  try {
+    const compiled = new RegExp(pattern, "u");
+    REGEX_CACHE.set(pattern, compiled);
+    return compiled;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveSchemaRef(
+  ref: string,
+  catalog?: CatalogDefinition,
+  rootSchema?: JsonSchema,
+): JsonSchema | null {
+  const common = resolveCommonTypeRef(ref);
+  if (common) return common;
+  if (ref.startsWith("#/$defs/")) {
+    const defName = ref.slice("#/$defs/".length);
+    return (
+      catalog?.$defs?.[defName] ??
+      rootSchema?.$defs?.[defName] ??
+      BUILTIN_COMMON_DEFS[defName] ??
+      null
+    );
+  }
+  if (ref.startsWith("#/components/")) {
+    const compName = ref.slice("#/components/".length);
+    return catalog?.components?.[compName] ?? null;
+  }
+  if (ref.startsWith("#/functions/")) {
+    const fnName = ref.slice("#/functions/".length);
+    return catalog?.functions?.[fnName] ?? null;
+  }
+  if (ref === "catalog.json#/$defs/anyComponent") {
+    return catalog?.$defs?.anyComponent ?? null;
+  }
+  if (ref === "catalog.json#/$defs/anyFunction") {
+    return catalog?.$defs?.anyFunction ?? null;
+  }
+  return null;
+}
+
+/**
+ * Checks at catalog registration time that a JSON Schema node uses ONLY the supported
+ * zero-codegen interpreter subset and resolvable local/common `$ref`s (ADR-068 O2 (c)).
+ */
+export function validateSupportedSchemaSubset(
+  rawSchema: unknown,
+  catalog: CatalogDefinition,
+  pointer: string,
+  errors: AdmissionError[],
+  depth = 0,
+  rootSchema?: JsonSchema,
+): void {
+  if (depth > 64) {
+    errors.push({
+      code: "schema_invalid",
+      pointer,
+      message: "Catalog schema nesting exceeds supported depth limit",
+    });
+    return;
+  }
+  if (typeof rawSchema === "boolean") {
+    return;
+  }
+  if (!isPlainObject(rawSchema)) {
+    errors.push({
+      code: "schema_invalid",
+      pointer,
+      message: "Schema node must be an object or boolean",
+    });
+    return;
+  }
+  const effectiveRoot = rootSchema ?? (rawSchema as unknown as JsonSchema);
+
+  for (const key of Object.keys(rawSchema)) {
+    if (!SUPPORTED_SCHEMA_KEYWORDS.has(key)) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, key),
+        message: `Unsupported JSON Schema keyword "${key}" in gen-ui supported subset`,
+      });
+    }
+  }
+
+  if (rawSchema.$ref !== undefined) {
+    if (
+      typeof rawSchema.$ref !== "string" ||
+      resolveSchemaRef(rawSchema.$ref, catalog, effectiveRoot) === null
+    ) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "$ref"),
+        message: `Unsupported or unresolved $ref "${String(rawSchema.$ref)}"`,
+      });
+    }
+  }
+
+  if (rawSchema.type !== undefined) {
+    const types = Array.isArray(rawSchema.type) ? rawSchema.type : [rawSchema.type];
+    if (types.length === 0 || types.some((t) => typeof t !== "string" || !VALID_JSON_TYPES.has(t))) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "type"),
+        message: `Invalid JSON Schema type ${JSON.stringify(rawSchema.type)}`,
+      });
+    }
+  }
+
+  if (rawSchema.pattern !== undefined) {
+    if (typeof rawSchema.pattern !== "string" || compileUnicodeRegex(rawSchema.pattern) === null) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "pattern"),
+        message: `Invalid regular expression pattern "${String(rawSchema.pattern)}"`,
+      });
+    }
+  }
+
+  if (rawSchema.properties !== undefined) {
+    if (!isPlainObject(rawSchema.properties)) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "properties"),
+        message: "properties must be an object",
+      });
+    } else {
+      for (const [k, child] of Object.entries(rawSchema.properties)) {
+        validateSupportedSchemaSubset(
+          child,
+          catalog,
+          joinPointer(joinPointer(pointer, "properties"), k),
+          errors,
+          depth + 1,
+          effectiveRoot,
+        );
+      }
+    }
+  }
+
+  if (rawSchema.patternProperties !== undefined) {
+    if (!isPlainObject(rawSchema.patternProperties)) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "patternProperties"),
+        message: "patternProperties must be an object",
+      });
+    } else {
+      for (const [pat, child] of Object.entries(rawSchema.patternProperties)) {
+        const patPtr = joinPointer(joinPointer(pointer, "patternProperties"), pat);
+        if (compileUnicodeRegex(pat) === null) {
+          errors.push({
+            code: "schema_invalid",
+            pointer: patPtr,
+            message: `Invalid patternProperties regex "${pat}"`,
+          });
+        } else {
+          validateSupportedSchemaSubset(child, catalog, patPtr, errors, depth + 1, effectiveRoot);
+        }
+      }
+    }
+  }
+
+  if (rawSchema.additionalProperties !== undefined && typeof rawSchema.additionalProperties !== "boolean") {
+    validateSupportedSchemaSubset(
+      rawSchema.additionalProperties,
+      catalog,
+      joinPointer(pointer, "additionalProperties"),
+      errors,
+      depth + 1,
+      effectiveRoot,
+    );
+  }
+
+  if (rawSchema.unevaluatedProperties !== undefined && typeof rawSchema.unevaluatedProperties !== "boolean") {
+    validateSupportedSchemaSubset(
+      rawSchema.unevaluatedProperties,
+      catalog,
+      joinPointer(pointer, "unevaluatedProperties"),
+      errors,
+      depth + 1,
+      effectiveRoot,
+    );
+  }
+
+  for (const singleKey of ["items", "contains", "not", "if", "then", "else", "propertyNames"] as const) {
+    if (rawSchema[singleKey] !== undefined) {
+      validateSupportedSchemaSubset(
+        rawSchema[singleKey],
+        catalog,
+        joinPointer(pointer, singleKey),
+        errors,
+        depth + 1,
+        effectiveRoot,
+      );
+    }
+  }
+
+  for (const listKey of ["oneOf", "anyOf", "allOf"] as const) {
+    const branches = rawSchema[listKey];
+    if (branches !== undefined) {
+      if (!Array.isArray(branches) || branches.length === 0) {
+        errors.push({
+          code: "schema_invalid",
+          pointer: joinPointer(pointer, listKey),
+          message: `${listKey} must be a non-empty array`,
+        });
+      } else {
+        for (let i = 0; i < branches.length; i += 1) {
+          validateSupportedSchemaSubset(
+            branches[i],
+            catalog,
+            joinPointer(joinPointer(pointer, listKey), i),
+            errors,
+            depth + 1,
+            effectiveRoot,
+          );
+        }
+      }
+    }
+  }
+
+  if (rawSchema.$defs !== undefined) {
+    if (!isPlainObject(rawSchema.$defs)) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: joinPointer(pointer, "$defs"),
+        message: "$defs must be an object",
+      });
+    } else {
+      for (const [k, def] of Object.entries(rawSchema.$defs)) {
+        validateSupportedSchemaSubset(
+          def,
+          catalog,
+          joinPointer(joinPointer(pointer, "$defs"), k),
+          errors,
+          depth + 1,
+          effectiveRoot,
+        );
+      }
+    }
+  }
+}
+
+export function jsonDeepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, idx) => jsonDeepEqual(v, b[idx]));
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && jsonDeepEqual(a[k], b[k]));
+  }
+  return false;
+}
+
+function matchesSingleType(value: unknown, expected: string): boolean {
+  switch (expected) {
+    case "string":
+      return typeof value === "string";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "null":
+      return value === null;
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return isPlainObject(value);
+    default:
+      return false;
+  }
+}
+
+function isValidIsoDate(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= days[month - 1]!;
+}
+
+function isValidIsoTime(value: string): boolean {
+  const m = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/.exec(value);
+  if (!m) return false;
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  const second = Number(m[3]);
+  if (hour > 23 || minute > 59 || second > 60) return false;
+  if (m[5] !== undefined && m[6] !== undefined) {
+    if (Number(m[5]) > 23 || Number(m[6]) > 59) return false;
+  }
+  return true;
+}
+
+function isValidFormat(value: string, format: string): boolean {
+  switch (format) {
+    case "date":
+      return isValidIsoDate(value);
+    case "time":
+      return isValidIsoTime(value);
+    case "date-time": {
+      const idx = value.search(/[Tt ]/);
+      if (idx < 0) return false;
+      return isValidIsoDate(value.slice(0, idx)) && isValidIsoTime(value.slice(idx + 1));
+    }
+    case "uri":
+      return /^[A-Za-z][A-Za-z0-9+.-]*:[^\s]*$/.test(value);
+    case "email":
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+    default:
+      return true;
+  }
+}
+
+interface EvalResult {
+  readonly errors: AdmissionError[];
+  readonly evaluatedProps: Set<string>;
+}
+
+function evalSchema(
+  value: unknown,
+  schema: JsonSchema | boolean,
+  catalog: CatalogDefinition | undefined,
+  pointer: string,
+  extraAllowedObjectKeys?: ReadonlySet<string>,
+  depth = 0,
+  rootSchema?: JsonSchema,
+): EvalResult {
+  const evaluatedProps = new Set<string>();
+  if (depth > 80) {
+    return {
+      errors: [{ code: "schema_invalid", pointer, message: "Schema evaluation depth exceeded" }],
+      evaluatedProps,
+    };
+  }
+  if (typeof schema === "boolean") {
+    return {
+      errors: schema ? [] : [{ code: "schema_invalid", pointer, message: "Value rejected by false schema" }],
+      evaluatedProps,
+    };
+  }
+  const effectiveRoot = rootSchema ?? schema;
+
+  const errors: AdmissionError[] = [];
+
+  if (schema.$ref !== undefined) {
+    const resolved = resolveSchemaRef(schema.$ref, catalog, effectiveRoot);
+    if (!resolved) {
+      return {
+        errors: [{ code: "schema_invalid", pointer, message: `Unresolved $ref "${schema.$ref}"` }],
+        evaluatedProps,
+      };
+    }
+    const sub = evalSchema(
+      value,
+      resolved,
+      catalog,
+      pointer,
+      extraAllowedObjectKeys,
+      depth + 1,
+      effectiveRoot,
+    );
+    errors.push(...sub.errors);
+    for (const k of sub.evaluatedProps) evaluatedProps.add(k);
+  }
+
+  if (schema.not !== undefined) {
+    const sub = evalSchema(value, schema.not, catalog, pointer, undefined, depth + 1, effectiveRoot);
+    if (sub.errors.length === 0) {
+      errors.push({ code: "schema_invalid", pointer, message: "Value matched forbidden 'not' schema" });
+    }
+  }
+
+  if (schema.allOf !== undefined) {
+    for (const branch of schema.allOf) {
+      const sub = evalSchema(
+        value,
+        branch,
+        catalog,
+        pointer,
+        extraAllowedObjectKeys,
+        depth + 1,
+        effectiveRoot,
+      );
+      errors.push(...sub.errors);
+      for (const k of sub.evaluatedProps) evaluatedProps.add(k);
+    }
+  }
+
+  if (schema.oneOf !== undefined) {
+    const matched: EvalResult[] = [];
+    for (const branch of schema.oneOf) {
+      const sub = evalSchema(value, branch, catalog, pointer, undefined, depth + 1, effectiveRoot);
+      if (sub.errors.length === 0) matched.push(sub);
+    }
+    if (matched.length !== 1) {
+      errors.push({
+        code: "schema_invalid",
+        pointer,
+        message: `Value matched ${matched.length} branches of oneOf (expected exactly 1)`,
+      });
+    } else {
+      for (const k of matched[0]!.evaluatedProps) evaluatedProps.add(k);
+    }
+  }
+
+  if (schema.anyOf !== undefined) {
+    const matched: EvalResult[] = [];
+    for (const branch of schema.anyOf) {
+      const sub = evalSchema(value, branch, catalog, pointer, undefined, depth + 1, effectiveRoot);
+      if (sub.errors.length === 0) matched.push(sub);
+    }
+    if (matched.length === 0) {
+      errors.push({ code: "schema_invalid", pointer, message: "Value matched no branch of anyOf" });
+    } else {
+      for (const m of matched) {
+        for (const k of m.evaluatedProps) evaluatedProps.add(k);
+      }
+    }
+  }
+
+  if (schema.if !== undefined) {
+    const ifRes = evalSchema(value, schema.if, catalog, pointer, undefined, depth + 1, effectiveRoot);
+    if (ifRes.errors.length === 0) {
+      for (const k of ifRes.evaluatedProps) evaluatedProps.add(k);
+      if (schema.then !== undefined) {
+        const thenRes = evalSchema(
+          value,
+          schema.then,
+          catalog,
+          pointer,
+          extraAllowedObjectKeys,
+          depth + 1,
+          effectiveRoot,
+        );
+        errors.push(...thenRes.errors);
+        for (const k of thenRes.evaluatedProps) evaluatedProps.add(k);
+      }
+    } else if (schema.else !== undefined) {
+      const elseRes = evalSchema(
+        value,
+        schema.else,
+        catalog,
+        pointer,
+        extraAllowedObjectKeys,
+        depth + 1,
+        effectiveRoot,
+      );
+      errors.push(...elseRes.errors);
+      for (const k of elseRes.evaluatedProps) evaluatedProps.add(k);
+    }
+  }
+
+  if (schema.const !== undefined && !jsonDeepEqual(value, schema.const)) {
+    errors.push({
+      code: "schema_invalid",
+      pointer,
+      message: `Expected const ${JSON.stringify(schema.const)}`,
+    });
+  }
+
+  if (schema.enum !== undefined && !schema.enum.some((item) => jsonDeepEqual(value, item))) {
+    errors.push({
+      code: "schema_invalid",
+      pointer,
+      message: `Expected one of ${JSON.stringify(schema.enum)}`,
+    });
+  }
+
+  if (schema.type !== undefined) {
+    const allowedTypes = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (!allowedTypes.some((t) => matchesSingleType(value, t))) {
+      errors.push({
+        code: "schema_invalid",
+        pointer,
+        message: `Expected type ${Array.isArray(schema.type) ? schema.type.join(" | ") : schema.type} at "${pointer || "/"}"`,
+      });
+      return { errors, evaluatedProps };
+    }
+  }
+
+  if (typeof value === "string") {
+    if (schema.minLength !== undefined || schema.maxLength !== undefined) {
+      const cpLen = [...value].length;
+      if (schema.minLength !== undefined && cpLen < schema.minLength) {
+        errors.push({
+          code: "schema_invalid",
+          pointer,
+          message: `String shorter than minLength ${schema.minLength}`,
+        });
+      }
+      if (schema.maxLength !== undefined && cpLen > schema.maxLength) {
+        errors.push({
+          code: "schema_invalid",
+          pointer,
+          message: `String longer than maxLength ${schema.maxLength}`,
+        });
+      }
+    }
+    if (schema.pattern !== undefined) {
+      const re = compileUnicodeRegex(schema.pattern);
+      if (!re || !re.test(value)) {
+        errors.push({
+          code: "schema_invalid",
+          pointer,
+          message: `String does not match pattern ${schema.pattern}`,
+        });
+      }
+    }
+    if (schema.format !== undefined && !isValidFormat(value, schema.format)) {
+      errors.push({
+        code: "schema_invalid",
+        pointer,
+        message: `String does not satisfy format "${schema.format}"`,
+      });
+    }
+  }
+
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      errors.push({ code: "schema_invalid", pointer, message: `Number ${value} < minimum ${schema.minimum}` });
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      errors.push({ code: "schema_invalid", pointer, message: `Number ${value} > maximum ${schema.maximum}` });
+    }
+    if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) {
+      errors.push({
+        code: "schema_invalid",
+        pointer,
+        message: `Number ${value} <= exclusiveMinimum ${schema.exclusiveMinimum}`,
+      });
+    }
+    if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) {
+      errors.push({
+        code: "schema_invalid",
+        pointer,
+        message: `Number ${value} >= exclusiveMaximum ${schema.exclusiveMaximum}`,
+      });
+    }
+    if (schema.multipleOf !== undefined && schema.multipleOf > 0) {
+      const ratio = value / schema.multipleOf;
+      if (Math.abs(ratio - Math.round(ratio)) > 1e-9) {
+        errors.push({
+          code: "schema_invalid",
+          pointer,
+          message: `Number ${value} is not a multiple of ${schema.multipleOf}`,
+        });
+      }
+    }
+  }
+
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      errors.push({
+        code: "schema_invalid",
+        pointer,
+        message: `Array shorter than minItems ${schema.minItems}`,
+      });
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      errors.push({
+        code: "schema_invalid",
+        pointer,
+        message: `Array longer than maxItems ${schema.maxItems}`,
+      });
+    }
+    if (schema.uniqueItems) {
+      for (let i = 0; i < value.length; i += 1) {
+        for (let j = i + 1; j < value.length; j += 1) {
+          if (jsonDeepEqual(value[i], value[j])) {
+            errors.push({
+              code: "schema_invalid",
+              pointer: joinPointer(pointer, j),
+              message: "Array items must be unique",
+            });
+            break;
+          }
+        }
+      }
+    }
+    if (schema.items !== undefined) {
+      for (let i = 0; i < value.length; i += 1) {
+        const itemRes = evalSchema(
+          value[i],
+          schema.items,
+          catalog,
+          joinPointer(pointer, i),
+          undefined,
+          depth + 1,
+          effectiveRoot,
+        );
+        errors.push(...itemRes.errors);
+      }
+    }
+    if (schema.contains !== undefined) {
+      const anyHit = value.some(
+        (item, idx) =>
+          evalSchema(
+            item,
+            schema.contains!,
+            catalog,
+            joinPointer(pointer, idx),
+            undefined,
+            depth + 1,
+            effectiveRoot,
+          ).errors.length === 0,
+      );
+      if (!anyHit) {
+        errors.push({
+          code: "schema_invalid",
+          pointer,
+          message: "Array contains no item matching 'contains' schema",
+        });
+      }
+    }
+  }
+
+  if (isPlainObject(value)) {
+    const keys = Object.keys(value);
+    if (schema.minProperties !== undefined && keys.length < schema.minProperties) {
+      errors.push({
+        code: "schema_invalid",
+        pointer,
+        message: `Object has fewer than ${schema.minProperties} properties`,
+      });
+    }
+    if (schema.maxProperties !== undefined && keys.length > schema.maxProperties) {
+      errors.push({
+        code: "schema_invalid",
+        pointer,
+        message: `Object has more than ${schema.maxProperties} properties`,
+      });
+    }
+
+    if (schema.required !== undefined) {
+      for (const reqKey of schema.required) {
+        if (!Object.hasOwn(value, reqKey)) {
+          errors.push({
+            code: "schema_invalid",
+            pointer: joinPointer(pointer, reqKey),
+            message: `Missing required property "${reqKey}"`,
+          });
+        }
+      }
+    }
+
+    if (schema.propertyNames !== undefined) {
+      for (const key of keys) {
+        const pnRes = evalSchema(
+          key,
+          schema.propertyNames,
+          catalog,
+          joinPointer(pointer, key),
+          undefined,
+          depth + 1,
+          effectiveRoot,
+        );
+        errors.push(...pnRes.errors);
+      }
+    }
+
+    const props = schema.properties ?? {};
+    const patEntries = schema.patternProperties
+      ? Object.entries(schema.patternProperties).map(([p, s]) => [compileUnicodeRegex(p), s] as const)
+      : [];
+
+    for (const key of keys) {
+      const propVal = value[key];
+      const propPtr = joinPointer(pointer, key);
+      let matchedHere = false;
+
+      if (Object.hasOwn(props, key)) {
+        matchedHere = true;
+        evaluatedProps.add(key);
+        const sub = evalSchema(propVal, props[key]!, catalog, propPtr, undefined, depth + 1, effectiveRoot);
+        errors.push(...sub.errors);
+      }
+
+      for (const [re, patSchema] of patEntries) {
+        if (re && re.test(key)) {
+          matchedHere = true;
+          evaluatedProps.add(key);
+          const sub = evalSchema(propVal, patSchema, catalog, propPtr, undefined, depth + 1, effectiveRoot);
+          errors.push(...sub.errors);
+        }
+      }
+
+      if (!matchedHere) {
+        if (extraAllowedObjectKeys?.has(key)) {
+          evaluatedProps.add(key);
+          continue;
+        }
+        if (schema.additionalProperties === false) {
+          errors.push({
+            code: "schema_invalid",
+            pointer: propPtr,
+            message: `Unexpected property "${key}"`,
+          });
+        } else if (schema.additionalProperties !== undefined && schema.additionalProperties !== true) {
+          evaluatedProps.add(key);
+          const sub = evalSchema(
+            propVal,
+            schema.additionalProperties,
+            catalog,
+            propPtr,
+            undefined,
+            depth + 1,
+            effectiveRoot,
+          );
+          errors.push(...sub.errors);
+        } else if (schema.additionalProperties === true) {
+          evaluatedProps.add(key);
+        }
+      }
+    }
+
+    if (schema.unevaluatedProperties !== undefined) {
+      for (const key of keys) {
+        if (evaluatedProps.has(key) || extraAllowedObjectKeys?.has(key)) continue;
+        const propPtr = joinPointer(pointer, key);
+        if (schema.unevaluatedProperties === false) {
+          errors.push({
+            code: "schema_invalid",
+            pointer: propPtr,
+            message: `Unexpected property "${key}"`,
+          });
+        } else if (schema.unevaluatedProperties !== true) {
+          evaluatedProps.add(key);
+          const sub = evalSchema(
+            value[key],
+            schema.unevaluatedProperties,
+            catalog,
+            propPtr,
+            undefined,
+            depth + 1,
+            effectiveRoot,
+          );
+          errors.push(...sub.errors);
+        }
+      }
+    }
+  }
+
+  return { errors, evaluatedProps };
+}
+
+/**
+ * Pure zero-codegen JSON Schema Draft 2020-12 subset interpreter (ADR-068 O2 (c)).
+ * Identical across Node, Bun, workerd and QuickJS, returning RFC 6901 JSON Pointer errors.
+ */
+export function validateValueAgainstSchema(
+  value: unknown,
+  schema: JsonSchema,
+  catalog?: CatalogDefinition,
+  pointer = "",
+  extraAllowedObjectKeys?: ReadonlySet<string>,
+): AdmissionError[] {
+  return evalSchema(value, schema, catalog, pointer, extraAllowedObjectKeys, 0, schema).errors;
+}
+
+/**
+ * Evaluates a value directly against an A2UI v1.0 `common_types.json` `$defs` definition.
+ */
+export function validateCommonType(
+  definitionName: CommonTypeName,
+  value: unknown,
+  options: { readonly catalog?: CatalogDefinition; readonly pointer?: string } = {},
+): AdmissionError[] {
+  const schema = BUILTIN_COMMON_DEFS[definitionName];
+  if (!schema) {
+    return [
+      {
+        code: "schema_invalid",
+        pointer: options.pointer ?? "",
+        message: `Unknown A2UI v1.0 common type definition "${String(definitionName)}"`,
+      },
+    ];
+  }
+  return validateValueAgainstSchema(value, schema, options.catalog, options.pointer ?? "");
+}
+
+/**
+ * Collects all effective property schemas and required keys declared by a component schema
+ * across its top-level `properties` and `allOf` branches.
+ */
+export function collectEffectiveProperties(
+  schema: JsonSchema,
+  catalog?: CatalogDefinition,
+  seen = new Set<JsonSchema>(),
+): { properties: Record<string, JsonSchema>; required: Set<string> } {
+  const properties: Record<string, JsonSchema> = {};
+  const required = new Set<string>();
+  if (seen.has(schema)) return { properties, required };
+  seen.add(schema);
+
+  if (schema.$ref) {
+    const target = resolveSchemaRef(schema.$ref, catalog);
+    if (target) {
+      const sub = collectEffectiveProperties(target, catalog, seen);
+      Object.assign(properties, sub.properties);
+      for (const r of sub.required) required.add(r);
+    }
+  }
+  if (schema.allOf) {
+    for (const branch of schema.allOf) {
+      const sub = collectEffectiveProperties(branch, catalog, seen);
+      Object.assign(properties, sub.properties);
+      for (const r of sub.required) required.add(r);
+    }
+  }
+  if (schema.properties) {
+    Object.assign(properties, schema.properties);
+  }
+  if (schema.required) {
+    for (const r of schema.required) required.add(r);
+  }
+  return { properties, required };
+}
