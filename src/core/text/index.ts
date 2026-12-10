@@ -45,8 +45,9 @@ export function textFormatOf(componentDefinition: unknown, prop: string): TextFo
   if (formats === undefined) return "plain";
   const table = readRecord(formats);
   if (!table) throw new Error(`${GENUI_EXTENSION_KEY}.textFormat must be an object keyed by prop name`);
+  // Own properties only: a prop named like an Object.prototype member is undeclared, not inherited.
+  if (!Object.prototype.hasOwnProperty.call(table, prop)) return "plain";
   const value = table[prop];
-  if (value === undefined) return "plain";
   if (value !== "markdown-subset") {
     throw new Error(`${GENUI_EXTENSION_KEY}.textFormat.${prop} must be "markdown-subset", got ${JSON.stringify(value)}`);
   }

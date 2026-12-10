@@ -102,6 +102,7 @@ describe("model-text parser (src/core/text)", () => {
     expect(textFormatOf({}, "text")).toBe("plain");
     expect(textFormatOf(def({ text: "markdown-subset" }), "text")).toBe("markdown-subset");
     expect(textFormatOf(def({ text: "markdown-subset" }), "title")).toBe("plain");
+    expect(textFormatOf(def({ text: "markdown-subset" }), "constructor")).toBe("plain");
     expect(() => textFormatOf(def({ text: "html" }), "text")).toThrow();
   });
 });
