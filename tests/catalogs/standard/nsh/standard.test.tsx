@@ -47,9 +47,9 @@ const ONE_OF_EACH: Readonly<Record<string, string>> = {
 
 /** Model-written text that holds a number, one per data-display component. */
 const MODEL_NUMBERS = [
-  "text:Annual revenue rose 12%.", // Narrative
-  "text:Margin was 41.5% in the period.", // Text
-  "text:Costs grew 9%.", // Callout
+  "id:a2ui-cat-nar_ann >> text:12%", // Narrative, inside strong
+  "id:a2ui-cat-txt >> text:41.5%", // Text, inside a code span
+  "id:a2ui-cat-cal >> text:9%", // Callout, inside emphasis
   "text:88.2", // Table cell
   "text:1200", // KeyValue value
   "text:125.5", // MetricTile value
@@ -116,6 +116,14 @@ describe("standard catalog in nsh test (light and dark)", () => {
     await app.press("id:a2ui-aud1-aud-play");
     const opened = app.audio().filter((call) => call.command === "open").map((call) => call.src);
     expect(opened).toEqual(["https://example.org/briefing-r1.mp3", "https://example.org/briefing-r2.mp3"]);
+  });
+
+  test("Text, Narrative and Callout body text renders as markdown-subset", async () => {
+    const app = await openScene("catalog", "light");
+    for (const shown of ["Annual revenue rose 12%.", "Margin was 41.5% in the period.", "Costs grew 9%."]) {
+      expect([shown, app.shows(`text:${shown}`)]).toEqual([shown, true]);
+    }
+    expect(app.texts().filter((t) => /[*`]/.test(t))).toEqual([]);
   });
 
   test("visibleWhen follows the FilterBar through the selector", async () => {
