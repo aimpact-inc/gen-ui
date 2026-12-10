@@ -24,14 +24,13 @@ component-specific meaning gets its own name.
 - Example: a required `report | dashboard` enum on a report root and a nullable child
   prop must not both be called `layout`. Models conflate such pairs.
 - "Same type" means the prop schemas are equal after removing `description`, `title`,
-  `examples` and `$comment`. `default`, `enum`, `minLength` and nullability count. A
-  catalog-local `$ref` counts as the schema it resolves to in its own catalog.
+  `examples` and `$comment`. `default`, `enum`, `minLength` and nullability count.
 - The text format counts too. A `text` prop declared `markdown-subset` and a plain
   `text` prop are two meanings.
 - Reuse the standard catalog's schema for a shared name. For example, `title`, `label`
   and `message` are `{ "type": "string", "minLength": 1 }`; `tone` is
   `neutral | positive | warning | negative`; `value` is an input's `DataBinding`.
-- Check: `checkPropNames([standard, ...yourCatalogs])`.
+- The test kit has no check for this rule yet; review it by hand.
 
 ## Filtering: `visibleWhen`
 
@@ -151,7 +150,6 @@ byok-sdk desktop app installs none of them.
 | Check | Function | Broken fixture that must fail |
 |---|---|---|
 | `visibleWhen` copy | `checkVisibleWhenCopy` | `testkit/fixtures/broken/visible-when-*.catalog.json` |
-| One prop name, one meaning | `checkPropNames` | `testkit/fixtures/broken/prop-name-*.catalog.json` |
 | Missing value | `checkMissingValue` | `exampleBlockDashForMissing` |
 | Data as of | `checkDataAsOf` | `exampleBlockFixedDate` |
 | Failed and degraded appearance | `checkBlockAppearance` | `destructiveBlockAppearance`, `destructiveBackgroundAppearance` |

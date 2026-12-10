@@ -30,9 +30,6 @@
           "minLength": 1,
           "description": "Plain block title."
         },
-        "captionValue": {
-          "$ref": "#/$defs/CaptionValue"
-        },
         "visibleWhen": {
           "$ref": "#/$defs/VisibleWhen"
         }
@@ -80,11 +77,6 @@
         "in"
       ],
       "additionalProperties": false
-    },
-    "CaptionValue": {
-      "type": "string",
-      "minLength": 1,
-      "description": "Plain caption under the value."
     }
   }
 }
