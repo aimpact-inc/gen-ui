@@ -357,6 +357,101 @@ export function runHostlessAndTestkitSuite(
     parityLog.push(`hl:reserved_binding=>${badBinding.errors[0]!.code}@${badBinding.errors[0]!.pointer}`);
   });
 
+  runCase("hostless.enforces_agent_rpc_caller_role_outer_and_nested", () => {
+    const { wrapped, spy } = makeHostless();
+    // Basic-catalog formatString defaults to allowedCallers="rendererOnly"; agent RPC must reject.
+    const badOuter = wrapped.process([
+      {
+        version: "1.0",
+        callRendererFunction: {
+          functionCallId: "rpc_1",
+          callFunction: {
+            "@call": "formatString",
+            catalogId: BASIC_ID,
+            args: { value: "hello" },
+          },
+        },
+      },
+    ]);
+    assert(!badOuter.ok && !badOuter.admitted, "callRendererFunction targeting rendererOnly formatString must reject");
+    assert(spy.calls.length === 0, "target.process must not be called for rendererOnly agent RPC");
+    parityLog.push(`hl:rpc_renderer_only=>${badOuter.errors[0]!.code}@${badOuter.errors[0]!.pointer}`);
+
+    // Nested static rendererOnly call inside an agent-allowed RPC call must also reject.
+    const rpcCatalog: CatalogDefinition = {
+      catalogId: "test/rpc-roles/v1",
+      protocolVersion: "1.0",
+      components: {},
+      functions: {
+        agentPing: {
+          type: "object",
+          returnType: "string",
+          allowedCallers: "agentOnly",
+          properties: {
+            "@call": { const: "agentPing" },
+            args: {
+              type: "object",
+              properties: { msg: { $ref: "common_types.json#/$defs/DynamicString" } },
+              additionalProperties: false,
+            },
+          },
+          required: ["@call"],
+        },
+        sharedHelper: {
+          type: "object",
+          returnType: "string",
+          allowedCallers: "rendererOrAgent",
+          properties: {
+            "@call": { const: "sharedHelper" },
+            args: { type: "object", additionalProperties: false },
+          },
+          required: ["@call"],
+        },
+      },
+    };
+    const roleSpy = createSpyTarget();
+    const roleWrapped = createHostlessRuntime(roleSpy.target, {
+      catalogs: [fixtures.basicCatalog, rpcCatalog],
+    });
+    const badNested = roleWrapped.process([
+      {
+        version: "1.0",
+        callRendererFunction: {
+          functionCallId: "rpc_2",
+          callFunction: {
+            "@call": "agentPing",
+            catalogId: rpcCatalog.catalogId,
+            args: {
+              msg: { "@call": "formatString", catalogId: BASIC_ID, args: { value: "nested" } },
+            },
+          },
+        },
+      },
+    ]);
+    assert(!badNested.ok && !badNested.admitted, "nested rendererOnly call inside agent RPC must reject");
+    assert(roleSpy.calls.length === 0, "target.process must not be called for nested rendererOnly call");
+    parityLog.push(`hl:rpc_nested_renderer_only=>${badNested.errors[0]!.code}@${badNested.errors[0]!.pointer}`);
+
+    const okAgent = roleWrapped.process([
+      {
+        version: "1.0",
+        callRendererFunction: {
+          functionCallId: "rpc_3",
+          callFunction: {
+            "@call": "agentPing",
+            catalogId: rpcCatalog.catalogId,
+            args: {
+              msg: { "@call": "sharedHelper", catalogId: rpcCatalog.catalogId, args: {} },
+            },
+          },
+        },
+      },
+    ]);
+    assert(okAgent.ok && okAgent.admitted, `agentOnly + nested rendererOrAgent RPC should pass: ${JSON.stringify(okAgent)}`);
+    assert(roleSpy.calls.length === 1, "valid agent RPC should forward to target");
+    parityLog.push("hl:rpc_agent_ok=>ok");
+  });
+
   runCase("testkit.registration.accepts_valid_catalogs_and_rejects_broken_d31", () => {
     for (const [label, doc] of [
       ["standard", fixtures.standardCatalog],

@@ -246,6 +246,29 @@ export function runHostlessSurfaceRuntimeSuite(
     parityLog.push(`hlrt:reserved_path=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
   });
 
+  runCase("hostless.surface_runtime.rejects_renderer_only_agent_rpc_before_mount", () => {
+    const { hostless, diagnostics } = makeSession();
+    const res = hostless.process([
+      {
+        version: "1.0",
+        callRendererFunction: {
+          functionCallId: "rt_rpc_1",
+          callFunction: {
+            "@call": "formatString",
+            catalogId: BASIC_ID,
+            args: { value: "hello" },
+          },
+        },
+      },
+    ]);
+    assert(!res.ok && !res.admitted, "rendererOnly formatString via callRendererFunction must reject before forwarding");
+    assert(
+      diagnostics.some((d) => d.kind === "a2ui_error" && d.code === "schema_invalid"),
+      "expected schema_invalid diagnostic for rendererOnly agent RPC",
+    );
+    parityLog.push(`hlrt:rpc_renderer_only=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+  });
+
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   return {

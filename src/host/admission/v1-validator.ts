@@ -145,11 +145,13 @@ function validateEnvelopeMetadata(
   }
 }
 
+export type FunctionCallerRole = "renderer" | "agent";
+
 export interface ValidateFunctionCallOptions {
   readonly catalogs: ReadonlyMap<string, RegisteredCatalog>;
   readonly surfaceDefaultCatalogId?: string;
   readonly allowUnknownElements: boolean;
-  readonly allowAgentOnly: boolean;
+  readonly callerRole: FunctionCallerRole;
   readonly surfaceId?: string;
 }
 
@@ -164,7 +166,7 @@ export function validateV1FunctionCall(
   options: ValidateFunctionCallOptions,
   errors: A2uiMessageValidationError[],
 ): void {
-  const { catalogs, surfaceDefaultCatalogId, allowUnknownElements, allowAgentOnly, surfaceId } =
+  const { catalogs, surfaceDefaultCatalogId, allowUnknownElements, callerRole, surfaceId } =
     options;
 
   for (const k of Object.keys(call)) {
@@ -342,13 +344,22 @@ export function validateV1FunctionCall(
       );
     }
   } else {
-    if (!allowAgentOnly && fnDef.allowedCallers === "agentOnly") {
+    if (callerRole === "renderer" && fnDef.allowedCallers === "agentOnly") {
       errors.push(
         makeError({
           code: "schema_invalid",
           surfaceId,
           pointer,
           message: `Function '${rawName}' cannot be called by renderer (allowedCallers is agentOnly)`,
+        }),
+      );
+    } else if (callerRole === "agent" && fnDef.allowedCallers === "rendererOnly") {
+      errors.push(
+        makeError({
+          code: "schema_invalid",
+          surfaceId,
+          pointer,
+          message: `Function '${rawName}' cannot be called by agent (allowedCallers is rendererOnly)`,
         }),
       );
     }
@@ -589,7 +600,7 @@ export function validateV1Component(
     catalogs: options.catalogs,
     surfaceDefaultCatalogId: options.surfaceDefaultCatalogId,
     allowUnknownElements: cfg.allowUnknownElements,
-    allowAgentOnly: false,
+    callerRole: "renderer",
     surfaceId,
   };
 
@@ -1367,7 +1378,7 @@ export class A2uiV1MessageValidator {
       {
         catalogs: this.#catalogs,
         allowUnknownElements: cfg.allowUnknownElements ?? false,
-        allowAgentOnly: true,
+        callerRole: "agent",
         surfaceId: typeof body.surfaceId === "string" ? body.surfaceId : undefined,
       },
       errors,
