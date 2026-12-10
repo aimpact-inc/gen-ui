@@ -77,6 +77,17 @@ describe("model-text parser (src/core/text)", () => {
     expect(parsed.document.blocks).toEqual([{ type: "paragraph", content: [{ type: "text", text: source }] }]);
   });
 
+  test("fences, thematic breaks and setext underlines stay literal, never code, a list or a heading", () => {
+    const fence = "```js\nconst x = 1;\n```";
+    expect(accepted(fence).document.blocks).toEqual([{ type: "paragraph", content: [{ type: "text", text: fence }] }]);
+    expect(accepted("- - -").document.blocks).toEqual([{ type: "paragraph", content: [{ type: "text", text: "- - -" }] }]);
+    expect(accepted("Title\n---").plainText).toBe("Title\n\n---");
+    expect(accepted("Title\n===").plainText).toBe("Title\n\n===");
+    // Text inside a literal fence has no code exemption, backticks included.
+    expect(md("```html\n<br>\n```")).toEqual(rejectedAt(8));
+    expect(md("~~~\n`<b>`\n~~~")).toEqual(rejectedAt(5));
+  });
+
   test("raw HTML is rejected with text_markup at its source offset", () => {
     expect(md("ok <span>9</span>")).toEqual(rejectedAt(3));
     // A backtick cannot open a code span across paragraphs, so the tag between them is raw HTML.

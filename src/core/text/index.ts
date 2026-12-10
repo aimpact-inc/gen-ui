@@ -149,6 +149,10 @@ const HEADING = /^(#{2,4})( +)(.*?)(?: +#+ *)?$/;
 const BULLET = /^( {0,3})([-*+]) (.*)$/;
 const ORDERED = /^( {0,3})(\d{1,9})([.)]) (.*)$/;
 const MAX_LIST_DEPTH = 2;
+/** A line that opens a code fence (any info string; a backtick fence's info has no backtick). */
+const FENCE = /^ *(?:(`{3,})[^`]*|(~{3,}).*)$/;
+/** Thematic breaks (`---`, `* * *`, `___`) and setext underlines (`===`, `---`). */
+const BREAK_LINE = /^ *(?:([-*_])(?:[ \t]*\1){2,}|=+|-+)[ \t]*$/;
 
 interface ListMarker {
   readonly indent: number;
@@ -195,6 +199,19 @@ function parseBlocks(lines: readonly Line[], source: string): TextBlock[] {
       i += 1;
       continue;
     }
+    // Fences, thematic breaks and setext underlines are outside the subset: their lines stay literal text,
+    // never code, a list or a heading.
+    if (FENCE.test(line.text)) {
+      const end = fenceEnd(lines, i);
+      blocks.push(literalBlock(lines.slice(i, end).map((l) => lineSpan(l, 0, l.text.length)), source));
+      i = end;
+      continue;
+    }
+    if (BREAK_LINE.test(line.text)) {
+      blocks.push(literalBlock([trimmedLine(line)], source));
+      i += 1;
+      continue;
+    }
     const heading = HEADING.exec(line.text);
     if (heading) {
       const from = heading[1]!.length + heading[2]!.length;
@@ -210,12 +227,36 @@ function parseBlocks(lines: readonly Line[], source: string): TextBlock[] {
       continue;
     }
     const start = i;
-    while (i < lines.length && !isBlank(lines[i]!) && (i === start || (!HEADING.test(lines[i]!.text) && !isTopLevelMarker(lines[i]!)))) {
+    while (i < lines.length && !isBlank(lines[i]!) && (i === start || (!HEADING.test(lines[i]!.text) && !isTopLevelMarker(lines[i]!) && !isLiteralLine(lines[i]!)))) {
       i += 1;
     }
     blocks.push(paragraphOf(lines.slice(start, i).map(trimmedLine), source));
   }
   return blocks;
+}
+
+function isLiteralLine(line: Line): boolean {
+  return FENCE.test(line.text) || BREAK_LINE.test(line.text);
+}
+
+/** Index after the fence's closing line, or the end of the text when the fence is never closed. */
+function fenceEnd(lines: readonly Line[], from: number): number {
+  const open = FENCE.exec(lines[from]!.text)!;
+  const marker = open[1] ?? open[2]!;
+  const closing = new RegExp(`^ *${marker[0] === "`" ? "`" : "~"}{${marker.length},}[ \\t]*$`);
+  for (let i = from + 1; i < lines.length; i += 1) {
+    if (closing.test(lines[i]!.text)) return i + 1;
+  }
+  return lines.length;
+}
+
+/** Lines shown exactly as written in one text node; raw HTML in them is rejected, as no code span exempts it. */
+function literalBlock(lines: readonly LineSpan[], source: string): TextBlock {
+  const span = joinLines(lines);
+  span.text.split("").forEach((ch, i) => {
+    if (ch === "<" && isRawHtmlAt(source, span.at[i]!)) throw new RawHtml(span.at[i]!);
+  });
+  return { type: "paragraph", content: span.text.length > 0 ? [{ type: "text", text: span.text }] : [] };
 }
 
 function isTopLevelMarker(line: Line): boolean {
@@ -246,7 +287,7 @@ function parseList(
     const children: TextBlock[] = [];
     const textLines: LineSpan[] = [lineSpan(line, contentIndent, line.text.length)];
     i += 1;
-    while (i < lines.length && !isBlank(lines[i]!) && indentOf(lines[i]!.text) >= contentIndent) {
+    while (i < lines.length && !isBlank(lines[i]!) && !isLiteralLine(lines[i]!) && indentOf(lines[i]!.text) >= contentIndent) {
       const nested = depth < MAX_LIST_DEPTH ? listMarker(lines[i]!.text.slice(contentIndent)) : null;
       if (nested && nested.indent === 0) {
         if (textLines.length > 0) children.push(paragraphOf(textLines.splice(0), source));
