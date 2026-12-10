@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -64,7 +65,7 @@ jobs:
         run: npm run test:s0:workerd
 
   conformance:
-    name: A2UI Conformance (check_executed_cases.py)
+    name: A2UI v1.0 Conformance (a2ui@5086aa3)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -94,10 +95,43 @@ jobs:
           echo "$(dirname "$NSH_BIN")" >> "$GITHUB_PATH"
       - name: Install dependencies
         run: bun install
-      - name: Fetch pinned upstreams (a2ui@5086aa3, bazi@063e941)
-        run: npm run s0:setup
-      - name: Run A2UI adapter + accessibility conformance and check_executed_cases.py
-        run: npm run test:s0:conformance
+      - name: Run A2UI v1.0 conformance harness and check_executed_cases.py
+        id: run-conformance
+        run: |
+          log="$RUNNER_TEMP/conformance-run.log"
+          set +e
+          node conformance/run-conformance.mjs | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          record_dir="$(sed -n 's/^CONFORMANCE_RECORD_DIR=//p' "$log" | tail -n 1)"
+          if [ -z "$record_dir" ] || [ ! -d "$record_dir" ]; then
+            echo "::error::conformance/run-conformance.mjs did not print a valid CONFORMANCE_RECORD_DIR marker."
+            exit 1
+          fi
+          echo "record_dir=$record_dir" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Publish conformance summary
+        if: always()
+        env:
+          CONFORMANCE_RECORD_DIR: ${{ steps.run-conformance.outputs.record_dir }}
+        run: |
+          if [ -n "$CONFORMANCE_RECORD_DIR" ] && [ -f "$CONFORMANCE_RECORD_DIR/summary.md" ]; then
+            cat "$CONFORMANCE_RECORD_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload executed-case record artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a2ui-conformance-record
+          path: ${{ steps.run-conformance.outputs.record_dir }}
+          if-no-files-found: error
+      - name: Type check conformance harness (nsh check)
+        working-directory: conformance
+        run: nsh check
+      - name: Run conformance harness and negative skip-reason checks
+        env:
+          CONFORMANCE_RECORD_DIR: ${{ steps.run-conformance.outputs.record_dir }}
+        run: node tests/conformance/run-conformance-tests.mjs --record-dir "$CONFORMANCE_RECORD_DIR"
 
   nsh-test:
     name: Hardened nsh test (S0 gates, renderer revisions and lifecycle, O2)
@@ -197,7 +231,24 @@ jobs:
   s0-gates:
     name: ADR-068 S0 Gates
     needs: [host-node-bun-workerd, conformance, nsh-test]
+    if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: All ADR-068 D8 S0 gates passed
-        run: echo "All S0 gates passed on Node, Bun, workerd, A2UI conformance, and hardened nsh test."
+      - name: Require every S0 gate job to succeed
+        env:
+          HOST_RESULT: ${{ needs.host-node-bun-workerd.result }}
+          CONFORMANCE_RESULT: ${{ needs.conformance.result }}
+          NSH_TEST_RESULT: ${{ needs.nsh-test.result }}
+        run: |
+          for pair in \
+            "host-node-bun-workerd:${HOST_RESULT:-}" \
+            "conformance:${CONFORMANCE_RESULT:-}" \
+            "nsh-test:${NSH_TEST_RESULT:-}"; do
+            job="${pair%%:*}"
+            result="${pair#*:}"
+            if [ "$result" != "success" ]; then
+              echo "::error::S0 gate job '$job' ended with result '$result' (expected 'success')."
+              exit 1
+            fi
+          done
+          echo "All S0 gates passed on Node, Bun, workerd, A2UI conformance, and hardened nsh test."

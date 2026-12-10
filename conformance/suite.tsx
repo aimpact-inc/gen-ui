@@ -1,11 +1,13 @@
 import { describe, expect, open, test, type App } from "nsh/test";
-import casesBundle from "../../../node_modules/.gen-ui-conformance-manifest/cases-input.json";
 import {
+  LEGACY_BARE_MIXIN_KEYS,
+  UNSUPPORTED_CHECKS,
   deepEqual,
   matchWithWildcards,
   type AccessibilityTestCase,
   type AdapterTestCase,
   type AssertionOutcome,
+  type CapturedOutboundEnvelope,
   type ConformanceCaseReport,
   type ExpectedAccessibilityNode,
   type ExpectedViewNode,
@@ -48,12 +50,6 @@ interface AppStateSnapshot {
 }
 
 const VIEWPORT = { platform: "macos" as const, width: 1000, height: 900 };
-const AXE_UNSUPPORTED_REASON =
-  "DOM-only axe-core rule; native NSH has no browser DOM (ADR-068 D4)";
-const LIVE_REGION_UNSUPPORTED_REASON =
-  "NSH 0.9.0 test runner AccessibilityNode does not expose accessibilityLiveRegion; cannot be observed at rendered NSH boundary";
-const HIDDEN_LABEL_UNSUPPORTED_REASON =
-  "NSH 0.9.0 test runner omits hidden nodes from AccessibilityNode; label cannot be observed while accessibilityElementsHidden is true";
 
 async function fetchState(app: App, disposedCheckIds: string[] = []): Promise<AppStateSnapshot> {
   const before = app.host.posts().length;
@@ -107,16 +103,18 @@ function assertViewTreeOnNativeApp(
   const tid = `id:${actual.testID}`;
   if (expected.occupiesLayout !== undefined) {
     const layout = app.layout(tid);
-    // Cyclic nodes share an ancestor's id (e.g. root -> cycle_card -> root), so only verify layout=null
-    // on non-cyclic unknown nodes or via actual.state !== "resolved".
+    // Cyclic nodes share an ancestor's id (e.g. root -> cycle_card -> root), so only non-cyclic
+    // unmounted states expect layout=null directly; cyclic nodes assert state !== "resolved".
     const occupies = actual.state === "resolved" && layout !== null;
     if (occupies !== expected.occupiesLayout) {
       throw new Error(
         `${nodePath}.occupiesLayout: expected ${expected.occupiesLayout}, got ${occupies} (state=${actual.state}, layout=${JSON.stringify(layout)})`,
       );
     }
+    if (actual.state === "unknown-type" && expected.occupiesLayout === false && layout !== null) {
+      throw new Error(`${nodePath}.occupiesLayout: unknown-type node "${actual.id}" unexpectedly mounted in NSH layout`);
+    }
   } else if (actual.state === "resolved") {
-    // Every resolved rendered component must actually exist in native NSH layout.
     if (app.layout(tid) === null) {
       throw new Error(`${nodePath}: resolved component "${actual.id}" (${actual.type}) is not mounted in NSH layout`);
     }
@@ -176,7 +174,6 @@ function assertViewTreeOnNativeApp(
     if (!deepEqual(actualVal, expVal)) {
       throw new Error(`${nodePath}.${k}: expected ${JSON.stringify(expVal)}, got ${JSON.stringify(actualVal)}`);
     }
-    // Cross-check observable rendered output directly in NSH.
     if (actual.type === "Text" && k === "text" && typeof expVal === "string") {
       if (!app.texts().includes(expVal)) {
         throw new Error(`${nodePath}.text: NSH screen texts missing rendered text "${expVal}"`);
@@ -231,7 +228,6 @@ function assertAccessibilityTreeOnNativeApp(
           `${where}.${compId}.hidden: expected node hidden from NSH accessibility tree (null), got ${JSON.stringify(nativeA11y)}`,
         );
       }
-      // Verify hidden container also hides its descendant subtree from NSH assistive tech.
       const serialized = findSerializedNode(state.viewTree, compId)?.node;
       for (const child of serialized?.children ?? []) {
         const childA11y = app.accessibility(`id:a2ui-conf-${child.id}`);
@@ -251,19 +247,18 @@ function assertAccessibilityTreeOnNativeApp(
 
     if (expected.label !== undefined) {
       if (expected.hidden === true) {
-        // NSH 0.9.0 omits hidden elements from AccessibilityNode; report label check unsupported while hidden
-        // instead of reading resolved A2UI props back as a fake oracle.
+        const def = UNSUPPORTED_CHECKS["accessibilityTree.hiddenLabel"];
         unsupportedChecks.push({
           step: stepIdx,
-          kind: "accessibilityHiddenLabel",
+          key: def.key,
+          kind: def.kind,
           rules: [`${compId}.label=${expected.label}`],
-          reason: HIDDEN_LABEL_UNSUPPORTED_REASON,
+          reason: def.reason,
         });
       } else {
         if (!nativeA11y) {
           throw new Error(`${where}.${compId}.label: NSH accessibility node is null`);
         }
-        // Native `label` holds explicit accessibilityLabel; native `name` holds explicit label OR inferred child Text.
         const actualLabel = nativeA11y.label ?? nativeA11y.name;
         if (actualLabel !== expected.label) {
           throw new Error(
@@ -310,13 +305,13 @@ function assertAccessibilityTreeOnNativeApp(
     }
 
     if (expected.live !== undefined) {
-      // NSH 0.9.0 AccessibilityNode does not expose accessibilityLiveRegion, so we cannot observe it
-      // at the rendered NSH boundary; report it honestly as unsupported instead of reading resolved props.
+      const def = UNSUPPORTED_CHECKS["accessibilityTree.live"];
       unsupportedChecks.push({
         step: stepIdx,
-        kind: "accessibilityLiveRegion",
+        key: def.key,
+        kind: def.kind,
         rules: [`${compId}.live=${expected.live}`],
-        reason: LIVE_REGION_UNSUPPORTED_REASON,
+        reason: def.reason,
       });
     }
   }
@@ -338,7 +333,7 @@ async function performNativeUserInput(
 
   switch (node.type) {
     case "Tabs": {
-      if (typeof inputValue !== "number") throw new Error(`Tabs user_input expects numeric tab index`);
+      if (typeof inputValue !== "number") throw new Error("Tabs user_input expects numeric tab index");
       await app.press(`id:tab-conf-${targetNodeId}-${inputValue}`);
       return;
     }
@@ -382,6 +377,8 @@ async function performNativeUserInput(
 interface LegacyRejectionCase {
   suite: ConformanceCaseReport["suite"];
   name: string;
+  protocolVersion: string;
+  action: string;
   catalogs: NonNullable<AdapterTestCase["catalogs"]>;
   strictMode?: boolean;
   steps: Array<{
@@ -391,9 +388,6 @@ interface LegacyRejectionCase {
     expectAccessibilityTree?: Record<string, ExpectedAccessibilityNode>;
   }>;
 }
-
-/** Component mixins whose only v1.0 schema form is `@<key>`, in the order rejection paths are reported. */
-const LEGACY_BARE_MIXINS = ["accessibility", "checks", "catalogId", "metadata"] as const;
 
 function componentsOf(msg: Record<string, unknown>): { op: string; components: Array<Record<string, unknown>> } | null {
   for (const op of ["createSurface", "updateComponents"]) {
@@ -410,7 +404,7 @@ function legacyMixinPointers(messages: Array<Record<string, unknown>>): string[]
   messages.forEach((msg, idx) => {
     const found = componentsOf(msg);
     found?.components.forEach((comp, compIdx) => {
-      for (const key of LEGACY_BARE_MIXINS) {
+      for (const key of LEGACY_BARE_MIXIN_KEYS) {
         if (Object.hasOwn(comp, key)) pointers.push(`/${idx}/${found.op}/components/${compIdx}/${key}`);
       }
     });
@@ -418,7 +412,7 @@ function legacyMixinPointers(messages: Array<Record<string, unknown>>): string[]
   return pointers;
 }
 
-/** Test oracle only: the canonical v1.0 twin of a legacy fixture, with each bare mixin written as `@<key>`. */
+/** Test oracle only: rewrites bare component mixins to their canonical v1.0 `@<key>` form. */
 function canonicalMixinTwin(messages: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
   return messages.map((msg) => {
     const found = componentsOf(msg);
@@ -426,7 +420,7 @@ function canonicalMixinTwin(messages: Array<Record<string, unknown>>): Array<Rec
     const components = found.components.map((comp) => {
       const twin: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(comp)) {
-        twin[(LEGACY_BARE_MIXINS as readonly string[]).includes(key) ? `@${key}` : key] = value;
+        twin[(LEGACY_BARE_MIXIN_KEYS as readonly string[]).includes(key) ? `@${key}` : key] = value;
       }
       return twin;
     });
@@ -438,19 +432,27 @@ function emitCaseReport(report: ConformanceCaseReport): void {
   console.log(`CONFORMANCE_CASE_JSON:${JSON.stringify(report)}`);
 }
 
-describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
-  const basicCatalogDoc = casesBundle.basicCatalogDoc as Record<string, unknown>;
-  const adapterCases = casesBundle.adapterCases as AdapterTestCase[];
-  const accessibilityCases = casesBundle.accessibilityCases as AccessibilityTestCase[];
-  const legacyRejectionCases = casesBundle.legacyRejectionCases as LegacyRejectionCase[];
+export interface ConformanceCasesBundle {
+  readonly basicCatalogDoc: Record<string, unknown>;
+  readonly adapterCases: readonly AdapterTestCase[];
+  readonly accessibilityCases: readonly AccessibilityTestCase[];
+  readonly legacyRejectionCases: readonly LegacyRejectionCase[];
+}
+
+export function registerConformanceSuite(casesBundle: ConformanceCasesBundle): void {
+  describe("A2UI v1.0 Native NSH Conformance Harness", () => {
+    const basicCatalogDoc = casesBundle.basicCatalogDoc;
+    const adapterCases = casesBundle.adapterCases;
+    const accessibilityCases = casesBundle.accessibilityCases;
+    const legacyRejectionCases = casesBundle.legacyRejectionCases;
 
   for (const tc of adapterCases) {
     test(`core/adapter_conformance.yaml#${tc.name}`, async () => {
       const assertions: AssertionOutcome[] = [];
       const unsupportedChecks: UnsupportedCheckReport[] = [];
-      let app: App | null = null;
+      const outboundEnvelopes: CapturedOutboundEnvelope[] = [];
       try {
-        app = await open("./App.tsx", {
+        const app = await open("./App.tsx", {
           ...VIEWPORT,
           host: {
             params: {
@@ -493,7 +495,10 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           await app.wait(0);
           const state = await fetchState(app, step.expectDisposedNodes ?? []);
 
-          // Assert observable native openUrl gesture effects on user_activation_gated_function_gesture_vs_programmatic.
+          state.outbound.forEach((envelope, idx) => {
+            outboundEnvelopes.push({ step: stepIdx, index: idx, envelope });
+          });
+
           if (tc.name === "user_activation_gated_function_gesture_vs_programmatic") {
             if (op === "user_gesture") {
               const opened = app.openedUrls();
@@ -711,9 +716,13 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           harness: "gen-ui-nsh",
           suite: "core/adapter_conformance.yaml",
           case: tc.name,
+          protocolVersion: String(tc.protocolVersion),
+          action: tc.action,
+          executionMode: "direct",
           status: "passed",
           assertions,
           unsupportedChecks,
+          outboundEnvelopes,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -722,10 +731,14 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           harness: "gen-ui-nsh",
           suite: "core/adapter_conformance.yaml",
           case: tc.name,
+          protocolVersion: String(tc.protocolVersion),
+          action: tc.action,
+          executionMode: "direct",
           status: "failed",
           error: msg,
           assertions,
           unsupportedChecks,
+          outboundEnvelopes,
         });
         throw err;
       }
@@ -736,6 +749,7 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
     test(`core/accessibility.yaml#${tc.name}`, async () => {
       const assertions: AssertionOutcome[] = [];
       const unsupportedChecks: UnsupportedCheckReport[] = [];
+      const outboundEnvelopes: CapturedOutboundEnvelope[] = [];
       try {
         const app = await open("./App.tsx", {
           ...VIEWPORT,
@@ -757,12 +771,18 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           await app.wait(0);
           const state = await fetchState(app);
 
+          state.outbound.forEach((envelope, outIdx) => {
+            outboundEnvelopes.push({ step: idx, index: outIdx, envelope });
+          });
+
           if (step.assertions.axeCore && step.assertions.axeCore.length > 0) {
+            const def = UNSUPPORTED_CHECKS["accessibility_check.assertions.axeCore"];
             unsupportedChecks.push({
               step: idx,
-              kind: "axeCore",
+              key: def.key,
+              kind: def.kind,
               rules: [...step.assertions.axeCore],
-              reason: AXE_UNSUPPORTED_REASON,
+              reason: def.reason,
             });
           }
           if (step.assertions.accessibilityTree) {
@@ -787,9 +807,13 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           harness: "gen-ui-nsh",
           suite: "core/accessibility.yaml",
           case: tc.name,
+          protocolVersion: String(tc.protocolVersion),
+          action: tc.action,
+          executionMode: "direct",
           status: "passed",
           assertions,
           unsupportedChecks,
+          outboundEnvelopes,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -798,19 +822,25 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           harness: "gen-ui-nsh",
           suite: "core/accessibility.yaml",
           case: tc.name,
+          protocolVersion: String(tc.protocolVersion),
+          action: tc.action,
+          executionMode: "direct",
           status: "failed",
           error: msg,
           assertions,
           unsupportedChecks,
+          outboundEnvelopes,
         });
         throw err;
       }
     });
   }
+
   for (const tc of legacyRejectionCases) {
     test(`${tc.suite}#${tc.name} (legacy bare mixin rejected)`, async () => {
       const assertions: AssertionOutcome[] = [];
       const unsupportedChecks: UnsupportedCheckReport[] = [];
+      const outboundEnvelopes: CapturedOutboundEnvelope[] = [];
       try {
         const app = await open("./App.tsx", {
           ...VIEWPORT,
@@ -832,7 +862,6 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
             (componentsOf(msg)?.components ?? []).map((comp) => String(comp.id)),
           );
 
-          // Negative: the legacy batch, flat or in a {messages} wrapper or a nested list, never reaches the processor.
           const forms: Array<[string, unknown]> = [
             ["flat", step.messages],
             ["wrapped", { messages: step.messages }],
@@ -868,13 +897,15 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
             });
           }
 
-          // Positive: the canonical `@` twin mounts and renders the upstream view and accessibility trees natively.
           await app.host.send("process_messages", canonicalMixinTwin(step.messages));
           await app.wait(0);
           const state = await fetchState(app);
           if (state.errors.length > 0 || state.surfaceIds.length === 0) {
             throw new Error(`${where}.canonical: expected a mounted surface with no errors, got ${JSON.stringify(state.errors)}`);
           }
+          state.outbound.forEach((envelope, outIdx) => {
+            outboundEnvelopes.push({ step: idx, index: outIdx, envelope });
+          });
           if (!step.expectViewTree && !step.expectAccessibilityTree) {
             throw new Error(`${where}: fixture has no view or accessibility tree to check the canonical twin against`);
           }
@@ -903,9 +934,13 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           harness: "gen-ui-nsh",
           suite: tc.suite,
           case: tc.name,
+          protocolVersion: tc.protocolVersion,
+          action: tc.action,
+          executionMode: "strict-v1-legacy-rejected-canonical-twin",
           status: "passed",
           assertions,
           unsupportedChecks,
+          outboundEnvelopes,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -914,13 +949,18 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
           harness: "gen-ui-nsh",
           suite: tc.suite,
           case: tc.name,
+          protocolVersion: tc.protocolVersion,
+          action: tc.action,
+          executionMode: "strict-v1-legacy-rejected-canonical-twin",
           status: "failed",
           error: msg,
           assertions,
           unsupportedChecks,
+          outboundEnvelopes,
         });
         throw err;
       }
     });
   }
-});
+  });
+}

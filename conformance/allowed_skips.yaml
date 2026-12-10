@@ -1,0 +1,25 @@
+# Allowed skips for the gen-ui A2UI v1.0 NSH conformance harness (ADR-068 D4).
+#
+# Schema follows upstream a2ui-project/a2ui@5086aa3 conformance/allowed_skips.yaml,
+# tightened by conformance/skip-policy.mjs so every gen-ui skip authorization names
+# literal suites and literal cases (suite-only and wildcard entries are rejected):
+#   <harness>:
+#     - suites: [<literal suite path>, ...]
+#       cases: [<literal case name>, ...]    # required; wildcards (*, ?, [...]) forbidden
+#       protocolVersions: [<version>, ...]   # optional
+#       why: "<upstream-listed reason>[: details]"
+#
+# Every entry's `why` must begin with one of the five reasons listed in upstream
+# conformance/allowed_skips.yaml:29-34:
+#   - a protocol version the SDK does not implement
+#   - a suite another harness runs
+#   - an API that belongs to another SDK
+#   - a design the SDK deliberately differs in
+#   - one of two cases that state one rule for two designs, where the harness runs the other
+#
+# Non-DOM `axeCore` checks are registered as unsupported in conformance/harness.ts
+# while native NSH accessibilityTree assertions run on every case.
+# Validation-category suites (core/validator_v1_0.yaml, core/message_processor_v1_0.yaml,
+# core/common_types.yaml, and other v1.0 `validate` cases) are listed as pending in the
+# executed-case record until conformance/validation/** lands — never skipped here.
+gen-ui-nsh: []

@@ -1,0 +1,93 @@
+gen-ui
+Copyright 2026 aimpact-inc and gen-ui contributors
+
+This product includes software developed at aimpact-inc
+(https://github.com/aimpact-inc/gen-ui).
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+--------------------------------------------------------------------------------
+Third-party software notices
+--------------------------------------------------------------------------------
+
+1. A2UI Core Library (`@a2ui/web_core` 0.17.0)
+   Source: https://github.com/a2ui-project/a2ui (https://a2ui.org/)
+   Copyright Google LLC and A2UI contributors
+   License: Apache License, Version 2.0
+   gen-ui uses `@a2ui/web_core` as its A2UI v1.0 surface state, data model,
+   expression, and function runtime.
+
+2. Zod (`zod` 3.25.76)
+   Source: https://zod.dev (https://github.com/colinhacks/zod)
+   Copyright (c) 2020 Colin McDonnell
+   License: MIT License
+
+3. Native Shell (`nsh`)
+   Source: https://github.com/longbridge/nsh
+   License: Apache License, Version 2.0
+   gen-ui targets the Native Shell (NSH) UI runtime and test runner.
+
+--------------------------------------------------------------------------------
+Used in development and CI, not distributed
+--------------------------------------------------------------------------------
+
+1. A2UI Conformance Suite (`a2ui-project/a2ui`)
+   Source: https://github.com/a2ui-project/a2ui
+   Pinned revision: 5086aa3822426e875ad2951a2c8e1a272e01f581
+   Copyright Google LLC and A2UI contributors
+   License: Apache License, Version 2.0
+   Upstream A2UI v1.0 conformance fixtures, JSON schemas, and
+   `conformance/scripts/check_executed_cases.py` verifier fetched during
+   conformance and S0 verification runs.
+
+2. AstroZi `bazi-ui` (`@iching/bazi-ui`, `packages/bazi-ui`)
+   Source: https://github.com/astrozi-ai/bazi/tree/063e94140c9cf22b652256b64d1a3de13aa4bc90/packages/bazi-ui
+   Pinned revision: 063e94140c9cf22b652256b64d1a3de13aa4bc90
+   Copyright (c) 2026 AstroZi
+   License: MIT License (`packages/bazi-ui/LICENSE`; monorepo root is Apache-2.0)
+   Pinned domain-catalog component (`PaipanGrid`) and golden fixture mounted by
+   S0 NSH tests.
+
+3. `fin-ui` (`aimpact-inc/fin-ui`)
+   Source: https://github.com/aimpact-inc/fin-ui
+   Pinned revision: cc032ebefcf6c71911ecdde69a236fe6aef0af57
+   Copyright (c) 2026 aimpact-inc and fin-ui contributors
+   License: MIT License
+   Pinned NSH domain-catalog components (`KLine`, `KpiStrip`) mounted by
+   renderer and S0 NSH tests.
+
+4. esbuild (`esbuild` 0.25.12)
+   Source: https://github.com/evanw/esbuild
+   Copyright (c) 2020 Evan Wallace
+   License: MIT License
+   Bundles the workerd S0 Host gate worker (`tests/s0/workerd/run-workerd.mjs`).
+
+5. workerd (`workerd` 1.20261207.1)
+   Source: https://github.com/cloudflare/workerd
+   License: Apache License, Version 2.0
+   Runs the S0 no-runtime-code-generation Host gate
+   (`tests/s0/workerd/run-workerd.mjs`).
+
+6. yaml (`yaml` 2.9.1)
+   Source: https://github.com/eemeli/yaml (https://eemeli.org/yaml/)
+   Copyright Eemeli Aro
+   License: ISC License
+   Parses upstream A2UI YAML conformance fixtures and `allowed_skips.yaml` in
+   the conformance runner and test suite.
+
+7. PyYAML (`pyyaml`)
+   Source: https://github.com/yaml/pyyaml (https://pyyaml.org/)
+   License: MIT License
+   Python YAML parser used by upstream `conformance/scripts/check_executed_cases.py`.
+
+8. jsonschema (`jsonschema`) and referencing (`referencing`)
+   Source: https://github.com/python-jsonschema/jsonschema
+           https://github.com/python-jsonschema/referencing
+   License: MIT License
+   Draft 2020-12 JSON Schema validation used by `conformance/validate_outbound.py`,
+   upstream `conformance/scripts/check_executed_cases.py`, and CI catalog
+   fixture validation.

@@ -1,7 +1,7 @@
 import { host, mount, openUrl, signal, View } from "nsh";
 import { isComponentNode, peekValue, type ComponentNode } from "@a2ui/web_core";
-import { SurfaceView, makeNodeTestID, unwrapValue, type SurfaceInspection } from "../../../src/index.ts";
-import { extractInfoHints } from "../../renderer/support/catalogs.tsx";
+import { SurfaceView, makeNodeTestID, unwrapValue, type SurfaceInspection } from "../src/index.ts";
+import { extractInfoHints } from "../tests/renderer/support/catalogs.tsx";
 import type { ExtraCatalogEntry } from "./harness.ts";
 import { ConformanceSession } from "./session.tsx";
 
@@ -27,10 +27,7 @@ function nodesIn(value: unknown): ComponentNode[] {
   return Array.isArray(value) ? value.filter(isComponentNode) : [];
 }
 
-/**
- * The basic catalog's child slots as the test implementations render them: the active tab only,
- * a Modal's content only while open (both kept in reader state).
- */
+/** Active tab child for Tabs and open-only content for Modal, mirroring how the basic catalog renders them. */
 function childrenOf(node: ComponentNode): ComponentNode[] {
   const props = peekValue(node.props) as Record<string, unknown>;
   if (Array.isArray(props.tabs)) {
@@ -93,6 +90,7 @@ host.on("snapshot_state", (payload: unknown) => {
   const disposed: Record<string, boolean> = {};
   for (const id of req.disposedCheckIds ?? []) disposed[id] = session.isNodeDisposed(id);
   const diag = inspect?.() ?? null;
+  const targetSurfaceId = session.lastCreatedSurfaceId ?? "adapter_surface";
   host.post("state", {
     viewTree: root && mounted() ? serializeViewNode(root, "root") : null,
     viewIdentities: diag?.viewIdentities ?? {},
@@ -102,7 +100,7 @@ host.on("snapshot_state", (payload: unknown) => {
     errors: session.errors,
     outbound: session.outbound,
     activeSubscriptions: session.activeSubscriptionCount,
-    surfaceRemoved: !session.hasSurface("adapter_surface"),
+    surfaceRemoved: !session.hasSurface(targetSurfaceId),
     surfaceIds: Array.from(session.runtime.processor.model.surfacesMap.keys()),
     themeAbsent: session.isThemeAbsent(),
     disposed,

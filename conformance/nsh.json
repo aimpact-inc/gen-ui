@@ -1,6 +1,6 @@
 {
-  "name": "gen-ui S0 A2UI Conformance",
-  "id": "io.aimpact.genui.s0conformance",
+  "name": "gen-ui A2UI v1.0 Conformance",
+  "id": "io.aimpact.genui.conformance",
   "capabilities": {
     "host": true,
     "openUrl": {

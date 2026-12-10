@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to `gen-ui` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - Unreleased
+
+Release preparation for the initial open-source `v0.1.0` release. Public `nsh.json`
+subpath exports and clean-checkout consumer packaging land in `#19` before the
+`v0.1.0` tag is created by the repository owner.
+
+### Added
+
+- **A2UI v1.0 NSH renderer (`src/renderer/`, `src/registry/`, `src/reader-state/`):**
+  - `SurfaceRuntime` over pinned `@a2ui/web_core@0.17.0` with one `MessageProcessor`,
+    one `NodeResolver` per surface, diagnostics sink routing, and a Host-binding
+    profile write guard making `/`, `/bindings/*`, and `/status/*` read-only outside
+    Host updates (`sendDataModel: true` refused when profile is enabled).
+  - `GenUiRenderer` and `ItemController` implementing projection-driven surface
+    revisions (`<itemId>.r<rev>`), monotonic revision handling, stale drop,
+    post-render disposal of superseded surfaces, and `upgrade_required` handling.
+  - `CatalogRegistry` for registering A2UI v1.0 catalog definitions with NSH
+    component implementations, catalog functions, and visibility rules.
+  - `ReaderStateStore` with per-revision revalidation.
+  - Native NSH adapter components (`SurfaceView`, `GenUiItem`, `ModelText`) with
+    stable static-sibling render keys, canonical `@accessibility` mapping, and
+    no-layout fallback for unknown or cyclic nodes.
+- **Standard catalog, selector, authoring rules, and test kit (`catalogs/standard/`, `src/core/select/`, `schemas/visible-when.json`, `docs/authoring.md`, `testkit/`):**
+  - A2UI v1.0 standard catalog `aimpact-inc/gen-ui/standard/v1` (24 components:
+    layout, narrative/callout with citations, table/key-value/metric tile/badge/status/progress/link,
+    interactive inputs/form/confirm, `FilterBar` with cross-catalog `visibleWhen`,
+    `UpgradeRequired`, plus optional basic-catalog media and `TextField` components).
+  - UI-free `src/core/select/` visibility selector (`isVisible`, `visibleIds`,
+    `collectFilters`, `filterValueOf`, `selectionOf`, `enumerateSelections`) and
+    published `schemas/visible-when.json`.
+  - Platform-neutral visual invariants (`ai-narrative*` tokens for model text, blank
+    missing values with `"no value"` accessibility value, `DataAsOf`, muted
+    `failed`/`degraded` block states), authoring rules in `docs/authoring.md`, and
+    the reusable domain-catalog test kit in `testkit/`.
+- **A2UI v1.0 executed-case conformance harness (`conformance/`, `tests/conformance/`, `.github/workflows/ci.yml` `conformance` job):**
+  - Pinned `a2ui-project/a2ui@5086aa3` (`5086aa3822426e875ad2951a2c8e1a272e01f581`)
+    harness running all 22 `render_surface` cases (`core/adapter_conformance.yaml`)
+    and all 7 `accessibility_check` cases (`core/accessibility.yaml`) natively
+    under `nsh test`.
+  - Upstream `conformance/scripts/check_executed_cases.py` verification,
+    `specification/v1_0/json/renderer_to_agent.json` outbound envelope validation,
+    and `conformance/allowed_skips.yaml` enforcing upstream's schema and five
+    listed design-skip reasons (`gen-ui-nsh: []`).
+  - Explicit unsupported-check registry (`axeCore` DOM-only rules plus NSH 0.9.0
+    unobservable `accessibilityLiveRegion` and `accessibilityHiddenLabel`), pending
+    inventory for v1.0 validation-category suites (215 cases owned by `#5`), and
+    CI artifact upload (`a2ui-conformance-record`) on every run.
+- **Release metadata:** `README.md`, `CHANGELOG.md`, Apache-2.0 `NOTICE`, and
+  `nsh.json` version `0.1.0`.

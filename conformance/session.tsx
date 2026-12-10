@@ -15,11 +15,11 @@ import {
   ReaderStateStore,
   SurfaceRuntime,
   type RendererDiagnostic,
-} from "../../../src/index.ts";
-import { basicCatalogComponents, propComponent } from "../../renderer/support/catalogs.tsx";
+} from "../src/index.ts";
+import { basicCatalogComponents, propComponent } from "../tests/renderer/support/catalogs.tsx";
 import { isRecord, substituteLastCallId, validateAgentToRendererBatch, type ExtraCatalogEntry } from "./harness.ts";
 
-/** A case's custom component (e.g. `StatusBadge`): its string and number props as text. */
+/** Renders a case's inline custom component (e.g. `StatusBadge`) from its string and number props. */
 function TextOfProps(props: { props: () => Readonly<Record<string, unknown>> }): JSX.Element {
   const text = () =>
     Object.entries(props.props())
@@ -29,7 +29,7 @@ function TextOfProps(props: { props: () => Readonly<Record<string, unknown>> }):
   return <Text class="text-sm text-foreground">{text()}</Text>;
 }
 
-/** Basic-catalog functions with `openUrl` wired to NSH (still user-activation gated) and the corpus' counter. */
+/** Basic-catalog functions with `openUrl` wired to NSH (user-activation gated) plus the corpus' counter helper. */
 function basicFunctions(onOpenUrl: (url: string) => void | Promise<unknown>): FunctionImplementation[] {
   const basic = createBasicCatalogFunctions().map((fn) =>
     fn.name !== "openUrl"
@@ -57,8 +57,8 @@ function basicFunctions(onOpenUrl: (url: string) => void | Promise<unknown>): Fu
 }
 
 /**
- * One conformance case's renderer: the public `SurfaceRuntime` with the basic catalog and the case's extra catalogs
- * registered through `CatalogRegistry`, plus the records the corpus asserts (actions, errors, outbound messages).
+ * One conformance case's session over the public gen-ui renderer (`SurfaceRuntime`, `CatalogRegistry`,
+ * `ReaderStateStore`), recording actions, surface errors, outbound wire envelopes and diagnostics.
  */
 export class ConformanceSession {
   readonly registry = new CatalogRegistry();
@@ -69,6 +69,7 @@ export class ConformanceSession {
   readonly outbound: Array<Record<string, unknown>> = [];
   readonly diagnostics: RendererDiagnostic[] = [];
   #surfaceId: string | null = null;
+  #lastCreatedSurfaceId: string | null = null;
   #unmounted = false;
   #lastCallId: string | undefined;
   readonly #seen = new Map<string, ComponentNode>();
@@ -112,6 +113,7 @@ export class ConformanceSession {
     const model = this.runtime.processor.model;
     model.onSurfaceCreated.subscribe((surface) => {
       this.#surfaceId = surface.id;
+      this.#lastCreatedSurfaceId = surface.id;
       surface.onError.subscribe((err) => {
         const rec = err as unknown as Record<string, unknown>;
         const surfaceId = typeof rec.surfaceId === "string" ? rec.surfaceId : surface.id;
@@ -142,9 +144,12 @@ export class ConformanceSession {
     });
   }
 
-  /** The case's surface while it is mounted. */
   get surfaceId(): string | null {
     return this.#unmounted ? null : this.#surfaceId;
+  }
+
+  get lastCreatedSurfaceId(): string | null {
+    return this.#lastCreatedSurfaceId;
   }
 
   get rootNode(): ComponentNode | undefined {
@@ -207,7 +212,7 @@ export class ConformanceSession {
     return theme === undefined || Object.keys(theme).length === 0;
   }
 
-  /** Unmounting the view deletes the surface, as the renderer does (ADR-068 D2): its resolver and subscriptions go. */
+  /** Unmounting the view deletes the surface, matching the renderer lifecycle (ADR-068 D2). */
   unmount(): void {
     if (this.#unmounted) return;
     this.#unmounted = true;
