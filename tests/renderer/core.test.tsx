@@ -1,0 +1,383 @@
+import { describe, expect, test } from "nsh/test";
+import basicCatalogJson from "../../node_modules/.gen-ui-upstream/a2ui/catalogs/basic/v1/catalog.json";
+import {
+  CatalogRegistry,
+  isComponentNode,
+  SurfaceRuntime,
+  unwrapProps,
+  WritableBinding,
+  type ActionPayload,
+  type ComponentImplementation,
+  type ComponentNode,
+  type FunctionImplementation,
+  type OutboundMessage,
+  type RendererDiagnostic,
+} from "../../src/index.ts";
+import { createBasicCatalogFunctions } from "../../src/renderer/core/basic-functions.ts";
+import { resolveDataPath, SurfaceDataModel } from "../../src/renderer/core/data-model.ts";
+import { parseExpressionTemplate } from "../../src/renderer/core/expressions.ts";
+
+const stub: ComponentImplementation = { render: () => null as never };
+const BASIC_ID = basicCatalogJson.catalogId;
+
+function makeBasicRuntime(options?: {
+  extraFunctions?: readonly FunctionImplementation[];
+  extraCatalogs?: ReadonlyArray<{ definition: Record<string, unknown>; functions?: readonly FunctionImplementation[] }>;
+  onAction?: (action: ActionPayload) => void;
+  outboundListener?: (msg: OutboundMessage) => void;
+}) {
+  const registry = new CatalogRegistry();
+  const components = Object.fromEntries(
+    Object.keys(basicCatalogJson.components).map((name) => [name, stub]),
+  );
+  registry.register({
+    definition: basicCatalogJson as never,
+    components,
+    functions: [...createBasicCatalogFunctions(), ...(options?.extraFunctions ?? [])],
+  });
+  for (const extra of options?.extraCatalogs ?? []) {
+    const extraComps = Object.fromEntries(
+      Object.keys((extra.definition.components as Record<string, unknown> | undefined) ?? {}).map((name) => [name, stub]),
+    );
+    registry.register({ definition: extra.definition as never, components: extraComps, functions: extra.functions });
+  }
+  const diagnostics: RendererDiagnostic[] = [];
+  const runtime = new SurfaceRuntime({
+    registry,
+    profile: false,
+    diagnostics: (d) => diagnostics.push(d),
+    onAction: options?.onAction,
+    outboundListener: options?.outboundListener,
+  });
+  return { runtime, diagnostics };
+}
+
+describe("gen-ui A2UI v1.0 renderer core", () => {
+  test("data model handles RFC 6901 escapes, auto-vivification, null deletion and forbidden segments", () => {
+    const model = new SurfaceDataModel({
+      "a/b": { "c~d": "orig" },
+      "m~0": "v0",
+      "m/1": "v1",
+      "m~1": "v2",
+      "m/0": "v3",
+      items: ["a", "b", "c"],
+      user: { name: "Ada", bio: "eng" },
+    });
+
+    model.set("/a~1b/c~0d", "escaped");
+    model.set("/m~00", "u0").set("/m~11", "u1").set("/m~01", "u2").set("/m~10", "u3");
+    expect(model.get("/a~1b/c~0d")).toBe("escaped");
+    expect([model.get("/m~00"), model.get("/m~11"), model.get("/m~01"), model.get("/m~10")]).toEqual(["u0", "u1", "u2", "u3"]);
+
+    // Trailing slash normalization and no-op primitive write suppression.
+    let notified = 0;
+    model.subscribe("/foo", () => { notified += 1; });
+    model.set("/foo/", "bar");
+    model.set("/foo", "bar");
+    expect(model.get("/foo")).toBe("bar");
+    expect(notified).toBe(1);
+
+    // Auto-vivification picks list vs object based on next segment.
+    model.set("/nested/0/title", "first");
+    expect(Array.isArray(model.get("/nested"))).toBe(true);
+    expect(model.get("/nested/0/title")).toBe("first");
+
+    // Deleting a key removes it without vivifying missing parents; array null preserves index.
+    model.set("/user/bio", null);
+    expect(model.get("/user")).toEqual({ name: "Ada" });
+    model.set("/missing/deep/key", null);
+    expect(model.get("/missing")).toBeUndefined();
+    model.set("/items/1", null);
+    expect(model.get("/items")).toEqual(["a", null, "c"]);
+
+    // Leading zeros, non-numeric array indices, write through primitive and prototype segments fail.
+    expect(() => model.set("/items/01", "x")).toThrow();
+    expect(() => model.set("/items/bad", "x")).toThrow();
+    expect(() => model.set("/user/name/sub", "x")).toThrow();
+    for (const forbidden of ["/__proto__/x", "/constructor", "/a/prototype"]) {
+      expect(() => model.get(forbidden)).toThrow();
+      expect(() => model.set(forbidden, 1)).toThrow();
+    }
+
+    // Root replacement and root deletion reset cleanly without notifying unrelated absent subscribers.
+    let unrelated = 0;
+    model.subscribe("/unrelated", () => { unrelated += 1; });
+    model.set("/", { fresh: 1 });
+    expect(model.get("/")).toEqual({ fresh: 1 });
+    expect(unrelated).toBe(0);
+    model.set("/", null);
+    expect(model.get("/")).toEqual({});
+  });
+
+  test("path resolution resolves relative, dot, empty and trailing-slash contexts", () => {
+    expect(resolveDataPath("name", "/user")).toBe("/user/name");
+    expect(resolveDataPath("address/city", "/user/")).toBe("/user/address/city");
+    expect(resolveDataPath("/list/0", "/user")).toBe("/list/0");
+    expect(resolveDataPath("", "/user/")).toBe("/user");
+    expect(resolveDataPath(".", "/user")).toBe("/user");
+    expect(resolveDataPath(".", "/")).toBe("/");
+  });
+
+  test("template children iterate arrays and maps, evaluate @index with offset, and error outside loops", () => {
+    const { runtime, diagnostics } = makeBasicRuntime();
+    runtime.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_tpl",
+          catalogId: BASIC_ID,
+          dataModel: {
+            entries: { first: { name: "Alpha" }, second: { name: "Beta" } },
+          },
+          components: [
+            { id: "root", component: "Column", children: ["list", "bad_index"] },
+            { id: "list", component: "List", children: { componentId: "row", path: "/entries" } },
+            {
+              id: "row",
+              component: "Text",
+              text: { "@call": "formatString", args: { value: "${@index(offset: 1)}:${name}" } },
+            },
+            { id: "bad_index", component: "Text", text: { "@call": "@index", args: {} } },
+          ],
+        },
+      },
+    ]);
+
+    const root = runtime.root("s_tpl")!;
+    expect(isComponentNode(root)).toBe(true);
+    const [listNode] = root.props.children as ComponentNode[];
+    const rows = listNode!.props.children as ComponentNode[];
+    expect(rows.map((r) => unwrapProps(r.props).text)).toEqual(["1:Alpha", "2:Beta"]);
+    expect(rows.map((r) => r.dataPath)).toEqual(["/entries/first", "/entries/second"]);
+    expect(diagnostics.some((d) => d.kind === "a2ui_error" && d.code === "EXPRESSION_ERROR" && d.message.includes("@index"))).toBe(true);
+
+    // Shrinking collection disposes removed row nodes.
+    const removedRow = rows[1]!;
+    runtime.process([
+      { version: "1.0", updateDataModel: { surfaceId: "s_tpl", path: "/entries", value: { first: { name: "Alpha" } } } },
+    ]);
+    const updatedRows = ((runtime.root("s_tpl")!.props.children as ComponentNode[])[0]!.props.children) as ComponentNode[];
+    expect(updatedRows).toHaveLength(1);
+    expect(removedRow.disposed).toBe(true);
+  });
+
+  test("two-way bindings, DynamicBoolean coercion, and @@ literal key unescaping follow v1.0 rules", () => {
+    const customCatalog = {
+      catalogId: "test/custom/v1",
+      protocolVersion: "1.0",
+      components: {
+        Probe: {
+          type: "object",
+          properties: {
+            component: { const: "Probe" },
+            details: { type: "object" },
+          },
+          required: ["component"],
+        },
+      },
+    };
+    const { runtime } = makeBasicRuntime({ extraCatalogs: [{ definition: customCatalog }] });
+    runtime.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_bind",
+          catalogId: BASIC_ID,
+          dataModel: { flag: "True", name: "Ada" },
+          components: [
+            { id: "root", component: "Column", children: ["cb", "probe", "literal_txt"] },
+            { id: "cb", component: "CheckBox", label: "Agree", value: { "@path": "/flag" } },
+            {
+              id: "probe",
+              component: "Probe",
+              "@catalogId": "test/custom/v1",
+              details: { "@@path": "/literal/not/bound", "@@metadata": "ok", path: "plain", call: "plain" },
+            },
+            { id: "literal_txt", component: "Text", text: "Fixed" },
+          ],
+        },
+      },
+    ]);
+
+    const [cb, probe, literalTxt] = runtime.root("s_bind")!.props.children as ComponentNode[];
+    expect(cb!.props.value instanceof WritableBinding).toBe(true);
+    expect(unwrapProps(cb!.props).value).toBe(true);
+    expect(unwrapProps(probe!.props).details).toEqual({
+      "@path": "/literal/not/bound",
+      "@metadata": "ok",
+      path: "plain",
+      call: "plain",
+    });
+
+    // Non-writable literal prop fails write cleanly.
+    expect(runtime.write("s_bind", literalTxt!.props.text, "Other")).toEqual({ ok: false, reason: "not_writable" });
+
+    // Coercion table across string, number, null, and ValidationResult.
+    for (const [raw, expected] of [
+      ["FALSE", false],
+      ["other", false],
+      [-3, true],
+      [0, false],
+      [null, false],
+      [{ valid: false, message: "Bad" }, false],
+      [{ valid: true }, true],
+    ] as const) {
+      runtime.process([{ version: "1.0", updateDataModel: { surfaceId: "s_bind", path: "/flag", value: raw } }]);
+      const refreshed = (runtime.root("s_bind")!.props.children as ComponentNode[])[0]!;
+      expect(unwrapProps(refreshed.props).value).toBe(expected);
+    }
+  });
+
+  test("expression parser and basic functions cover escaping, formatting, regex dialect and logical coercion", () => {
+    expect(parseExpressionTemplate("\\${lit} ${/user/name} ${add(a: -5, b: 1.5e2)}")).toEqual([
+      "${lit} ",
+      { path: "/user/name" },
+      " ",
+      { call: "add", args: { a: -5, b: 150 }, returnType: "any" },
+    ]);
+    expect(parseExpressionTemplate("${trueish} ${nullß}")).toEqual([{ path: "trueish" }, " ", { path: "nullß" }]);
+    expect(() => parseExpressionTemplate("hello ${world")).toThrow(/Unclosed/);
+    expect(() => parseExpressionTemplate("${foo-bar()}")).toThrow(/Invalid function name/);
+    expect(() => parseExpressionTemplate("${add(: 1)}")).toThrow(/argument name/);
+
+    const { runtime, diagnostics } = makeBasicRuntime();
+    runtime.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_fn",
+          catalogId: BASIC_ID,
+          dataModel: { email: "bad", ok: true, count: 1, date: "2026-09-04T12:00:00Z", amount: 1234.5 },
+          components: [
+            { id: "root", component: "Column", children: ["d", "c", "p", "and_t", "or_t", "not_t", "re_ok", "re_nl", "re_bad"] },
+            { id: "d", component: "Text", text: { "@call": "formatDate", args: { value: { "@path": "/date" }, format: "yyyy-MM-dd" } } },
+            { id: "c", component: "Text", text: { "@call": "formatCurrency", args: { value: { "@path": "/amount" }, currency: "USD", decimals: 2 } } },
+            { id: "p", component: "Text", text: { "@call": "pluralize", args: { value: { "@path": "/count" }, one: "1 item", other: "many" } } },
+            {
+              id: "and_t",
+              component: "Text",
+              text: { "@call": "and", args: { values: [{ "@call": "email", args: { value: { "@path": "/email" } } }, { "@path": "/ok" }] } },
+            },
+            {
+              id: "or_t",
+              component: "Text",
+              text: { "@call": "or", args: { values: [{ "@call": "email", args: { value: { "@path": "/email" } } }, { "@path": "/ok" }] } },
+            },
+            {
+              id: "not_t",
+              component: "Text",
+              text: { "@call": "not", args: { value: { "@call": "email", args: { value: { "@path": "/email" } } } } },
+            },
+            { id: "re_ok", component: "Text", text: { "@call": "regex", args: { value: "😀", pattern: "^.$" } } },
+            { id: "re_nl", component: "Text", text: { "@call": "regex", args: { value: "abc\n", pattern: "^abc$" } } },
+            { id: "re_bad", component: "Text", text: { "@call": "regex", args: { value: "aa", pattern: "(a)\\1" } } },
+          ],
+        },
+      },
+    ]);
+
+    const kids = runtime.root("s_fn")!.props.children as ComponentNode[];
+    const vals = kids.map((k) => unwrapProps(k.props).text);
+    expect(vals.slice(0, 8)).toEqual(["2026-09-04", "$1,234.50", "1 item", false, true, true, { valid: true }, { valid: false, code: "INVALID_FORMAT", message: "Value does not match the required pattern.", severity: "error" }]);
+    expect(diagnostics.some((d) => d.kind === "a2ui_error" && d.message.includes("UNSUPPORTED_SYNTAX"))).toBe(true);
+  });
+
+  test("RPC handles callRendererFunction guards and callAgentFunction success/error correlation", () => {
+    const outbound: OutboundMessage[] = [];
+    const actions: ActionPayload[] = [];
+    const rpcCatalog = {
+      catalogId: "test/rpc/v1",
+      protocolVersion: "1.0",
+      functions: {
+        allowedFn: { type: "object", allowedCallers: "rendererOrAgent" },
+        privateFn: { type: "object", allowedCallers: "rendererOnly" },
+        remoteStep: { type: "object", allowedCallers: "rendererOrAgent" },
+      },
+    };
+    const { runtime } = makeBasicRuntime({
+      extraFunctions: [
+        {
+          name: "addToCount",
+          execute: (args, ctx) => {
+            ctx.dataModel.set("/count", Number(ctx.dataModel.get("/count") ?? 0) + Number(args.step ?? 0));
+          },
+        },
+      ],
+      extraCatalogs: [
+        {
+          definition: rpcCatalog,
+          functions: [
+            { name: "allowedFn", allowedCallers: "rendererOrAgent", execute: (args) => ({ echoed: args.x }) },
+            { name: "privateFn", allowedCallers: "rendererOnly", execute: () => "secret" },
+          ],
+        },
+      ],
+      onAction: (a) => actions.push(a),
+      outboundListener: (m) => outbound.push(m),
+    });
+
+    runtime.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_rpc",
+          catalogId: BASIC_ID,
+          dataModel: { count: 10 },
+          components: [
+            { id: "root", component: "Column", children: ["btn"] },
+            {
+              id: "btn",
+              component: "Button",
+              child: "lbl",
+              action: {
+                functionCall: {
+                  "@call": "addToCount",
+                  args: { step: { "@call": "remoteStep", catalogId: "test/rpc/v1", args: { id: "a1" } } },
+                },
+              },
+            },
+            { id: "lbl", component: "Text", text: "Run" },
+          ],
+        },
+      },
+      {
+        version: "1.0",
+        callRendererFunction: {
+          functionCallId: "rf-1",
+          callFunction: { "@call": "allowedFn", catalogId: "test/rpc/v1", args: { x: 7 } },
+        },
+      },
+      {
+        version: "1.0",
+        callRendererFunction: {
+          functionCallId: "rf-2",
+          callFunction: { "@call": "privateFn", catalogId: "test/rpc/v1", args: {} },
+        },
+      },
+      {
+        version: "1.0",
+        agentFunctionResponse: { functionCallId: "unknown-id", value: 99 },
+      },
+    ]);
+
+    expect(outbound).toEqual([
+      { version: "1.0", rendererFunctionResponse: { functionCallId: "rf-1", value: { echoed: 7 } } },
+      {
+        version: "1.0",
+        rendererFunctionResponse: {
+          functionCallId: "rf-2",
+          error: { code: "INVALID_FUNCTION_CALL", message: "Function 'privateFn' cannot be called by agent (allowedCallers is rendererOnly)." },
+        },
+      },
+    ]);
+
+    // Invoke remote agent function and deliver a successful response -> continuation updates /count.
+    outbound.length = 0;
+    runtime.invokeAction("s_rpc", "btn", "action", { userActivation: true });
+    expect(outbound).toHaveLength(1);
+    const callId = (outbound[0] as { callAgentFunction: { functionCallId: string } }).callAgentFunction.functionCallId;
+    runtime.process([{ version: "1.0", agentFunctionResponse: { functionCallId: callId, value: 5 } }]);
+    expect(runtime.surface("s_rpc")!.dataModel.get("/count")).toBe(15);
+    expect(actions).toEqual([]);
+  });
+});

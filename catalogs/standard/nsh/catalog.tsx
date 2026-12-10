@@ -1,13 +1,14 @@
 import { AudioPlayer as NativeAudioPlayer, Image as NativeImage, openUrl, Text, Video as NativeVideo, View, type JSX } from "nsh";
 import { Button, Input, Link as NativeLink, Progress as NativeProgress, Tab, Tabs as NativeTabs } from "nsh/base";
-import { isComponentNode, type ComponentNode } from "@a2ui/web_core";
 import {
+  isComponentNode,
   ModelText,
   type BlockStatus,
   type CatalogDefinition,
   type CatalogImplementation,
   type ComponentContext,
   type ComponentImplementation,
+  type ComponentNode,
   type VisibilityRule,
 } from "../../../src/index.ts";
 import { filterValueOf, isVisible, selectionOf, type SelectComponent, type VisibleWhen } from "../../../src/core/select/index.ts";

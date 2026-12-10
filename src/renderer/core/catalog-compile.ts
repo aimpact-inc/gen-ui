@@ -1,0 +1,199 @@
+import type { CatalogDefinition } from "../../registry/index.ts";
+import {
+  isPlainObject,
+  type AllowedCallers,
+  type CompiledCatalog,
+  type CompiledComponent,
+  type CompiledFunction,
+  type FunctionImplementation,
+  type PropPlan,
+} from "./types.ts";
+
+/**
+ * Compiles an A2UI v1.0 catalog definition once at registration time into O(1) lookup tables
+ * for component child references, action props, boolean coercion targets, and functions.
+ */
+export function compileCatalog(
+  definition: CatalogDefinition,
+  functions: readonly FunctionImplementation[],
+): CompiledCatalog {
+  const defs = isPlainObject(definition.$defs) ? definition.$defs : {};
+  const components = new Map<string, CompiledComponent>();
+
+  if (isPlainObject(definition.components)) {
+    for (const [name, schema] of Object.entries(definition.components)) {
+      components.set(name, compileComponent(name, schema, defs));
+    }
+  }
+
+  const compiledFunctions = new Map<string, CompiledFunction>();
+  collectDeclaredFunctions(definition.functions, compiledFunctions);
+  for (const fn of functions) {
+    const existing = compiledFunctions.get(fn.name);
+    compiledFunctions.set(fn.name, {
+      name: fn.name,
+      returnType: fn.returnType ?? existing?.returnType,
+      allowedCallers: fn.allowedCallers ?? existing?.allowedCallers,
+      requiresUserActivation: fn.requiresUserActivation ?? existing?.requiresUserActivation,
+      implementation: fn,
+    });
+  }
+
+  return {
+    id: definition.catalogId,
+    protocolVersion: String(definition.protocolVersion ?? "1.0"),
+    components,
+    functions: compiledFunctions,
+  };
+}
+
+function collectDeclaredFunctions(
+  declared: unknown,
+  out: Map<string, CompiledFunction>,
+): void {
+  if (Array.isArray(declared)) {
+    for (const entry of declared) {
+      if (!isPlainObject(entry) || typeof entry.name !== "string") continue;
+      out.set(entry.name, {
+        name: entry.name,
+        returnType: typeof entry.returnType === "string" ? entry.returnType : undefined,
+        allowedCallers: parseAllowedCallers(entry.allowedCallers),
+        requiresUserActivation: entry.requiresUserActivation === true,
+      });
+    }
+    return;
+  }
+  if (!isPlainObject(declared)) return;
+  for (const [name, schema] of Object.entries(declared)) {
+    if (!isPlainObject(schema)) continue;
+    out.set(name, {
+      name,
+      returnType: typeof schema.returnType === "string" ? schema.returnType : undefined,
+      allowedCallers: parseAllowedCallers(schema.allowedCallers),
+      requiresUserActivation: schema.requiresUserActivation === true,
+    });
+  }
+}
+
+function parseAllowedCallers(value: unknown): AllowedCallers | undefined {
+  if (value === "rendererOnly" || value === "agentOnly" || value === "rendererOrAgent") {
+    return value;
+  }
+  return undefined;
+}
+
+function compileComponent(
+  name: string,
+  schema: unknown,
+  defs: Record<string, unknown>,
+): CompiledComponent {
+  const properties = new Map<string, unknown>();
+  let checkable = false;
+
+  const visitComponentSchema = (node: unknown, seen: Set<string>): void => {
+    if (!isPlainObject(node)) return;
+    const ref = typeof node.$ref === "string" ? node.$ref : undefined;
+    if (ref) {
+      if (isCommonRef(ref, "Checkable")) checkable = true;
+      const target = resolveLocalRef(ref, defs, seen);
+      if (target) visitComponentSchema(target, seen);
+    }
+    if (isPlainObject(node.properties)) {
+      for (const [key, propSchema] of Object.entries(node.properties)) {
+        if (key === "@checks") checkable = true;
+        else if (key !== "component" && key !== "id") properties.set(key, propSchema);
+      }
+    }
+    if (Array.isArray(node.allOf)) {
+      for (const branch of node.allOf) visitComponentSchema(branch, seen);
+    }
+  };
+
+  visitComponentSchema(schema, new Set());
+
+  const plans = new Map<string, PropPlan>();
+  for (const [propName, propSchema] of properties) {
+    const plan = buildPropPlan(propSchema, defs, new Set());
+    if (plan) plans.set(propName, plan);
+  }
+
+  return { name, plans, checkable };
+}
+
+function buildPropPlan(
+  schema: unknown,
+  defs: Record<string, unknown>,
+  seen: Set<string>,
+): PropPlan | undefined {
+  if (!isPlainObject(schema)) return undefined;
+
+  if (typeof schema.$ref === "string") {
+    const ref = schema.$ref;
+    if (isCommonRef(ref, "Child") || isCommonRef(ref, "ComponentId")) return { kind: "child" };
+    if (isCommonRef(ref, "ChildList")) return { kind: "childList" };
+    if (isCommonRef(ref, "Action")) return { kind: "action" };
+    if (isCommonRef(ref, "DynamicBoolean")) return { kind: "boolean" };
+    const local = resolveLocalRef(ref, defs, seen);
+    if (local) return buildPropPlan(local, defs, seen);
+    return undefined;
+  }
+
+  if (schema.type === "boolean") return { kind: "boolean" };
+
+  if (Array.isArray(schema.allOf)) {
+    for (const branch of schema.allOf) {
+      const plan = buildPropPlan(branch, defs, seen);
+      if (plan) return plan;
+    }
+  }
+  if (Array.isArray(schema.oneOf)) {
+    for (const branch of schema.oneOf) {
+      const plan = buildPropPlan(branch, defs, seen);
+      if (plan && (plan.kind === "child" || plan.kind === "childList" || plan.kind === "action" || plan.kind === "boolean")) {
+        return plan;
+      }
+    }
+  }
+  if (Array.isArray(schema.anyOf)) {
+    for (const branch of schema.anyOf) {
+      const plan = buildPropPlan(branch, defs, seen);
+      if (plan && (plan.kind === "child" || plan.kind === "childList" || plan.kind === "action" || plan.kind === "boolean")) {
+        return plan;
+      }
+    }
+  }
+
+  if (schema.type === "array" && schema.items !== undefined) {
+    const itemPlan = buildPropPlan(schema.items, defs, seen);
+    if (itemPlan) return { kind: "array", item: itemPlan };
+  }
+
+  if (isPlainObject(schema.properties)) {
+    const fields = new Map<string, PropPlan>();
+    for (const [key, fieldSchema] of Object.entries(schema.properties)) {
+      const fieldPlan = buildPropPlan(fieldSchema, defs, seen);
+      if (fieldPlan) fields.set(key, fieldPlan);
+    }
+    if (fields.size > 0) return { kind: "object", fields };
+  }
+
+  return undefined;
+}
+
+function isCommonRef(ref: string, defName: string): boolean {
+  return ref.endsWith(`#/$defs/${defName}`) && (ref.includes("common_types.json") || ref.startsWith("#/"));
+}
+
+function resolveLocalRef(
+  ref: string,
+  defs: Record<string, unknown>,
+  seen: Set<string>,
+): unknown {
+  if (!ref.startsWith("#/$defs/")) return undefined;
+  const defKey = ref.slice("#/$defs/".length);
+  if (seen.has(defKey)) return undefined;
+  if (!Object.hasOwn(defs, defKey)) return undefined;
+  const nextSeen = new Set(seen);
+  nextSeen.add(defKey);
+  return defs[defKey];
+}

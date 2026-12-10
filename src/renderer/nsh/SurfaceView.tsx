@@ -1,9 +1,9 @@
 import { cleanup, signal, View, type JSX } from "nsh";
-import { ResolvedBinding, isComponentNode, peekValue, type ComponentNode } from "@a2ui/web_core";
 import { textFormatOf } from "../../core/text/index.ts";
 import type { CatalogRegistry, VisibilityScope } from "../../registry/index.ts";
 import type { ReaderStateStore } from "../../reader-state/index.ts";
 import type { ComponentContext, NativeAccessibility } from "../component.ts";
+import { isComponentNode, ResolvedBinding, type ComponentNode } from "../core/types.ts";
 import type { SurfaceRuntime } from "../runtime.ts";
 import type { AcceptedAction, BlockStatus, DiagnosticsSink } from "../types.ts";
 
@@ -75,8 +75,19 @@ interface Env extends SurfaceViewProps {
 /** Renders one A2UI surface of `runtime` through the registered catalog implementations. */
 export function SurfaceView(props: SurfaceViewProps): JSX.Element {
   const tick = signal(0);
+  let lastSurfaceId: string | null = null;
+  let lastSurfaceVersion = -1;
   const bump = () => tick.update((n) => n + 1);
-  cleanup(props.runtime.subscribe(bump));
+  cleanup(
+    props.runtime.subscribe(() => {
+      const sid = props.surfaceId();
+      const ver = sid ? props.runtime.surfaceVersion(sid) : -1;
+      if (sid === lastSurfaceId && ver === lastSurfaceVersion) return;
+      lastSurfaceId = sid;
+      lastSurfaceVersion = ver;
+      bump();
+    }),
+  );
 
   const refIds = new WeakMap<object, number>();
   let nextViewId = 1;
@@ -112,6 +123,8 @@ export function SurfaceView(props: SurfaceViewProps): JSX.Element {
   const rootEntries = (): readonly ChildEntry[] => {
     tick();
     const surfaceId = props.surfaceId();
+    lastSurfaceId = surfaceId;
+    lastSurfaceVersion = surfaceId ? props.runtime.surfaceVersion(surfaceId) : -1;
     const root = surfaceId ? props.runtime.root(surfaceId) : undefined;
     return root ? childEntries(env, [root]) : [];
   };
@@ -191,7 +204,17 @@ function NodeView(props: { env: Env; node: () => ComponentNode; identity: string
     env.tick();
     return props.node();
   };
-  const rawProps = () => peekValue(node().props) as Record<string, unknown>;
+  const rawProps = () => node().props;
+  let cachedRaw: Readonly<Record<string, unknown>> | null = null;
+  let cachedUnwrapped: Readonly<Record<string, unknown>> = {};
+  const unwrappedProps = (): Readonly<Record<string, unknown>> => {
+    const raw = rawProps();
+    if (raw !== cachedRaw) {
+      cachedRaw = raw;
+      cachedUnwrapped = unwrapProps(raw);
+    }
+    return cachedUnwrapped;
+  };
   const surfaceId = () => env.surfaceId() ?? "";
   const componentId = initial.componentId;
 
@@ -203,11 +226,11 @@ function NodeView(props: { env: Env; node: () => ComponentNode; identity: string
     type: initial.type,
     testID,
     node,
-    props: () => unwrapProps(rawProps()),
+    props: unwrappedProps,
     instance: () => env.runtime.instance(surfaceId(), componentId),
     write: (prop, value) => {
       const result = env.runtime.write(surfaceId(), rawProps()[prop], value);
-      env.bump();
+      if (!result.ok) env.bump();
       return result;
     },
     dispatch: (prop = "action") => {
@@ -311,16 +334,23 @@ function inspect(env: Env): SurfaceInspection {
 /** Binding values unwrapped, in arrays and plain objects too; nodes and closures pass through. */
 export function unwrapProps(props: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(props)) out[key] = unwrapValue(value);
+  for (const key in props) {
+    if (!Object.hasOwn(props, key)) continue;
+    out[key] = unwrapValue(props[key]);
+  }
   return out;
 }
 
 export function unwrapValue(value: unknown): unknown {
+  if (value === null || value === undefined || typeof value !== "object") return value;
   if (value instanceof ResolvedBinding) return value.value;
   if (Array.isArray(value)) return value.map(unwrapValue);
-  if (value !== null && typeof value === "object" && !isComponentNode(value) && Object.getPrototypeOf(value) === Object.prototype) {
+  if (!isComponentNode(value) && Object.getPrototypeOf(value) === Object.prototype) {
     const out: Record<string, unknown> = {};
-    for (const [key, inner] of Object.entries(value)) out[key] = unwrapValue(inner);
+    for (const key in value as Record<string, unknown>) {
+      if (!Object.hasOwn(value, key)) continue;
+      out[key] = unwrapValue((value as Record<string, unknown>)[key]);
+    }
     return out;
   }
   return value;

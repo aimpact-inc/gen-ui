@@ -14,10 +14,12 @@ subpath exports and clean-checkout consumer packaging land in `#19` before the
 ### Added
 
 - **A2UI v1.0 NSH renderer (`src/renderer/`, `src/registry/`, `src/reader-state/`):**
-  - `SurfaceRuntime` over pinned `@a2ui/web_core@0.17.0` with one `MessageProcessor`,
-    one `NodeResolver` per surface, diagnostics sink routing, and a Host-binding
-    profile write guard making `/`, `/bindings/*`, and `/status/*` read-only outside
-    Host updates (`sendDataModel: true` refused when profile is enabled).
+  - `SurfaceRuntime` over the gen-ui A2UI v1.0 core (`src/renderer/core/`) with
+    component table, RFC 6901 `DataModel`, scoped path resolution, template children
+    with `@index`, two-way bindings, expressions/functions, `@checks`, RPC routing,
+    diagnostics sink routing, and a Host-binding profile write guard making `/`,
+    `/bindings/*`, and `/status/*` read-only outside Host updates
+    (`sendDataModel: true` refused when profile is enabled).
   - `GenUiRenderer` and `ItemController` implementing projection-driven surface
     revisions (`<itemId>.r<rev>`), monotonic revision handling, stale drop,
     post-render disposal of superseded surfaces, and `upgrade_required` handling.
@@ -54,3 +56,22 @@ subpath exports and clean-checkout consumer packaging land in `#19` before the
     CI artifact upload (`a2ui-conformance-record`) on every run.
 - **Release metadata:** `README.md`, `CHANGELOG.md`, Apache-2.0 `NOTICE`, and
   `nsh.json` version `0.1.0`.
+
+### Changed
+
+- **Renderer core replaced `@a2ui/web_core` with a gen-ui-written A2UI v1.0 core (`#13`):**
+  - Removed `@a2ui/web_core` and `zod` from runtime `dependencies` (`@a2ui/web_core`
+    stays in `devDependencies` for the Host differential test in `tests/host/`).
+  - Changed public exports on `src/index.ts`, `src/renderer/index.ts`, and `src/registry/index.ts`:
+    - Removed `CatalogRegistry.a2uiCatalogs()` (replaced by `CatalogRegistry.catalogs(): readonly CompiledCatalog[]`).
+    - Removed `SurfaceRuntime.processor` (replaced by `onSurfaceCreated`, `onSurfaceDeleted`, `surfaceIds`, `surfaceVersion`, and `invokeAction`).
+    - Added gen-ui-owned exports on `src/renderer/index.ts` (re-exported by `src/index.ts`):
+      `isComponentNode`, `ResolvedBinding`, `WritableBinding`, and types
+      `ComponentNode`, `ComponentNodeState`, `A2uiSurface`, `ActionDispatchOptions`,
+      `ActionHandler`, `ActionPayload`, `AllowedCallers`, `CompiledCatalog`, `DataModel`,
+      `EventSource`, `EventSubscription`, `FunctionContext`, `FunctionImplementation`,
+      `OutboundMessage`, `OutboundMessageListener`, `StoredComponent`, `SurfaceError`,
+      `ValidationConfig`, `ValidationResult`, `ValidationSeverity`.
+    - Replaced `@a2ui/web_core` type imports in `ComponentContext`, `SurfaceRuntimeOptions`,
+      `SurfaceView`, `CatalogImplementation.functions`, and `catalogs/standard/nsh/catalog.tsx`
+      with the gen-ui-owned types above.

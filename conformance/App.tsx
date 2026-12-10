@@ -1,6 +1,12 @@
 import { host, mount, openUrl, signal, View } from "nsh";
-import { isComponentNode, peekValue, type ComponentNode } from "@a2ui/web_core";
-import { SurfaceView, makeNodeTestID, unwrapValue, type SurfaceInspection } from "../src/index.ts";
+import {
+  isComponentNode,
+  SurfaceView,
+  makeNodeTestID,
+  unwrapValue,
+  type ComponentNode,
+  type SurfaceInspection,
+} from "../src/index.ts";
 import { extractInfoHints } from "../tests/renderer/support/catalogs.tsx";
 import type { ExtraCatalogEntry } from "./harness.ts";
 import { ConformanceSession } from "./session.tsx";
@@ -29,7 +35,7 @@ function nodesIn(value: unknown): ComponentNode[] {
 
 /** Active tab child for Tabs and open-only content for Modal, mirroring how the basic catalog renders them. */
 function childrenOf(node: ComponentNode): ComponentNode[] {
-  const props = peekValue(node.props) as Record<string, unknown>;
+  const props = node.props;
   if (Array.isArray(props.tabs)) {
     const tabs = props.tabs as Array<{ child?: unknown }>;
     const stored = session.readerState.get("conformance", "conf", node.componentId);
@@ -46,7 +52,7 @@ function childrenOf(node: ComponentNode): ComponentNode[] {
 const SKIPPED_PROPS = new Set(["children", "child", "tabs", "trigger", "content", "action"]);
 
 function serializeViewNode(node: ComponentNode, nodePath: string): Record<string, unknown> {
-  const props = peekValue(node.props) as Record<string, unknown>;
+  const props = node.props;
   const type = node.state === "cyclic" && node.type === "Placeholder" ? (session.getDeclaredComponentType(node.componentId) ?? node.type) : node.type;
   const plainProps: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(props)) {
@@ -101,7 +107,7 @@ host.on("snapshot_state", (payload: unknown) => {
     outbound: session.outbound,
     activeSubscriptions: session.activeSubscriptionCount,
     surfaceRemoved: !session.hasSurface(targetSurfaceId),
-    surfaceIds: Array.from(session.runtime.processor.model.surfacesMap.keys()),
+    surfaceIds: [...session.runtime.surfaceIds()],
     themeAbsent: session.isThemeAbsent(),
     disposed,
   });

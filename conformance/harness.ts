@@ -1,5 +1,5 @@
 /** Upstream A2UI v1.0 conformance case types, strict-dispatch key tables, unsupported check registry and comparison helpers. */
-import type { ProcessableMessage } from "@a2ui/web_core";
+export type ProcessableMessage = Readonly<Record<string, unknown>>;
 
 export interface ExpectedAccessibilityNode {
   label?: string;

@@ -25,11 +25,8 @@
     "test:conformance:validation": "node conformance/validation/run-validation-conformance.mjs",
     "test:s0": "npm run s0:setup && npm run test:s0:node && npm run test:s0:bun && npm run test:s0:workerd && npm run test:conformance && npm run test:s0:nsh"
   },
-  "dependencies": {
-    "@a2ui/web_core": "0.17.0",
-    "zod": "3.25.76"
-  },
   "devDependencies": {
+    "@a2ui/web_core": "0.17.0",
     "esbuild": "0.25.12",
     "workerd": "1.20261207.1",
     "yaml": "2.9.1"
