@@ -56,6 +56,9 @@ const MODEL_NUMBERS = [
   "text:Card 7", // Card title
   "text:Coverage 40%", // Progress label
   "id:a2ui-cat-tabs-tab-0 >> text:First", // Tabs title
+  "id:a2ui-cat-choice-option-pct >> text:41.5%", // unselected ChoicePicker option
+  "id:a2ui-cat-flt-option-y2026 >> text:2026", // unselected FilterBar option
+  "id:a2ui-cat-confirm-cancel >> text:12%", // Confirm cancelLabel
 ];
 
 describe("standard catalog in nsh test (light and dark)", () => {

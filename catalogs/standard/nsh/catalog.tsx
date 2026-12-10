@@ -351,7 +351,7 @@ const choicePicker: ComponentImplementation = {
                 onPress={() => pick(option().value)}
                 class={chosen().includes(option().value) ? "rounded bg-primary px-2 py-1" : "rounded bg-muted px-2 py-1"}
               >
-                <Text class={chosen().includes(option().value) ? "text-xs text-primary-foreground" : "text-xs text-foreground"}>
+                <Text class={chosen().includes(option().value) ? "text-xs text-primary-foreground" : `text-xs ${MODEL_TEXT}`}>
                   {text(option().label) ?? ""}
                 </Text>
               </Button>
@@ -395,7 +395,7 @@ function confirm(strings: StandardStrings): ComponentImplementation {
                 <Text class="text-sm text-primary-foreground">{text(p().confirmLabel) ?? ""}</Text>
               </Button>
               <Button testID={`${ctx.testID}-cancel`} disabled={sent()} onPress={() => ctx.setReaderValue("cancelled")} class="rounded bg-muted px-3 py-1">
-                <Text class="text-sm text-foreground">{text(p().cancelLabel) ?? strings.cancel}</Text>
+                <Text class={`text-sm ${MODEL_TEXT}`}>{text(p().cancelLabel) ?? strings.cancel}</Text>
               </Button>
             </View>
           </Box>
@@ -425,7 +425,7 @@ const filterBar: ComponentImplementation = {
               onPress={() => ctx.setReaderValue(option().value)}
               class={selected() === option().value ? "rounded bg-primary px-2 py-1" : "rounded bg-muted px-2 py-1"}
             >
-              <Text class={selected() === option().value ? "text-xs text-primary-foreground" : "text-xs text-foreground"}>
+              <Text class={selected() === option().value ? "text-xs text-primary-foreground" : `text-xs ${MODEL_TEXT}`}>
                 {text(option().label) ?? ""}
               </Text>
             </Button>
