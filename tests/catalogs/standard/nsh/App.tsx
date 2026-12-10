@@ -1,4 +1,4 @@
-import { host, mount, token, View } from "nsh";
+import { host, mount, signal, token, View } from "nsh";
 import {
   CatalogRegistry,
   GenUiItem,
@@ -88,15 +88,30 @@ const KIT_ITEMS: Readonly<Record<string, { status: string; snapshot: Record<stri
   kit_failed: { status: "failed", snapshot: { asOf: "2026-12-09", label: "Reading", value: "7" } },
 };
 
-function surface(itemKey: string, components: ComponentInstance[], dataModel: Record<string, unknown>): ReadResult {
+function surface(itemKey: string, components: ComponentInstance[], dataModel: Record<string, unknown>, rev = 1): ReadResult {
   return {
     kind: "surface",
-    rev: 1,
-    createSurface: { version: "1.0", createSurface: { surfaceId: `${itemKey}.r1`, catalogId: STANDARD, components, dataModel } },
+    rev,
+    createSurface: { version: "1.0", createSurface: { surfaceId: `${itemKey}.r${rev}`, catalogId: STANDARD, components, dataModel } },
   };
 }
 
+/** The audio item's revision; a new one keeps the AudioPlayer's id and changes its source. */
+const audioRev = signal(1);
+
 function read(itemKey: string): ReadResult {
+  if (itemKey === "aud1") {
+    const rev = audioRev();
+    return surface(
+      itemKey,
+      [
+        { id: "root", component: "Column", children: ["aud"] },
+        { id: "aud", component: "AudioPlayer", url: `https://example.org/briefing-r${rev}.mp3`, title: `Briefing r${rev}` },
+      ],
+      { bindings: {}, status: {}, ui: {} },
+      rev,
+    );
+  }
   const kit = KIT_ITEMS[itemKey];
   if (kit) {
     return surface(
@@ -144,13 +159,15 @@ host.on("tokens", () =>
   }),
 );
 
-const items = params.scene === "kit" ? Object.keys(KIT_ITEMS) : ["cat"];
+host.on("audio_rev2", () => audioRev.set(2));
+
+const items = params.scene === "kit" ? Object.keys(KIT_ITEMS) : params.scene === "audio" ? ["aud1"] : ["cat"];
 
 mount(() => (
   <View class="flex-1 gap-3 bg-background p-4">
     <Each of={items} key={(itemKey) => itemKey}>
       {(itemKey) => (
-        <GenUiItem renderer={renderer} botId="bot" itemKey={itemKey()} projection={() => ({ rev: 1, acceptedActions: [] })} appearance={appearance} />
+        <GenUiItem renderer={renderer} botId="bot" itemKey={itemKey()} projection={() => ({ rev: itemKey() === "aud1" ? audioRev() : 1, acceptedActions: [] })} appearance={appearance} />
       )}
     </Each>
   </View>

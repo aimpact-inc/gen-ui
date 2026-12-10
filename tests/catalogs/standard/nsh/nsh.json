@@ -1,7 +1,7 @@
 {
   "name": "gen-ui standard catalog tests",
   "id": "io.aimpact.genui.standardtests",
-  "capabilities": { "host": true, "openUrl": true },
+  "capabilities": { "host": true, "openUrl": true, "audio": true, "network": { "hosts": ["example.org"] } },
   "theme": {
     "cssVars": {
       "light": {

@@ -13,7 +13,7 @@ const SCHEMES: readonly Scheme[] = ["light", "dark"];
 const NO_VALUE = "no value";
 const dataAsOf = (asOf: string) => `Data as of ${asOf}`;
 
-async function openScene(scene: "catalog" | "kit", colorScheme: Scheme, variant = "good"): Promise<App> {
+async function openScene(scene: "catalog" | "kit" | "audio", colorScheme: Scheme, variant = "good"): Promise<App> {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 1000,
@@ -22,6 +22,7 @@ async function openScene(scene: "catalog" | "kit", colorScheme: Scheme, variant 
     host: { params: { scene, variant }, handlers: { tokens: null, diagnostic: null, act: null, retry: null } },
   });
   if (scene === "catalog") await app.waitFor("text:List item");
+  else if (scene === "audio") await app.waitFor("text:Briefing r1");
   else await app.waitUntil(() => app.texts().some((t) => t.includes("This block could not be loaded")));
   return app;
 }
@@ -104,6 +105,16 @@ describe("standard catalog in nsh test (light and dark)", () => {
     expect(left.x).toBe(row.x);
     // spaceBetween puts the last child at the row's end.
     expect(right.x + right.width).toBe(row.x + row.width);
+  });
+
+  test("AudioPlayer plays the current revision's source after a revision changes it", async () => {
+    const app = await openScene("audio", "light");
+    await app.press("id:a2ui-aud1-aud-play");
+    await app.host.send("audio_rev2");
+    await app.waitFor("text:Briefing r2");
+    await app.press("id:a2ui-aud1-aud-play");
+    const opened = app.audio().filter((call) => call.command === "open").map((call) => call.src);
+    expect(opened).toEqual(["https://example.org/briefing-r1.mp3", "https://example.org/briefing-r2.mp3"]);
   });
 
   test("visibleWhen follows the FilterBar through the selector", async () => {

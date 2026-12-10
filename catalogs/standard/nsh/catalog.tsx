@@ -467,17 +467,26 @@ const video: ComponentImplementation = {
   ),
 };
 
-/** The player is made on the first press, so an app without the `audio` capability only fails when played. */
+/**
+ * The player is made on the first press, so an app without the `audio` capability only fails when played. A new
+ * revision keeps this render instance, so a press with a changed `url` replaces the player.
+ */
 const audioPlayer: ComponentImplementation = {
   render: (ctx) => {
     let player: NativeAudioPlayer | undefined;
+    let source: string | undefined;
     return (
       <Box ctx={ctx} class="flex-row items-center gap-2">
         <Button
           testID={`${ctx.testID}-play`}
           accessibilityLabel={text(ctx.props().title)}
           onPress={() => {
-            player ??= new NativeAudioPlayer(text(ctx.props().url) ?? "");
+            const url = text(ctx.props().url) ?? "";
+            if (player === undefined || source !== url) {
+              player?.dispose();
+              player = new NativeAudioPlayer(url);
+              source = url;
+            }
             void player.play();
           }}
           class="rounded bg-muted px-2 py-1"
