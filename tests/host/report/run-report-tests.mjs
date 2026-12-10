@@ -24,7 +24,7 @@ const paipanGolden = loadJson(
 const baziSelection = paipanGolden.cases[0].selections[0].selection;
 
 // Verify .github/workflows/release.yml parses and carries required @aimpact-inc/gen-ui-host
-// manifest generation, provenance, and owner-publish safeguards.
+// manifest generation, credential/OIDC isolation, provenance, and owner-publish safeguards.
 function verifyReleaseWorkflow() {
   const raw = readFileSync(resolve(REPO_ROOT, ".github/workflows/release.yml"), "utf8");
   const doc = YAML.parse(raw);
@@ -40,11 +40,116 @@ function verifyReleaseWorkflow() {
   if (doc?.on?.workflow_dispatch?.inputs?.dry_run?.default !== true) {
     throw new Error("release.yml dry_run default must be true");
   }
-  if (doc?.permissions?.["id-token"] !== "write") {
-    throw new Error("release.yml must grant permissions.id-token: write for npm provenance");
+
+  // Isolate OIDC id-token: write and NPM_TOKEN in a publish-only job: workflow scope grants
+  // no id-token, `build` has contents: read only with persist-credentials: false, and `publish`
+  // checks out nothing, runs no repo/dependency code, and scopes NODE_AUTH_TOKEN to publish only.
+  if (doc?.permissions?.["id-token"] !== undefined) {
+    throw new Error("release.yml must not grant workflow-level permissions.id-token");
   }
-  if (!raw.includes("npm publish --provenance")) {
-    throw new Error("release.yml must publish with --provenance");
+  if (doc?.env && (Object.hasOwn(doc.env, "NODE_AUTH_TOKEN") || JSON.stringify(doc.env).includes("NPM_TOKEN"))) {
+    throw new Error("release.yml must not expose NODE_AUTH_TOKEN/NPM_TOKEN at workflow scope");
+  }
+
+  const jobNames = Object.keys(doc?.jobs ?? {}).sort();
+  if (jobNames.length !== 2 || jobNames[0] !== "build" || jobNames[1] !== "publish") {
+    throw new Error(`release.yml must define exactly build and publish jobs, got: ${JSON.stringify(jobNames)}`);
+  }
+
+  const buildJob = doc.jobs.build;
+  const publishJob = doc.jobs.publish;
+
+  const buildPermKeys = Object.keys(buildJob?.permissions ?? {});
+  if (buildPermKeys.length !== 1 || buildJob.permissions.contents !== "read") {
+    throw new Error(`jobs.build.permissions must be contents: read only, got: ${JSON.stringify(buildJob?.permissions)}`);
+  }
+
+  const buildSteps = Array.isArray(buildJob?.steps) ? buildJob.steps : [];
+  const checkoutSteps = buildSteps.filter((s) => typeof s?.uses === "string" && s.uses.startsWith("actions/checkout@"));
+  if (checkoutSteps.length !== 1 || checkoutSteps[0]?.with?.["persist-credentials"] !== false) {
+    throw new Error("jobs.build must check out with persist-credentials: false");
+  }
+
+  const buildSerialized = JSON.stringify(buildJob);
+  if (buildSerialized.includes("NPM_TOKEN") || buildSerialized.includes("NODE_AUTH_TOKEN")) {
+    throw new Error("jobs.build must not reference NPM_TOKEN or NODE_AUTH_TOKEN");
+  }
+  if (buildSteps.some((s) => typeof s?.run === "string" && /\bnpm\s+publish\b/.test(s.run))) {
+    throw new Error("jobs.build must not run npm publish");
+  }
+  if (!buildSteps.some((s) => typeof s?.run === "string" && /\bnpm\s+pack\b/.test(s.run))) {
+    throw new Error("jobs.build must run npm pack");
+  }
+  if (!buildSteps.some((s) => typeof s?.uses === "string" && s.uses.startsWith("actions/upload-artifact@"))) {
+    throw new Error("jobs.build must upload the packed tarball and listing via actions/upload-artifact");
+  }
+
+  const publishNeeds = Array.isArray(publishJob?.needs) ? publishJob.needs : [publishJob?.needs];
+  if (publishNeeds.length !== 1 || publishNeeds[0] !== "build") {
+    throw new Error(`jobs.publish.needs must require build, got: ${JSON.stringify(publishJob?.needs)}`);
+  }
+  const publishIf = typeof publishJob?.if === "string" ? publishJob.if : "";
+  if (!/dry_run\s*==\s*false|!\s*inputs\.dry_run/.test(publishIf)) {
+    throw new Error(`jobs.publish.if must stop after build when dry_run=true, got: ${JSON.stringify(publishJob?.if)}`);
+  }
+
+  const publishPermKeys = Object.keys(publishJob?.permissions ?? {});
+  if (publishPermKeys.length !== 1 || publishJob.permissions["id-token"] !== "write") {
+    throw new Error(
+      `jobs.publish.permissions must grant id-token: write only, got: ${JSON.stringify(publishJob?.permissions)}`,
+    );
+  }
+  if (
+    publishJob?.env &&
+    (Object.hasOwn(publishJob.env, "NODE_AUTH_TOKEN") || JSON.stringify(publishJob.env).includes("NPM_TOKEN"))
+  ) {
+    throw new Error("jobs.publish must not set NODE_AUTH_TOKEN at job scope");
+  }
+
+  const publishSteps = Array.isArray(publishJob?.steps) ? publishJob.steps : [];
+  if (publishSteps.some((s) => typeof s?.uses === "string" && s.uses.startsWith("actions/checkout@"))) {
+    throw new Error("jobs.publish must not check out the repository");
+  }
+  if (publishSteps.some((s) => typeof s?.uses === "string" && s.uses.startsWith("oven-sh/setup-bun@"))) {
+    throw new Error("jobs.publish must not set up bun or run repo/dependency code");
+  }
+  for (const step of publishSteps) {
+    const run = typeof step?.run === "string" ? step.run : "";
+    for (const forbidden of [/\bbun\s+install\b/, /\bs0:setup\b/, /\besbuild\b/, /\bworkerd\b/, /run-report-tests/]) {
+      if (forbidden.test(run)) {
+        throw new Error(`jobs.publish must not run repository or dependency code (matched ${forbidden})`);
+      }
+    }
+  }
+  if (!publishSteps.some((s) => typeof s?.uses === "string" && s.uses.startsWith("actions/download-artifact@"))) {
+    throw new Error("jobs.publish must download the packed artifact via actions/download-artifact");
+  }
+
+  const authSteps = publishSteps.filter((s) => {
+    const serialized = JSON.stringify(s);
+    return serialized.includes("NODE_AUTH_TOKEN") || serialized.includes("NPM_TOKEN");
+  });
+  const publishCmdSteps = publishSteps.filter(
+    (s) => typeof s?.run === "string" && /\bnpm\s+publish\b/.test(s.run),
+  );
+  if (publishCmdSteps.length !== 1) {
+    throw new Error(`jobs.publish must contain exactly one npm publish step, got ${publishCmdSteps.length}`);
+  }
+  const publishStep = publishCmdSteps[0];
+  if (authSteps.length !== 1 || authSteps[0] !== publishStep) {
+    throw new Error("NODE_AUTH_TOKEN / secrets.NPM_TOKEN must be scoped to the single npm publish step only");
+  }
+  if (publishStep?.env?.NODE_AUTH_TOKEN !== "${{ secrets.NPM_TOKEN }}") {
+    throw new Error("publish step must bind NODE_AUTH_TOKEN to ${{ secrets.NPM_TOKEN }}");
+  }
+  if (
+    !/npm\s+publish\s+"\$TARBALL"[^\n]*--provenance/.test(publishStep.run) ||
+    !publishStep.run.includes("--ignore-scripts")
+  ) {
+    throw new Error('publish step must run `npm publish "$TARBALL" --provenance ... --ignore-scripts`');
+  }
+  if (!publishSteps.some((s) => typeof s?.run === "string" && s.run.includes("tar") && s.run.includes("pack-files.txt"))) {
+    throw new Error("jobs.publish must verify the downloaded tarball listing against pack-files.txt");
   }
   if (!raw.includes("npm view") || !raw.includes("npm audit signatures")) {
     throw new Error("release.yml must verify published version and provenance via npm view and npm audit signatures");

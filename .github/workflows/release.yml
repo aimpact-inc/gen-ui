@@ -36,22 +36,23 @@ concurrency:
   group: release-host
   cancel-in-progress: false
 
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
 
 jobs:
-  release-host:
-    name: Verify, Build and Publish UI-free Host Package
+  build:
+    name: Build, Verify and Pack UI-free Host Package
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -291,25 +292,156 @@ jobs:
           rmSync(tmp, { recursive: true, force: true });
           JS
 
-      - name: Pack dry-run inspection
-        working-directory: dist/gen-ui-host
-        run: npm pack --dry-run
+      - name: Pack tarball and record file listing
+        run: |
+          node --input-type=module - <<'JS'
+          import { execFileSync } from "node:child_process";
+          import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+          import { resolve } from "node:path";
+
+          const distDir = resolve("dist/gen-ui-host");
+          const artifactDir = resolve("dist/gen-ui-host-artifact");
+          rmSync(artifactDir, { recursive: true, force: true });
+          mkdirSync(artifactDir, { recursive: true });
+
+          const packRaw = execFileSync("npm", ["pack", "--json"], {
+            cwd: distDir,
+            encoding: "utf8",
+          });
+          const packInfo = JSON.parse(packRaw);
+          if (!Array.isArray(packInfo) || packInfo.length !== 1) {
+            throw new Error(`Expected single npm pack record, got: ${packRaw}`);
+          }
+          const { filename, files } = packInfo[0];
+          if (typeof filename !== "string" || !filename.endsWith(".tgz") || !Array.isArray(files)) {
+            throw new Error(`Unexpected npm pack metadata: ${packRaw}`);
+          }
+          const packedPaths = files.map((entry) => entry.path).sort();
+          renameSync(resolve(distDir, filename), resolve(artifactDir, filename));
+          writeFileSync(resolve(artifactDir, "pack-files.txt"), `${packedPaths.join("\n")}\n`);
+          console.log(`Packed ${filename} (${packedPaths.length} files): ${packedPaths.join(", ")}`);
+          JS
+
+      - name: Upload packed tarball and file listing artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gen-ui-host-package
+          path: dist/gen-ui-host-artifact/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish @aimpact-inc/gen-ui-host with npm provenance
+    needs: build
+    if: ${{ inputs.dry_run == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Download packed tarball and file listing artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: gen-ui-host-package
+          path: artifact
+
+      - name: Verify downloaded tarball and file listing
+        id: verify-artifact
+        env:
+          PKG_NAME: ${{ inputs.package_name }}
+          PKG_VERSION: ${{ inputs.version }}
+          NPM_TAG: ${{ inputs.npm_tag }}
+        run: |
+          node --input-type=module - <<'JS'
+          import { execFileSync } from "node:child_process";
+          import { appendFileSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+          import { resolve } from "node:path";
+
+          const artifactDir = resolve("artifact");
+          const entries = readdirSync(artifactDir).sort();
+          const tgzEntries = entries.filter((name) => name.endsWith(".tgz"));
+          if (entries.length !== 2 || tgzEntries.length !== 1 || !entries.includes("pack-files.txt")) {
+            throw new Error(
+              `Artifact directory must contain exactly one .tgz and pack-files.txt, got: ${JSON.stringify(entries)}`,
+            );
+          }
+
+          const tarballPath = resolve(artifactDir, tgzEntries[0]);
+          const listingPath = resolve(artifactDir, "pack-files.txt");
+          if (!lstatSync(tarballPath).isFile() || !lstatSync(listingPath).isFile()) {
+            throw new Error("Artifact entries must be regular files.");
+          }
+
+          const recordedFiles = readFileSync(listingPath, "utf8")
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0)
+            .sort();
+
+          const tarMembers = execFileSync("tar", ["-tzf", tarballPath], { encoding: "utf8" })
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0);
+
+          const actualFiles = [];
+          for (const member of tarMembers) {
+            if (!member.startsWith("package/") || member.includes("..") || member.endsWith("/")) {
+              throw new Error(`Unexpected tarball member path: ${JSON.stringify(member)}`);
+            }
+            actualFiles.push(member.slice("package/".length));
+          }
+          actualFiles.sort();
+
+          if (JSON.stringify(actualFiles) !== JSON.stringify(recordedFiles)) {
+            throw new Error(
+              `Tarball listing mismatch.\nRecorded: ${JSON.stringify(recordedFiles)}\nActual:   ${JSON.stringify(actualFiles)}`,
+            );
+          }
+
+          const pkgJsonRaw = execFileSync("tar", ["-xOzf", tarballPath, "package/package.json"], {
+            encoding: "utf8",
+          });
+          const manifest = JSON.parse(pkgJsonRaw);
+          const expectedName = (process.env.PKG_NAME ?? "").trim();
+          const expectedVersion = (process.env.PKG_VERSION ?? "").trim();
+          const npmTag = (process.env.NPM_TAG ?? "").trim();
+          if (manifest.name !== expectedName || manifest.version !== expectedVersion) {
+            throw new Error(
+              `Tarball manifest (${manifest.name}@${manifest.version}) does not match inputs (${expectedName}@${expectedVersion})`,
+            );
+          }
+          if (expectedVersion === "0.0.0") {
+            throw new Error("Refusing to publish version 0.0.0.");
+          }
+          if (npmTag !== "latest" && npmTag !== "next") {
+            throw new Error(`Unsupported npm dist-tag: ${JSON.stringify(npmTag)}`);
+          }
+
+          if (process.env.GITHUB_OUTPUT) {
+            appendFileSync(process.env.GITHUB_OUTPUT, `tarball=${tarballPath}\n`);
+          }
+          console.log(`Verified ${tgzEntries[0]} (${actualFiles.length} files): ${actualFiles.join(", ")}`);
+          JS
 
       - name: Publish @aimpact-inc/gen-ui-host with npm provenance
-        if: ${{ inputs.dry_run == false }}
-        working-directory: dist/gen-ui-host
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_TAG: ${{ inputs.npm_tag }}
-        run: npm publish --provenance --access public --tag "$NPM_TAG"
+          TARBALL: ${{ steps.verify-artifact.outputs.tarball }}
+        run: npm publish "$TARBALL" --provenance --access public --tag "$NPM_TAG" --ignore-scripts
 
       - name: Verify published version and provenance attestation
-        if: ${{ inputs.dry_run == false }}
         env:
           PKG_NAME: ${{ inputs.package_name }}
           PKG_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          unset NPM_CONFIG_USERCONFIG
           SPEC="${PKG_NAME}@${PKG_VERSION}"
           echo "Waiting for registry visibility of ${SPEC}"
           for attempt in 1 2 3 4 5 6; do
