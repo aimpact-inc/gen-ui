@@ -42,11 +42,12 @@ copies the published schema.
 - Declare the prop on each filterable component as exactly
   `"visibleWhen": { "$ref": "#/$defs/VisibleWhen" }`. The Host recognises it by that
   name, and accepts only literal filter keys, never a binding or function call.
-- A component shows while its `FilterBar` has one of the values in `in`. A rule whose
-  filter has no selected value hides the component. Rendering, the Host's
-  `filter_empty_container` check and print all decide with `src/core/select/`.
-- `FilterBar` itself has no `visibleWhen`: the reader must always be able to change the
-  selection.
+- A component shows when its parent shows and its `FilterBar` has one of the values in
+  `in`. A rule whose filter has no selected value hides the component. Rendering, the
+  Host's `filter_empty_container` check and print all decide with `src/core/select/`
+  (`visibleIds` for a tree, `isVisible` for one rule).
+- `FilterBar` itself has no `visibleWhen`, so the reader can change the selection.
+  Keeping a FilterBar out of filterable containers is a Host placement rule.
 - Check: `checkVisibleWhenCopy(catalog, publishedSchema)`.
 
 ## Text props

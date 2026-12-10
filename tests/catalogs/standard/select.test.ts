@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { collectFilters, enumerateSelections, isVisible, type SelectComponent } from "../../../src/core/select/index.ts";
+import { collectFilters, enumerateSelections, isVisible, visibleIds, type SelectComponent } from "../../../src/core/select/index.ts";
 
 const components: SelectComponent[] = [
   { id: "root", component: "Column", children: ["period", "region", "q", "y"] },
@@ -32,6 +32,23 @@ test("isVisible: no rule shows, a selected value in the rule shows, others hide"
 
 test("isVisible: a rule on a filter with no selected value hides", () => {
   assert.equal(isVisible({ filter: "period", in: ["quarter"] }, { region: "all" }), false);
+});
+
+test("visibleIds hides a child whose own rule holds when its parent is hidden", () => {
+  const tree: SelectComponent[] = [
+    { id: "root", component: "Column", children: ["period", "quarterly"] },
+    ...components.filter((component) => component.id === "period"),
+    { id: "quarterly", component: "Card", child: "inner", visibleWhen: { filter: "period", in: ["quarter"] } },
+    { id: "inner", component: "Column", children: ["note"] },
+    { id: "note", component: "Text", text: "N", visibleWhen: { filter: "period", in: ["quarter", "year"] } },
+  ];
+  const childIds = (component: SelectComponent): readonly string[] =>
+    typeof component.child === "string" ? [component.child] : ((component.children as string[] | undefined) ?? []);
+  assert.deepEqual([...visibleIds(tree, { period: "year" }, childIds)].sort(), ["period", "root"]);
+  assert.deepEqual(
+    [...visibleIds(tree, { period: "quarter" }, childIds)].sort(),
+    ["inner", "note", "period", "quarterly", "root"],
+  );
 });
 
 test("collectFilters reads every FilterBar in order", () => {

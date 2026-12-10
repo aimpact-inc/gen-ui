@@ -37,6 +37,30 @@ export function isVisible(visibleWhen: VisibleWhen | undefined, selection: Filte
   return selected !== undefined && visibleWhen.in.includes(selected);
 }
 
+/**
+ * The ids of the components that show under `selection`: a component shows when its own
+ * rule holds and its parent shows. `childIds` returns a component's child ids (for a
+ * template child, the template's `componentId`); the caller knows its catalogs' slots.
+ */
+export function visibleIds(
+  components: readonly SelectComponent[],
+  selection: FilterSelection,
+  childIds: (component: SelectComponent) => readonly string[],
+  rootId = "root",
+): Set<string> {
+  const byId = new Map(components.map((component) => [component.id, component]));
+  const visible = new Set<string>();
+  const pending = [rootId];
+  while (pending.length > 0) {
+    const component = byId.get(pending.pop()!);
+    if (component === undefined || visible.has(component.id)) continue;
+    if (!isVisible(component.visibleWhen, selection)) continue;
+    visible.add(component.id);
+    pending.push(...childIds(component));
+  }
+  return visible;
+}
+
 /** The FilterBars of a surface, in component order. */
 export function collectFilters(components: readonly SelectComponent[]): FilterSpec[] {
   const filters: FilterSpec[] = [];

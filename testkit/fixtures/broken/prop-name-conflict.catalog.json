@@ -33,9 +33,13 @@
           "$ref": "#/$defs/VisibleWhen"
         },
         "layout": {
-          "type": [
-            "string",
-            "null"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -101,8 +105,7 @@
             "type": "string",
             "minLength": 1
           },
-          "minItems": 1,
-          "uniqueItems": true
+          "minItems": 1
         }
       },
       "required": [

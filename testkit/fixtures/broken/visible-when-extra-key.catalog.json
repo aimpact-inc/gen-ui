@@ -68,8 +68,7 @@
             "type": "string",
             "minLength": 1
           },
-          "minItems": 1,
-          "uniqueItems": true
+          "minItems": 1
         },
         "not": {
           "type": "boolean"

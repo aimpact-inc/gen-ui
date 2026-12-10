@@ -259,8 +259,7 @@
             "$ref": "common_types.json#/$defs/ComponentId"
           },
           "minItems": 1,
-          "maxItems": 8,
-          "uniqueItems": true
+          "maxItems": 8
         },
         "visibleWhen": {
           "$ref": "#/$defs/VisibleWhen"
@@ -314,8 +313,7 @@
             "$ref": "common_types.json#/$defs/ComponentId"
           },
           "minItems": 1,
-          "maxItems": 8,
-          "uniqueItems": true
+          "maxItems": 8
         },
         "visibleWhen": {
           "$ref": "#/$defs/VisibleWhen"
@@ -371,9 +369,13 @@
           "items": {
             "type": "array",
             "items": {
-              "type": [
-                "string",
-                "null"
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           }
@@ -412,9 +414,13 @@
                 "minLength": 1
               },
               "valueText": {
-                "type": [
-                  "string",
-                  "null"
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ]
               }
             },
@@ -447,11 +453,15 @@
           "description": "Plain label of the figure."
         },
         "valueText": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Model-written figure as text. null is a missing value."
+          "description": "Model-written figure as text. null is a missing value.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "caption": {
           "type": "string",
@@ -1016,8 +1026,7 @@
             "type": "string",
             "minLength": 1
           },
-          "minItems": 1,
-          "uniqueItems": true
+          "minItems": 1
         }
       },
       "required": [
