@@ -1,6 +1,5 @@
 import {
   admitModelSubmission,
-  collectComponentTextFields,
   collectReachableComponentIds,
   snapshotDigest,
   type AdmittedBindingRecord as CoreAdmittedBindingRecord,
@@ -198,6 +197,23 @@ export function admitReportSubmission(
       }
     : undefined;
 
+  const reportErrors: AdmissionError[] = [];
+  const bindings = new Map<string, AdmittedBindingRecord>();
+  const statusByComponentId: Record<string, BlockStatus> = Object.create(null);
+  const reportTextContextByCompId = new Map<
+    string,
+    {
+      readonly ownBinding?: {
+        readonly bindingName: string;
+        readonly snapshotRoot: unknown;
+        readonly evidence: readonly EvidenceNumber[];
+        readonly subjectCodes: readonly string[];
+      };
+      readonly citedEvidence?: readonly EvidenceNumber[];
+      readonly citedSubjectCodes?: readonly string[];
+    }
+  >();
+
   const admitted = admitModelSubmission(submission, {
     defaultCatalogId: options.defaultCatalogId,
     catalogs: options.catalogs,
@@ -210,14 +226,171 @@ export function admitReportSubmission(
       return r === null ? { ok: false } : { ok: true, snapshotRoot: r.snapshotRoot, sourceId: r.sourceId };
     },
     trustedSources: options.trustedSources,
-    // Report-level checkText runs below once citations and block status are computed.
-    checkText: () => ({ ok: true }),
+    onBeforeTextCheck: ({ components, bindings: coreBindings, hostBoundByComponentId }) => {
+      // D3.6 presentation allow-list.
+      if (options.presentation === "report") {
+        for (let i = 0; i < components.length; i += 1) {
+          const comp = components[i]!;
+          const catId = comp["@catalogId"] ?? options.defaultCatalogId;
+          const def = options.catalogs.get(catId)?.components.get(comp.component);
+          if (!def?.hostBound && !REPORT_STANDARD_COMPONENTS.has(comp.component)) {
+            reportErrors.push({
+              code: "presentation_disallowed",
+              pointer: `/components/${i}/component`,
+              message: `Model-filled component "${comp.component}" is not allowed in "report" presentation`,
+            });
+          }
+        }
+      }
+      if (reportErrors.length > 0) return false;
+
+      // D6 filter_empty_container.
+      reportErrors.push(...checkFilterEmptyContainers(components));
+      if (reportErrors.length > 0) return false;
+
+      // Build report binding records with block status & attempt history.
+      for (const [compId, ident] of hostBoundByComponentId.entries()) {
+        const coreRec = coreBindings.get(ident.bindingName)!;
+        const prevRec = options.prior?.bindings.get(ident.bindingName);
+        if (prevRec) {
+          bindings.set(ident.bindingName, prevRec);
+          statusByComponentId[compId] = prevRec.status;
+        } else {
+          const adapter = options.adapters.get(adapterKey(ident.catalogId, ident.component))!;
+          const status =
+            options.initialStatusOverrides?.get(compId) ?? adapter.deriveStatus(coreRec.snapshotRoot);
+          const rec: AdmittedBindingRecord = {
+            ...coreRec,
+            status,
+            attempts: [{ attemptId: "a1", status, digest: coreRec.digest }],
+          };
+          bindings.set(ident.bindingName, rec);
+          statusByComponentId[compId] = status;
+        }
+      }
+
+      // D3.6 citations & per-component report text context.
+      const compById = new Map(components.map((c) => [c.id, c]));
+      const topologyEntries = new Map<string, TopologyEntry>();
+      for (let i = 0; i < components.length; i += 1) {
+        const comp = components[i]!;
+        const catId = comp["@catalogId"] ?? options.defaultCatalogId;
+        const def = options.catalogs.get(catId)?.components.get(comp.component);
+        topologyEntries.set(comp.id, { comp, pointer: `/components/${i}`, def });
+      }
+      const mountedIds = collectReachableComponentIds(topologyEntries, "root", {
+        excludeFields: NON_MOUNTING_CITATION_FIELDS,
+      });
+
+      for (let i = 0; i < components.length; i += 1) {
+        const comp = components[i]!;
+        const ptr = `/components/${i}`;
+        const catId = comp["@catalogId"] ?? options.defaultCatalogId;
+        const def = options.catalogs.get(catId)?.components.get(comp.component);
+
+        let ownBinding:
+          | {
+              readonly bindingName: string;
+              readonly snapshotRoot: unknown;
+              readonly evidence: readonly EvidenceNumber[];
+              readonly subjectCodes: readonly string[];
+            }
+          | undefined;
+
+        if (def?.hostBound) {
+          const ident = hostBoundByComponentId.get(comp.id)!;
+          const bRec = bindings.get(ident.bindingName)!;
+          const adapter = options.adapters.get(adapterKey(ident.catalogId, ident.component))!;
+          ownBinding = {
+            bindingName: ident.bindingName,
+            snapshotRoot: bRec.snapshotRoot,
+            evidence: bRec.status === "ready" ? adapter.extractEvidence(bRec.snapshotRoot) : [],
+            subjectCodes: adapter.extractSubjectCodes?.(bRec.snapshotRoot) ?? [],
+          };
+        }
+
+        let citedEvidence: EvidenceNumber[] | undefined;
+        let citedSubjectCodes: string[] | undefined;
+
+        if (options.presentation === "report" && (comp.component === "Narrative" || comp.component === "Callout")) {
+          citedEvidence = [];
+          citedSubjectCodes = [];
+          if (Array.isArray(comp.citations)) {
+            for (let cIdx = 0; cIdx < comp.citations.length; cIdx += 1) {
+              const citedId = comp.citations[cIdx];
+              const citePtr = `${ptr}/citations/${cIdx}`;
+              if (typeof citedId !== "string" || !mountedIds.has(citedId)) {
+                reportErrors.push({
+                  code: "citation_invalid",
+                  pointer: citePtr,
+                  message: `Citation "${String(citedId)}" does not refer to a mounted component`,
+                });
+                continue;
+              }
+              const citedComp = compById.get(citedId);
+              const citedCatId = citedComp?.["@catalogId"] ?? options.defaultCatalogId;
+              const citedDef = citedComp
+                ? options.catalogs.get(citedCatId)?.components.get(citedComp.component)
+                : undefined;
+              if (!citedComp || !citedDef?.hostBound || !citedDef.hostBound.citable) {
+                reportErrors.push({
+                  code: "citation_invalid",
+                  pointer: citePtr,
+                  message: `Component "${citedId}" is not a citable Host-bound block`,
+                });
+                continue;
+              }
+              const ident = hostBoundByComponentId.get(citedId);
+              const bRec = ident ? bindings.get(ident.bindingName) : undefined;
+              if (!bRec || bRec.status !== "ready") {
+                reportErrors.push({
+                  code: "citation_invalid",
+                  pointer: citePtr,
+                  message: `Cited block "${citedId}" is not ready (status: ${bRec?.status ?? "missing"})`,
+                });
+                continue;
+              }
+              const adapter = options.adapters.get(adapterKey(citedCatId, citedComp.component))!;
+              citedEvidence.push(...adapter.extractEvidence(bRec.snapshotRoot));
+              citedSubjectCodes.push(...(adapter.extractSubjectCodes?.(bRec.snapshotRoot) ?? []));
+            }
+          }
+        }
+
+        reportTextContextByCompId.set(comp.id, { ownBinding, citedEvidence, citedSubjectCodes });
+      }
+      return true;
+    },
+    checkText: (input) => {
+      const ctx = reportTextContextByCompId.get(input.componentId);
+      const textResult = options.checkText({
+        text: input.text,
+        pointer: input.pointer,
+        componentId: input.componentId,
+        componentType: input.componentType,
+        presentation: options.presentation,
+        ...(ctx?.ownBinding ? { ownBinding: ctx.ownBinding } : {}),
+        ...(ctx?.citedEvidence
+          ? { citedEvidence: ctx.citedEvidence, citedSubjectCodes: ctx.citedSubjectCodes }
+          : {}),
+      });
+      if (!textResult.ok) {
+        reportErrors.push({
+          code: textResult.code ?? "text_rejected",
+          pointer: input.pointer,
+          message: textResult.reason,
+        });
+        return { ok: false, reason: textResult.reason };
+      }
+      return { ok: true };
+    },
     prior: corePrior,
     // Report S0 gate tests explicitly exercise unmounted orphan blocks (`report_cite_unmounted_block`)
     // and NSH Scene 5 keeps an unmounted `banner` component before rev 2 inserts it.
     validationConfig: { allowOrphanComponents: true },
   });
 
+  if (reportErrors.length > 0) return { ok: false, errors: reportErrors };
   if (!admitted.ok) {
     return {
       ok: false,
@@ -228,167 +401,6 @@ export function admitReportSubmission(
       })),
     };
   }
-
-  const reportErrors: AdmissionError[] = [];
-
-  // D3.6 presentation allow-list.
-  if (options.presentation === "report") {
-    for (let i = 0; i < admitted.components.length; i += 1) {
-      const comp = admitted.components[i]!;
-      const catId = comp["@catalogId"] ?? options.defaultCatalogId;
-      const def = options.catalogs.get(catId)?.components.get(comp.component);
-      if (!def?.hostBound && !REPORT_STANDARD_COMPONENTS.has(comp.component)) {
-        reportErrors.push({
-          code: "presentation_disallowed",
-          pointer: `/components/${i}/component`,
-          message: `Model-filled component "${comp.component}" is not allowed in "report" presentation`,
-        });
-      }
-    }
-  }
-  if (reportErrors.length > 0) return { ok: false, errors: reportErrors };
-
-  // D6 filter_empty_container.
-  reportErrors.push(...checkFilterEmptyContainers(admitted.components));
-  if (reportErrors.length > 0) return { ok: false, errors: reportErrors };
-
-  // Build report binding records with block status & attempt history.
-  const bindings = new Map<string, AdmittedBindingRecord>();
-  const statusByComponentId: Record<string, BlockStatus> = Object.create(null);
-  for (const [compId, ident] of admitted.hostBoundByComponentId.entries()) {
-    const coreRec = admitted.bindings.get(ident.bindingName)!;
-    const prevRec = options.prior?.bindings.get(ident.bindingName);
-    if (prevRec) {
-      bindings.set(ident.bindingName, prevRec);
-      statusByComponentId[compId] = prevRec.status;
-    } else {
-      const adapter = options.adapters.get(adapterKey(ident.catalogId, ident.component))!;
-      const status =
-        options.initialStatusOverrides?.get(compId) ?? adapter.deriveStatus(coreRec.snapshotRoot);
-      const rec: AdmittedBindingRecord = {
-        ...coreRec,
-        status,
-        attempts: [{ attemptId: "a1", status, digest: coreRec.digest }],
-      };
-      bindings.set(ident.bindingName, rec);
-      statusByComponentId[compId] = status;
-    }
-  }
-
-  // D3.6 citations & report-aware checkText.
-  const compById = new Map(admitted.components.map((c) => [c.id, c]));
-  const topologyEntries = new Map<string, TopologyEntry>();
-  for (let i = 0; i < admitted.components.length; i += 1) {
-    const comp = admitted.components[i]!;
-    const catId = comp["@catalogId"] ?? options.defaultCatalogId;
-    const def = options.catalogs.get(catId)?.components.get(comp.component);
-    topologyEntries.set(comp.id, { comp, pointer: `/components/${i}`, def });
-  }
-  const mountedIds = collectReachableComponentIds(topologyEntries, "root", {
-    excludeFields: NON_MOUNTING_CITATION_FIELDS,
-  });
-
-  for (let i = 0; i < admitted.components.length; i += 1) {
-    const comp = admitted.components[i]!;
-    const ptr = `/components/${i}`;
-    const catId = comp["@catalogId"] ?? options.defaultCatalogId;
-    const catalog = options.catalogs.get(catId);
-    const def = catalog?.components.get(comp.component);
-
-    let ownBinding:
-      | {
-          readonly bindingName: string;
-          readonly snapshotRoot: unknown;
-          readonly evidence: readonly EvidenceNumber[];
-          readonly subjectCodes: readonly string[];
-        }
-      | undefined;
-
-    if (def?.hostBound) {
-      const ident = admitted.hostBoundByComponentId.get(comp.id)!;
-      const bRec = bindings.get(ident.bindingName)!;
-      const adapter = options.adapters.get(adapterKey(ident.catalogId, ident.component))!;
-      ownBinding = {
-        bindingName: ident.bindingName,
-        snapshotRoot: bRec.snapshotRoot,
-        evidence: bRec.status === "ready" ? adapter.extractEvidence(bRec.snapshotRoot) : [],
-        subjectCodes: adapter.extractSubjectCodes?.(bRec.snapshotRoot) ?? [],
-      };
-    }
-
-    let citedEvidence: EvidenceNumber[] | undefined;
-    let citedSubjectCodes: string[] | undefined;
-
-    if (options.presentation === "report" && (comp.component === "Narrative" || comp.component === "Callout")) {
-      citedEvidence = [];
-      citedSubjectCodes = [];
-      if (Array.isArray(comp.citations)) {
-        for (let cIdx = 0; cIdx < comp.citations.length; cIdx += 1) {
-          const citedId = comp.citations[cIdx];
-          const citePtr = `${ptr}/citations/${cIdx}`;
-          if (typeof citedId !== "string" || !mountedIds.has(citedId)) {
-            reportErrors.push({
-              code: "citation_invalid",
-              pointer: citePtr,
-              message: `Citation "${String(citedId)}" does not refer to a mounted component`,
-            });
-            continue;
-          }
-          const citedComp = compById.get(citedId);
-          const citedCatId = citedComp?.["@catalogId"] ?? options.defaultCatalogId;
-          const citedDef = citedComp
-            ? options.catalogs.get(citedCatId)?.components.get(citedComp.component)
-            : undefined;
-          if (!citedComp || !citedDef?.hostBound || !citedDef.hostBound.citable) {
-            reportErrors.push({
-              code: "citation_invalid",
-              pointer: citePtr,
-              message: `Component "${citedId}" is not a citable Host-bound block`,
-            });
-            continue;
-          }
-          const ident = admitted.hostBoundByComponentId.get(citedId);
-          const bRec = ident ? bindings.get(ident.bindingName) : undefined;
-          if (!bRec || bRec.status !== "ready") {
-            reportErrors.push({
-              code: "citation_invalid",
-              pointer: citePtr,
-              message: `Cited block "${citedId}" is not ready (status: ${bRec?.status ?? "missing"})`,
-            });
-            continue;
-          }
-          const adapter = options.adapters.get(adapterKey(citedCatId, citedComp.component))!;
-          citedEvidence.push(...adapter.extractEvidence(bRec.snapshotRoot));
-          citedSubjectCodes.push(...(adapter.extractSubjectCodes?.(bRec.snapshotRoot) ?? []));
-        }
-      }
-    }
-
-    if ((options.profileEnabled ?? true) && def && catalog) {
-      const textFields = collectComponentTextFields(comp, def, catalog.definition, ptr);
-      for (const field of textFields) {
-        if (typeof field.value !== "string") continue;
-        const textResult = options.checkText({
-          text: field.value,
-          pointer: field.pointer,
-          componentId: comp.id,
-          componentType: comp.component,
-          presentation: options.presentation,
-          ...(ownBinding ? { ownBinding } : {}),
-          ...(citedEvidence ? { citedEvidence, citedSubjectCodes } : {}),
-        });
-        if (!textResult.ok) {
-          reportErrors.push({
-            code: textResult.code ?? "text_rejected",
-            pointer: field.pointer,
-            message: textResult.reason,
-          });
-        }
-      }
-    }
-  }
-
-  if (reportErrors.length > 0) return { ok: false, errors: reportErrors };
 
   return {
     ok: true,

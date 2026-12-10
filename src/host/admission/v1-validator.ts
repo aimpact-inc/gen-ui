@@ -6,7 +6,11 @@ import {
   joinPointer,
   validatePayloadDepthAndPaths,
 } from "./pointer.ts";
-import { validateValueAgainstSchema } from "./schema-interpreter.ts";
+import {
+  validateValueAgainstSchema,
+  validateValueAgainstSchemaWithText,
+  type SchemaEvalStringMatch,
+} from "./schema-interpreter.ts";
 import { validateSurfaceTopology, type TopologyEntry } from "./topology.ts";
 import {
   describeUntrustedValue,
@@ -55,7 +59,7 @@ const BARE_MIXIN_KEYS: readonly BareComponentMixinKey[] = [
 const SINGLE_AT_KEY_RE = /^@([^@]|$)/;
 const MAX_FUNCTION_CALL_ARGS = 256;
 
-const COMPONENT_BASE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
+export const COMPONENT_BASE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   "id",
   "component",
   "@catalogId",
@@ -63,7 +67,7 @@ const COMPONENT_BASE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   "@metadata",
 ]);
 
-const COMPONENT_CHECKABLE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
+export const COMPONENT_CHECKABLE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   "id",
   "component",
   "@catalogId",
@@ -450,6 +454,7 @@ export interface ValidateComponentOptions {
   readonly config?: ValidationConfig;
   readonly surfaceId?: string;
   readonly pointer?: string;
+  readonly collectText?: boolean;
 }
 
 export interface ValidatedComponentOutcome {
@@ -457,11 +462,16 @@ export interface ValidatedComponentOutcome {
   readonly component: ComponentInstance;
   readonly catalog: RegisteredCatalog;
   readonly def?: RegisteredComponent;
+  readonly textMatches?: readonly SchemaEvalStringMatch[];
 }
 
 export type ValidateComponentResult =
   | ValidatedComponentOutcome
-  | { readonly ok: false; readonly errors: A2uiMessageValidationError[] };
+  | {
+      readonly ok: false;
+      readonly errors: A2uiMessageValidationError[];
+      readonly textMatches?: readonly SchemaEvalStringMatch[];
+    };
 
 /**
  * Validates one A2UI v1.0 component instance strictly against its target catalog definition
@@ -682,13 +692,26 @@ export function validateV1Component(
     ? COMPONENT_CHECKABLE_ENVELOPE_KEYS
     : COMPONENT_BASE_ENVELOPE_KEYS;
 
-  const schemaErrors = validateValueAgainstSchema(
-    comp,
-    closedSchema,
-    targetCatalog.definition,
-    ptr,
-    extraKeys,
-  );
+  let textMatches: readonly SchemaEvalStringMatch[] | undefined;
+  const schemaErrors = options.collectText
+    ? (() => {
+        const res = validateValueAgainstSchemaWithText(
+          comp,
+          closedSchema,
+          targetCatalog.definition,
+          ptr,
+          extraKeys,
+        );
+        textMatches = res.textMatches;
+        return res.errors;
+      })()
+    : validateValueAgainstSchema(
+        comp,
+        closedSchema,
+        targetCatalog.definition,
+        ptr,
+        extraKeys,
+      );
   for (const err of schemaErrors) {
     errors.push(makeError({ ...err, surfaceId }));
   }
@@ -729,8 +752,12 @@ export function validateV1Component(
     }
   }
 
-  if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, component: comp, catalog: targetCatalog, def };
+  if (errors.length > 0) {
+    return textMatches !== undefined ? { ok: false, errors, textMatches } : { ok: false, errors };
+  }
+  return textMatches !== undefined
+    ? { ok: true, component: comp, catalog: targetCatalog, def, textMatches }
+    : { ok: true, component: comp, catalog: targetCatalog, def };
 }
 
 interface SurfaceState {

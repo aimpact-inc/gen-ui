@@ -2243,6 +2243,80 @@ export async function runAdmissionSuite(
       tableAndUnionOpts,
     );
     assert(unionNullOk.ok, `anyOf string|null with null caption should pass: ${JSON.stringify(unionNullOk)}`);
+
+    // Model-writable strings under enum, const, custom options object, and string arrays must all reach checkText.
+    const modelTextReg = registerCatalog({
+      catalogId: "test/model-text-coverage/v1",
+      protocolVersion: "1.0",
+      components: {
+        CustomCard: {
+          type: "object",
+          properties: {
+            component: { const: "CustomCard" },
+            title: { type: "string", enum: ["BLOCK", "SAFE"] },
+            badge: { const: "BLOCK" },
+            options: {
+              type: "object",
+              properties: { value: { type: "string" } },
+              additionalProperties: false,
+            },
+            tags: { type: "array", items: { type: "string" } },
+          },
+          required: ["component"],
+        },
+      },
+    });
+    assert(modelTextReg.ok, `model-text-coverage catalog failed: ${JSON.stringify(modelTextReg)}`);
+    const modelTextCats = new Map<string, RegisteredCatalog>([
+      [modelTextReg.catalog.catalogId, modelTextReg.catalog],
+    ]);
+    const modelTextOpts = {
+      defaultCatalogId: modelTextReg.catalog.catalogId,
+      catalogs: modelTextCats,
+      presentation: "card" as const,
+      checkText: (input: { text: string }) =>
+        input.text.includes("BLOCK") ? { ok: false as const, reason: "blocked" } : { ok: true as const },
+    };
+    assertHasErrorCode(
+      admitModelSubmission(
+        { components: [{ id: "root", component: "CustomCard", options: { value: "BLOCK" } }] },
+        modelTextOpts,
+      ),
+      "text_rejected",
+      "d35_custom_options_object_value_checked",
+      parityLog,
+      "/components/0/options/value",
+    );
+    assertHasErrorCode(
+      admitModelSubmission(
+        { components: [{ id: "root", component: "CustomCard", title: "BLOCK" }] },
+        modelTextOpts,
+      ),
+      "text_rejected",
+      "d35_enum_string_title_checked",
+      parityLog,
+      "/components/0/title",
+    );
+    assertHasErrorCode(
+      admitModelSubmission(
+        { components: [{ id: "root", component: "CustomCard", badge: "BLOCK" }] },
+        modelTextOpts,
+      ),
+      "text_rejected",
+      "d35_const_string_badge_checked",
+      parityLog,
+      "/components/0/badge",
+    );
+    assertHasErrorCode(
+      admitModelSubmission(
+        { components: [{ id: "root", component: "CustomCard", tags: ["SAFE", "BLOCK"] }] },
+        modelTextOpts,
+      ),
+      "text_rejected",
+      "d35_string_array_member_checked",
+      parityLog,
+      "/components/0/tags/1",
+    );
   });
 
   const passed = results.filter((r) => r.passed).length;

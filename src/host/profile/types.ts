@@ -102,6 +102,16 @@ export interface AdmitOptions {
   readonly resolver?: BindingResolver;
   readonly trustedSources?: ReadonlySet<string>;
   readonly checkText?: CheckTextHook;
+  /**
+   * Optional callback invoked after schema, topology, and binding admission succeed and before
+   * `checkText` runs over the already-collected text fields. Returning `false` halts before
+   * `checkText` (used by layered adapters such as the report layer so they never pass a no-op hook).
+   */
+  readonly onBeforeTextCheck?: (ctx: {
+    readonly components: readonly ComponentInstance[];
+    readonly bindings: ReadonlyMap<string, AdmittedBindingRecord>;
+    readonly hostBoundByComponentId: ReadonlyMap<string, HostBoundIdentity>;
+  }) => boolean;
   readonly prior?: PriorSurfaceState;
   readonly validationConfig?: ValidationConfig;
 }

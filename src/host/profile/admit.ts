@@ -13,7 +13,13 @@ import {
 import { validateV1Component } from "../admission/v1-validator.ts";
 import { checkHostBoundSyntax, resolveAndAdmitBindings, type ResolvedComponentEntry } from "./bindings.ts";
 import { checkComponentChannelRules, checkModelChannelMembers } from "./channel.ts";
-import { checkTextPropsAreStrings, findNestedFunctionCall, runCheckTextForComponent } from "./text.ts";
+import {
+  checkCollectedTextFieldsAreStrings,
+  filterModelTextFields,
+  findNestedFunctionCall,
+  runCheckTextForFields,
+  type CheckedTextField,
+} from "./text.ts";
 import type { AdmitOptions, AdmitResult, BindingSourceRef, ModelSubmission } from "./types.ts";
 
 /**
@@ -92,7 +98,7 @@ export function admitModelSubmission(
   }
 
   const components: ComponentInstance[] = [];
-  const resolvedEntries: ResolvedComponentEntry[] = [];
+  const resolvedEntries: Array<ResolvedComponentEntry & { readonly textFields: readonly CheckedTextField[] }> = [];
   const topologyMap = new Map<string, TopologyEntry>();
   const seenIds = new Set<string>();
 
@@ -169,17 +175,24 @@ export function admitModelSubmission(
       checkHostBoundSyntax(comp, def.hostBound, ptr, errors);
     }
 
-    if (profileEnabled && def) {
-      checkTextPropsAreStrings(comp, def, targetCatalog.definition, ptr, errors);
-    }
-
-    // Strict A2UI v1.0 schema & nested-call validation (O2 (c)).
+    // Strict A2UI v1.0 schema & nested-call validation (O2 (c)) with single-pass text capture.
     const v1Res = validateV1Component(comp, {
       catalogs: options.catalogs,
       surfaceDefaultCatalogId: options.defaultCatalogId,
       config: options.validationConfig,
       pointer: ptr,
+      collectText: profileEnabled,
     });
+
+    const textFields =
+      profileEnabled && def
+        ? filterModelTextFields(comp, def, ptr, v1Res.textMatches ?? [])
+        : [];
+    if (profileEnabled && def) {
+      const preTextPtrs = new Set(errors.slice(preErrCount).map((e) => e.pointer));
+      checkCollectedTextFieldsAreStrings(textFields, errors, preTextPtrs);
+    }
+
     if (!v1Res.ok) {
       // Avoid duplicating an error at the same pointer already classified by a sharper D3 code.
       const existingPtrs = new Set(errors.slice(preErrCount).map((e) => e.pointer));
@@ -201,6 +214,7 @@ export function admitModelSubmission(
       comp: v1Res.component,
       catalog: v1Res.catalog,
       def: v1Res.def,
+      textFields,
     });
     topologyMap.set(v1Res.component.id, {
       comp: v1Res.component,
@@ -255,10 +269,29 @@ export function admitModelSubmission(
       };
   if (bindingRes.errors.length > 0) return { ok: false, errors: bindingRes.errors };
 
-  // D3.5: run checkText on EVERY model-written text prop (including filter-hidden branches).
+  if (options.onBeforeTextCheck) {
+    const proceed = options.onBeforeTextCheck({
+      components,
+      bindings: bindingRes.bindings,
+      hostBoundByComponentId: bindingRes.hostBoundByComponentId,
+    });
+    if (!proceed) {
+      return {
+        ok: false,
+        errors: [
+          {
+            code: "text_rejected",
+            pointer: "",
+            message: "Submission rejected before text check",
+          },
+        ],
+      };
+    }
+  }
+
+  // D3.5: run checkText on EVERY model-written string field captured during schema validation.
   if (profileEnabled && options.checkText) {
     for (const entry of resolvedEntries) {
-      const ptr = `/components/${entry.index}`;
       const hb = entry.def.hostBound;
       let ownBinding;
       if (hb) {
@@ -273,11 +306,9 @@ export function admitModelSubmission(
           evidencePointers: hb.evidence,
         };
       }
-      runCheckTextForComponent({
+      runCheckTextForFields({
         comp: entry.comp,
-        def: entry.def,
-        catalog: entry.catalog.definition,
-        compPtr: ptr,
+        fields: entry.textFields,
         presentation: options.presentation,
         checkText: options.checkText,
         ownBinding,

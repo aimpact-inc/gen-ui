@@ -1,5 +1,7 @@
 import {
   BUILTIN_COMMON_DEFS,
+  COMMON_TYPES_ABS_PREFIX,
+  COMMON_TYPES_PREFIX,
   resolveCommonTypeRef,
   type CommonTypeName,
 } from "./common-types.ts";
@@ -609,9 +611,71 @@ function isValidFormat(value: string, format: string): boolean {
   }
 }
 
+const TEXT_DYNAMIC_STRING_REFS = new Set([
+  `${COMMON_TYPES_PREFIX}DynamicString`,
+  `${COMMON_TYPES_ABS_PREFIX}DynamicString`,
+]);
+
+const TEXT_ACTION_REFS = new Set([
+  `${COMMON_TYPES_PREFIX}Action`,
+  `${COMMON_TYPES_ABS_PREFIX}Action`,
+]);
+
+const TEXT_NON_TEXT_COMMON_REFS = new Set([
+  `${COMMON_TYPES_PREFIX}Child`,
+  `${COMMON_TYPES_ABS_PREFIX}Child`,
+  `${COMMON_TYPES_PREFIX}ComponentId`,
+  `${COMMON_TYPES_ABS_PREFIX}ComponentId`,
+  `${COMMON_TYPES_PREFIX}ChildList`,
+  `${COMMON_TYPES_ABS_PREFIX}ChildList`,
+  `${COMMON_TYPES_PREFIX}DataBinding`,
+  `${COMMON_TYPES_ABS_PREFIX}DataBinding`,
+  `${COMMON_TYPES_PREFIX}FunctionCall`,
+  `${COMMON_TYPES_ABS_PREFIX}FunctionCall`,
+  `${COMMON_TYPES_PREFIX}CheckRule`,
+  `${COMMON_TYPES_ABS_PREFIX}CheckRule`,
+  `${COMMON_TYPES_PREFIX}Checkable`,
+  `${COMMON_TYPES_ABS_PREFIX}Checkable`,
+  `${COMMON_TYPES_PREFIX}IndexSystemFunction`,
+  `${COMMON_TYPES_ABS_PREFIX}IndexSystemFunction`,
+  `${COMMON_TYPES_PREFIX}CallId`,
+  `${COMMON_TYPES_ABS_PREFIX}CallId`,
+]);
+
+export interface SchemaEvalStringMatch {
+  readonly pointer: string;
+  readonly value: unknown;
+  readonly kind: "string" | "non_string_text";
+}
+
+function collectLiteralStrings(
+  value: unknown,
+  pointer: string,
+  out: SchemaEvalStringMatch[],
+  depth = 0,
+): void {
+  if (depth > 64) return;
+  if (typeof value === "string") {
+    out.push({ pointer, value, kind: "string" });
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      collectLiteralStrings(value[i], joinPointer(pointer, i), out, depth + 1);
+    }
+    return;
+  }
+  if (isPlainObject(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      collectLiteralStrings(v, joinPointer(pointer, k), out, depth + 1);
+    }
+  }
+}
+
 interface EvalResult {
   readonly errors: AdmissionError[];
   readonly evaluatedProps: Set<string>;
+  readonly matches?: SchemaEvalStringMatch[];
 }
 
 function evalSchema(
@@ -622,18 +686,27 @@ function evalSchema(
   extraAllowedObjectKeys?: ReadonlySet<string>,
   depth = 0,
   rootSchema?: JsonSchema,
+  collectText = false,
+  inDynamicString = false,
+  inNonTextRef = false,
 ): EvalResult {
   const evaluatedProps = new Set<string>();
+  const matches: SchemaEvalStringMatch[] | undefined = collectText ? [] : undefined;
   if (depth > 80) {
     return {
       errors: [{ code: "schema_invalid", pointer, message: "Schema evaluation depth exceeded" }],
       evaluatedProps,
+      matches,
     };
   }
   if (typeof schema === "boolean") {
+    if (schema && matches && !inNonTextRef) {
+      collectLiteralStrings(value, pointer, matches);
+    }
     return {
       errors: schema ? [] : [{ code: "schema_invalid", pointer, message: "Value rejected by false schema" }],
       evaluatedProps,
+      matches,
     };
   }
   const effectiveRoot = rootSchema ?? schema;
@@ -646,7 +719,26 @@ function evalSchema(
       return {
         errors: [{ code: "schema_invalid", pointer, message: `Unresolved $ref "${schema.$ref}"` }],
         evaluatedProps,
+        matches,
       };
+    }
+    let nextInDyn = inDynamicString;
+    let nextInNonText = inNonTextRef;
+    let isDynRef = false;
+    let isNonTextRef = false;
+    if (collectText) {
+      if (TEXT_DYNAMIC_STRING_REFS.has(schema.$ref)) {
+        isDynRef = true;
+        nextInDyn = true;
+        nextInNonText = false;
+      } else if (TEXT_ACTION_REFS.has(schema.$ref)) {
+        nextInDyn = false;
+        nextInNonText = true;
+      } else if (TEXT_NON_TEXT_COMMON_REFS.has(schema.$ref)) {
+        isNonTextRef = true;
+        nextInDyn = false;
+        nextInNonText = true;
+      }
     }
     const sub = evalSchema(
       value,
@@ -656,13 +748,29 @@ function evalSchema(
       extraAllowedObjectKeys,
       depth + 1,
       effectiveRoot,
+      collectText,
+      nextInDyn,
+      nextInNonText,
     );
     errors.push(...sub.errors);
     for (const k of sub.evaluatedProps) evaluatedProps.add(k);
+    if (matches) {
+      if (sub.matches) matches.push(...sub.matches);
+      if (isNonTextRef && inDynamicString && sub.errors.length === 0) {
+        matches.push({ pointer, value, kind: "non_string_text" });
+      } else if (
+        isDynRef &&
+        sub.errors.length > 0 &&
+        typeof value !== "string" &&
+        !matches.some((m) => m.pointer === pointer)
+      ) {
+        matches.push({ pointer, value, kind: "non_string_text" });
+      }
+    }
   }
 
   if (schema.not !== undefined) {
-    const sub = evalSchema(value, schema.not, catalog, pointer, undefined, depth + 1, effectiveRoot);
+    const sub = evalSchema(value, schema.not, catalog, pointer, undefined, depth + 1, effectiveRoot, false);
     if (sub.errors.length === 0) {
       errors.push({ code: "schema_invalid", pointer, message: "Value matched forbidden 'not' schema" });
     }
@@ -678,16 +786,31 @@ function evalSchema(
         extraAllowedObjectKeys,
         depth + 1,
         effectiveRoot,
+        collectText,
+        inDynamicString,
+        inNonTextRef,
       );
       errors.push(...sub.errors);
       for (const k of sub.evaluatedProps) evaluatedProps.add(k);
+      if (matches && sub.matches) matches.push(...sub.matches);
     }
   }
 
   if (schema.oneOf !== undefined) {
     const matched: EvalResult[] = [];
     for (const branch of schema.oneOf) {
-      const sub = evalSchema(value, branch, catalog, pointer, undefined, depth + 1, effectiveRoot);
+      const sub = evalSchema(
+        value,
+        branch,
+        catalog,
+        pointer,
+        undefined,
+        depth + 1,
+        effectiveRoot,
+        collectText,
+        inDynamicString,
+        inNonTextRef,
+      );
       if (sub.errors.length === 0) matched.push(sub);
     }
     if (matched.length !== 1) {
@@ -698,13 +821,25 @@ function evalSchema(
       });
     } else {
       for (const k of matched[0]!.evaluatedProps) evaluatedProps.add(k);
+      if (matches && matched[0]!.matches) matches.push(...matched[0]!.matches);
     }
   }
 
   if (schema.anyOf !== undefined) {
     const matched: EvalResult[] = [];
     for (const branch of schema.anyOf) {
-      const sub = evalSchema(value, branch, catalog, pointer, undefined, depth + 1, effectiveRoot);
+      const sub = evalSchema(
+        value,
+        branch,
+        catalog,
+        pointer,
+        undefined,
+        depth + 1,
+        effectiveRoot,
+        collectText,
+        inDynamicString,
+        inNonTextRef,
+      );
       if (sub.errors.length === 0) matched.push(sub);
     }
     if (matched.length === 0) {
@@ -712,12 +847,13 @@ function evalSchema(
     } else {
       for (const m of matched) {
         for (const k of m.evaluatedProps) evaluatedProps.add(k);
+        if (matches && m.matches) matches.push(...m.matches);
       }
     }
   }
 
   if (schema.if !== undefined) {
-    const ifRes = evalSchema(value, schema.if, catalog, pointer, undefined, depth + 1, effectiveRoot);
+    const ifRes = evalSchema(value, schema.if, catalog, pointer, undefined, depth + 1, effectiveRoot, false);
     if (ifRes.errors.length === 0) {
       for (const k of ifRes.evaluatedProps) evaluatedProps.add(k);
       if (schema.then !== undefined) {
@@ -729,9 +865,13 @@ function evalSchema(
           extraAllowedObjectKeys,
           depth + 1,
           effectiveRoot,
+          collectText,
+          inDynamicString,
+          inNonTextRef,
         );
         errors.push(...thenRes.errors);
         for (const k of thenRes.evaluatedProps) evaluatedProps.add(k);
+        if (matches && thenRes.matches) matches.push(...thenRes.matches);
       }
     } else if (schema.else !== undefined) {
       const elseRes = evalSchema(
@@ -742,9 +882,13 @@ function evalSchema(
         extraAllowedObjectKeys,
         depth + 1,
         effectiveRoot,
+        collectText,
+        inDynamicString,
+        inNonTextRef,
       );
       errors.push(...elseRes.errors);
       for (const k of elseRes.evaluatedProps) evaluatedProps.add(k);
+      if (matches && elseRes.matches) matches.push(...elseRes.matches);
     }
   }
 
@@ -772,11 +916,17 @@ function evalSchema(
         pointer,
         message: `Expected type ${Array.isArray(schema.type) ? schema.type.join(" | ") : schema.type} at "${pointer || "/"}"`,
       });
-      return { errors, evaluatedProps };
+      if (matches && !inNonTextRef && schema.type === "string" && typeof value !== "string") {
+        matches.push({ pointer, value, kind: "non_string_text" });
+      }
+      return { errors, evaluatedProps, matches };
     }
   }
 
   if (typeof value === "string") {
+    if (matches && !inNonTextRef) {
+      matches.push({ pointer, value, kind: "string" });
+    }
     if (schema.minLength !== undefined || schema.maxLength !== undefined) {
       const cpLen = [...value].length;
       if (schema.minLength !== undefined && cpLen < schema.minLength) {
@@ -905,8 +1055,16 @@ function evalSchema(
           undefined,
           depth + 1,
           effectiveRoot,
+          collectText,
+          false,
+          inNonTextRef,
         );
         errors.push(...itemRes.errors);
+        if (matches && itemRes.matches) matches.push(...itemRes.matches);
+      }
+    } else if (matches && !inNonTextRef) {
+      for (let i = 0; i < value.length; i += 1) {
+        collectLiteralStrings(value[i], joinPointer(pointer, i), matches);
       }
     }
     if (schema.contains !== undefined) {
@@ -920,6 +1078,7 @@ function evalSchema(
             undefined,
             depth + 1,
             effectiveRoot,
+            false,
           ).errors.length === 0,
       );
       if (!anyHit) {
@@ -971,6 +1130,7 @@ function evalSchema(
           undefined,
           depth + 1,
           effectiveRoot,
+          false,
         );
         errors.push(...pnRes.errors);
       }
@@ -989,16 +1149,40 @@ function evalSchema(
       if (Object.hasOwn(props, key)) {
         matchedHere = true;
         evaluatedProps.add(key);
-        const sub = evalSchema(propVal, props[key]!, catalog, propPtr, undefined, depth + 1, effectiveRoot);
+        const sub = evalSchema(
+          propVal,
+          props[key]!,
+          catalog,
+          propPtr,
+          undefined,
+          depth + 1,
+          effectiveRoot,
+          collectText,
+          false,
+          inNonTextRef,
+        );
         errors.push(...sub.errors);
+        if (matches && sub.matches) matches.push(...sub.matches);
       }
 
       for (const [re, patSchema] of patEntries) {
         if (re && re.test(key)) {
           matchedHere = true;
           evaluatedProps.add(key);
-          const sub = evalSchema(propVal, patSchema, catalog, propPtr, undefined, depth + 1, effectiveRoot);
+          const sub = evalSchema(
+            propVal,
+            patSchema,
+            catalog,
+            propPtr,
+            undefined,
+            depth + 1,
+            effectiveRoot,
+            collectText,
+            false,
+            inNonTextRef,
+          );
           errors.push(...sub.errors);
+          if (matches && sub.matches) matches.push(...sub.matches);
         }
       }
 
@@ -1023,10 +1207,17 @@ function evalSchema(
             undefined,
             depth + 1,
             effectiveRoot,
+            collectText,
+            false,
+            inNonTextRef,
           );
           errors.push(...sub.errors);
+          if (matches && sub.matches) matches.push(...sub.matches);
         } else if (schema.additionalProperties === true) {
           evaluatedProps.add(key);
+          if (matches && !inNonTextRef) {
+            collectLiteralStrings(propVal, propPtr, matches);
+          }
         }
       }
     }
@@ -1051,14 +1242,25 @@ function evalSchema(
             undefined,
             depth + 1,
             effectiveRoot,
+            collectText,
+            false,
+            inNonTextRef,
           );
           errors.push(...sub.errors);
+          if (matches && sub.matches) matches.push(...sub.matches);
+        } else if (matches && !inNonTextRef) {
+          collectLiteralStrings(value[key], propPtr, matches);
         }
+      }
+    } else if (matches && !inNonTextRef && schema.additionalProperties === undefined) {
+      for (const key of keys) {
+        if (evaluatedProps.has(key) || extraAllowedObjectKeys?.has(key)) continue;
+        collectLiteralStrings(value[key], joinPointer(pointer, key), matches);
       }
     }
   }
 
-  return { errors, evaluatedProps };
+  return { errors, evaluatedProps, matches };
 }
 
 /**
@@ -1072,7 +1274,22 @@ export function validateValueAgainstSchema(
   pointer = "",
   extraAllowedObjectKeys?: ReadonlySet<string>,
 ): AdmissionError[] {
-  return evalSchema(value, schema, catalog, pointer, extraAllowedObjectKeys, 0, schema).errors;
+  return evalSchema(value, schema, catalog, pointer, extraAllowedObjectKeys, 0, schema, false).errors;
+}
+
+/**
+ * Evaluates a value against a schema in a single pass and returns both validation errors
+ * and all admitted model-writable string / non-string-text matches from winning branches.
+ */
+export function validateValueAgainstSchemaWithText(
+  value: unknown,
+  schema: JsonSchema,
+  catalog?: CatalogDefinition,
+  pointer = "",
+  extraAllowedObjectKeys?: ReadonlySet<string>,
+): { readonly errors: AdmissionError[]; readonly textMatches: readonly SchemaEvalStringMatch[] } {
+  const res = evalSchema(value, schema, catalog, pointer, extraAllowedObjectKeys, 0, schema, true);
+  return { errors: res.errors, textMatches: res.matches ?? [] };
 }
 
 /**

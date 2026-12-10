@@ -914,8 +914,14 @@ export async function runS0HostSuite(
           properties: {
             component: { const: "CaptionCard" },
             caption: { type: "string" },
+            title: { type: "string", enum: ["BLOCK", "SAFE"] },
+            options: {
+              type: "object",
+              properties: { value: { type: "string" } },
+              additionalProperties: false,
+            },
           },
-          required: ["component", "caption"],
+          required: ["component"],
         },
         Table: {
           type: "object",
@@ -968,6 +974,56 @@ export async function runS0HostSuite(
     assert(
       !captionRes.ok && captionRes.errors.some((e) => e.pointer === "/components/0/caption"),
       `Expected /components/0/caption pointer, got ${JSON.stringify(captionRes)}`,
+    );
+
+    // HostSurfaceItem.create must reject enum title "BLOCK" and custom options.value "BLOCK" via checkText.
+    const enumTitleCreate = HostSurfaceItem.create(
+      baseConfig("r_enum_title_block", "card", { catalogs: customCatalogs, checkText: blockCheck }),
+      {
+        components: [
+          {
+            id: "root",
+            component: "CaptionCard",
+            "@catalogId": customCaptionReg.catalog.catalogId,
+            title: "BLOCK",
+          },
+        ],
+        bindings: {},
+      },
+    );
+    assertHasErrorCode(enumTitleCreate, "text_rejected", "report_enum_title_block", parityLog);
+    assert(
+      !enumTitleCreate.ok && enumTitleCreate.errors.some((e) => e.pointer === "/components/0/title"),
+      `Expected /components/0/title pointer, got ${JSON.stringify(enumTitleCreate)}`,
+    );
+
+    const seenPtrs: string[] = [];
+    const safeTitleCreate = HostSurfaceItem.create(
+      baseConfig("r_enum_title_safe", "card", {
+        catalogs: customCatalogs,
+        checkText: (input) => {
+          seenPtrs.push(input.pointer);
+          return blockCheck(input);
+        },
+      }),
+      {
+        components: [
+          {
+            id: "root",
+            component: "CaptionCard",
+            "@catalogId": customCaptionReg.catalog.catalogId,
+            title: "SAFE",
+            options: { value: "SAFE" },
+          },
+        ],
+        bindings: {},
+      },
+    );
+    assert(safeTitleCreate.ok, `safe CaptionCard create failed: ${JSON.stringify(safeTitleCreate)}`);
+    assertEqual(
+      seenPtrs.join(","),
+      "/components/0/title,/components/0/options/value",
+      "checkText must run exactly once per model-writable string field",
     );
 
     // Table nested cell rows[0][0].valueText = "BLOCK" must be rejected via report adapter too.
