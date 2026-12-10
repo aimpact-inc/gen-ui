@@ -64,9 +64,12 @@ export function compileA2uiRegex(pattern: string): RegExp {
 }
 
 class RegexScanner {
+  readonly source: readonly string[];
   #position = 0;
 
-  constructor(readonly source: readonly string[]) {}
+  constructor(source: readonly string[]) {
+    this.source = source;
+  }
 
   #peek(): string | undefined {
     return this.source[this.#position];

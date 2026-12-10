@@ -12,10 +12,13 @@ export interface EvaluationScope {
 }
 
 export class RendererFunctions {
+  readonly surface: ManagedSurface;
   #inputVersion = -1;
   #bindings = new WeakMap<FunctionCall, Map<string, { value: unknown }>>();
 
-  constructor(readonly surface: ManagedSurface) {}
+  constructor(surface: ManagedSurface) {
+    this.surface = surface;
+  }
 
   reactive(call: FunctionCall, dataPath: string, index: number | undefined): unknown {
     const inputVersion = this.surface.inputVersion;
