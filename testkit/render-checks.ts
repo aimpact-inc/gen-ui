@@ -57,8 +57,7 @@ export function checkDataAsOf(app: App, input: DataAsOfCase): Finding[] {
     : [{ check: "data-as-of", pointer: input.block, message: `the block does not show ${JSON.stringify(expected)}` }];
 }
 
-export interface BlockAppearanceCase {
-  readonly status: "failed" | "degraded";
+interface BlockStateCase {
   /** Names the block's own content. */
   readonly content: string;
   /** Names the text that states the block's status. */
@@ -67,9 +66,19 @@ export interface BlockAppearanceCase {
   readonly mutedForeground: string;
 }
 
+export type BlockAppearanceCase =
+  | (BlockStateCase & {
+      readonly status: "failed";
+      /** Names the view that replaces the content (`block-failed-<componentId>` in the standard appearance). */
+      readonly container: string;
+      /** The theme's `muted` in the appearance under test. */
+      readonly muted: string;
+    })
+  | (BlockStateCase & { readonly status: "degraded" });
+
 /**
- * A failed block replaces its content with a muted status; a degraded block keeps its content and adds one.
- * The status text draws in `muted-foreground`, never the destructive colour.
+ * A failed block replaces its content with a muted status on `muted`; a degraded block keeps its content and
+ * adds one. The status text draws in `muted-foreground`, never the destructive colour.
  */
 export function checkBlockAppearance(app: App, input: BlockAppearanceCase): Finding[] {
   if (!app.shows(input.state)) {
@@ -79,6 +88,12 @@ export function checkBlockAppearance(app: App, input: BlockAppearanceCase): Find
   const color = app.spanStyle(input.state).color;
   if (color !== input.mutedForeground) {
     findings.push({ check: "block-appearance", pointer: input.state, message: `status text is ${color}, not muted-foreground ${input.mutedForeground}` });
+  }
+  if (input.status === "failed") {
+    const background = app.viewStyle(input.container)?.backgroundColor;
+    if (background !== input.muted) {
+      findings.push({ check: "block-appearance", pointer: input.container, message: `failed-state background is ${background ?? "none"}, not muted ${input.muted}` });
+    }
   }
   const contentShown = app.shows(input.content);
   if (input.status === "failed" && contentShown) {

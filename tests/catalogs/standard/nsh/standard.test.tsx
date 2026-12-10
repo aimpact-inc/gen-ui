@@ -5,6 +5,7 @@ import validCatalog from "../../../../testkit/fixtures/valid.catalog.json";
 type Scheme = "light" | "dark";
 interface Tokens {
   readonly foreground: string;
+  readonly muted: string;
   readonly mutedForeground: string;
   readonly aiNarrativeForeground: string;
 }
@@ -170,14 +171,22 @@ describe("test kit render checks on a Host-bound block", () => {
       expect(checkMissingValue(app, "id:a2ui-kit_missing-blk-value", NO_VALUE)).toEqual([]);
       expect(checkDataAsOf(app, dataAsOfCase("id:a2ui-kit_missing-blk", "2026-12-01"))).toEqual([]);
       expect(checkDataAsOf(app, dataAsOfCase("id:a2ui-kit_degraded-blk", "2026-12-08"))).toEqual([]);
-      const state = (status: "failed" | "degraded") => ({
-        status,
-        content: `id:a2ui-kit_${status}-blk`,
-        state: `text:${status === "failed" ? "⚠ This block could not be loaded" : "◑ Part of this data is missing"}`,
+      const failed = {
+        status: "failed" as const,
+        content: "id:a2ui-kit_failed-blk",
+        state: "text:⚠ This block could not be loaded",
         mutedForeground: theme.mutedForeground,
-      });
-      expect(checkBlockAppearance(app, state("failed"))).toEqual([]);
-      expect(checkBlockAppearance(app, state("degraded"))).toEqual([]);
+        container: "id:block-failed-blk",
+        muted: theme.muted,
+      };
+      const degraded = {
+        status: "degraded" as const,
+        content: "id:a2ui-kit_degraded-blk",
+        state: "text:◑ Part of this data is missing",
+        mutedForeground: theme.mutedForeground,
+      };
+      expect(checkBlockAppearance(app, failed)).toEqual([]);
+      expect(checkBlockAppearance(app, degraded)).toEqual([]);
     });
   }
 
@@ -199,7 +208,27 @@ describe("test kit render checks on a Host-bound block", () => {
       content: "id:a2ui-kit_failed-blk",
       state: "text:This block could not be loaded",
       mutedForeground: theme.mutedForeground,
+      container: "id:block-failed-blk",
+      muted: theme.muted,
     });
-    expect(findings.map((f) => f.message.startsWith("status text is") || f.message)).toEqual([true, "a failed block still shows its content"]);
+    expect(findings.map((f) => f.message.startsWith("status text is") || f.message)).toEqual([
+      true,
+      "failed-state background is none, not muted " + theme.muted,
+      "a failed block still shows its content",
+    ]);
+  });
+
+  test("a failed block on the destructive background fails checkBlockAppearance", async () => {
+    const app = await openScene("kit", "light", "destructive-background");
+    const theme = await tokens(app);
+    const findings = checkBlockAppearance(app, {
+      status: "failed",
+      content: "id:a2ui-kit_failed-blk",
+      state: "text:⚠ This block could not be loaded",
+      mutedForeground: theme.mutedForeground,
+      container: "id:block-failed-blk",
+      muted: theme.muted,
+    });
+    expect(findings.map((f) => f.message.startsWith("failed-state background is"))).toEqual([true]);
   });
 });

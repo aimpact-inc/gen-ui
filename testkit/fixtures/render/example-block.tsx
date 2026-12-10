@@ -89,6 +89,25 @@ export function destructiveBlockAppearance(strings: StandardStrings): Required<P
   };
 }
 
+/** Broken for `checkBlockAppearance`: the standard failed state, but on the destructive background. */
+export function destructiveBackgroundAppearance(strings: StandardStrings): Required<Pick<BlockAppearance, "block">> {
+  return {
+    block: (state, content) => {
+      if (untracked(state.status) === undefined) return content;
+      return (
+        <View class="gap-1">
+          <If when={state.status() === "failed"}>
+            <View testID={`block-failed-${state.componentId}`} class="rounded bg-destructive p-2">
+              <Text class="text-xs text-muted-foreground">{`⚠ ${strings.blockFailed}`}</Text>
+            </View>
+          </If>
+          <If when={state.status() !== "failed"}>{content}</If>
+        </View>
+      );
+    },
+  };
+}
+
 export function exampleCatalog(block: ComponentImplementation): CatalogImplementation {
   return { definition: definition as unknown as CatalogDefinition, components: { ExampleBlock: block } };
 }

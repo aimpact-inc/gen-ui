@@ -121,8 +121,9 @@ state, so colour is never the only signal.
   `appearance`. An app's own appearance reads `status()` with `untracked` when it decides
   whether to wrap a node: the renderer calls it inside a tracked scope, and a tracked
   read renders the node again on every change, which drops typed keystrokes.
-- Observed: the status text's colour equals the resolved `muted-foreground` token, in
-  light and dark appearance.
+- Observed: the status text's colour equals the resolved `muted-foreground` token, and a
+  failed block's replacement view (`block-failed-<componentId>`) has the `muted`
+  background, in light and dark appearance.
 
 ## What the app injects
 
@@ -153,7 +154,7 @@ byok-sdk desktop app installs none of them.
 | One prop name, one meaning | `checkPropNames` | `testkit/fixtures/broken/prop-name-*.catalog.json` |
 | Missing value | `checkMissingValue` | `exampleBlockDashForMissing` |
 | Data as of | `checkDataAsOf` | `exampleBlockFixedDate` |
-| Failed and degraded appearance | `checkBlockAppearance` | `destructiveBlockAppearance` |
+| Failed and degraded appearance | `checkBlockAppearance` | `destructiveBlockAppearance`, `destructiveBackgroundAppearance` |
 
 The catalog checks (`testkit/catalog-checks.ts`) take parsed JSON and run under node.
 The render checks (`testkit/render-checks.ts`) take the `App` of an `nsh test` run and

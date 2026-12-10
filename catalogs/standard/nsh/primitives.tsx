@@ -93,7 +93,7 @@ export function standardBlockAppearance(strings: StandardStrings): Required<Pick
       return (
         <View class="gap-1">
           <If when={status() === "failed"}>
-            <View class="flex-row items-center gap-2 rounded bg-muted p-2">
+            <View testID={`block-failed-${state.componentId}`} class="flex-row items-center gap-2 rounded bg-muted p-2">
               <StatusLine status={() => "failed"} text={() => strings.blockFailed} />
               <Button onPress={state.retry} class="rounded border border-border px-2 py-1">
                 <Text class={`text-xs ${MUTED_TEXT}`}>{strings.retry}</Text>

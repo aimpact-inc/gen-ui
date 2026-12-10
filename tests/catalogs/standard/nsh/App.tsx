@@ -11,6 +11,7 @@ import {
 } from "../../../../src/index.ts";
 import { standardBlockAppearance, standardCatalog, standardUpgradeAppearance, type StandardStrings } from "../../../../catalogs/standard/nsh/index.ts";
 import {
+  destructiveBackgroundAppearance,
   destructiveBlockAppearance,
   exampleBlock,
   exampleBlockDashForMissing,
@@ -139,6 +140,7 @@ const BLOCKS: Readonly<Record<string, (strings: StandardStrings) => ComponentImp
   "dash-for-missing": exampleBlockDashForMissing,
   "fixed-date": exampleBlockFixedDate,
   destructive: exampleBlock,
+  "destructive-background": exampleBlock,
 };
 
 const registry = new CatalogRegistry();
@@ -147,13 +149,18 @@ registry.register(exampleCatalog(BLOCKS[variant]!(STRINGS)));
 const renderer = new GenUiRenderer({ registry, source, profile: true, diagnostics: (d) => host.post("diagnostic", d) });
 
 const appearance: ItemAppearance = {
-  ...(variant === "destructive" ? destructiveBlockAppearance(STRINGS) : standardBlockAppearance(STRINGS)),
+  ...(variant === "destructive"
+    ? destructiveBlockAppearance(STRINGS)
+    : variant === "destructive-background"
+      ? destructiveBackgroundAppearance(STRINGS)
+      : standardBlockAppearance(STRINGS)),
   upgradeRequired: standardUpgradeAppearance(STRINGS),
 };
 
 host.on("tokens", () =>
   host.post("tokens", {
     foreground: token("foreground"),
+    muted: token("muted"),
     mutedForeground: token("muted-foreground"),
     aiNarrativeForeground: token("ai-narrative-foreground"),
   }),
