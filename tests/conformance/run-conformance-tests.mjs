@@ -1,0 +1,441 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import YAML from "yaml";
+import { assertKnownAccessibilityCase, assertKnownAdapterCase } from "../../conformance/harness.ts";
+import { UPSTREAM_ALLOWED_SKIP_REASONS } from "../../conformance/skip-policy.mjs";
+import { PINNED_A2UI, REPO_ROOT, ensurePinnedA2ui } from "../../conformance/upstream.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CONFORMANCE_DIR = resolve(REPO_ROOT, "conformance");
+const RUNNER_SCRIPT = resolve(CONFORMANCE_DIR, "run-conformance.mjs");
+const VERIFY_SCRIPT = resolve(CONFORMANCE_DIR, "verify-record.mjs");
+const REAL_ALLOWED_SKIPS = resolve(CONFORMANCE_DIR, "allowed_skips.yaml");
+
+function parseArgs(argv) {
+  let recordDir = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--record-dir" && argv[i + 1]) {
+      recordDir = resolve(argv[i + 1]);
+      i += 1;
+    } else {
+      throw new Error(`Unknown or incomplete argument: ${argv[i]}`);
+    }
+  }
+  return { recordDir };
+}
+
+function readManifestRecords(manifestDir) {
+  const files = readdirSync(manifestDir)
+    .filter((f) => f.endsWith(".jsonl"))
+    .sort();
+  assert.ok(files.length > 0, `Expected at least one JSONL file in ${manifestDir}`);
+  return files.flatMap((file) =>
+    readFileSync(resolve(manifestDir, file), "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line)),
+  );
+}
+
+function runVerifyCli({ manifestDir, allowedSkipsPath, matrixOut, a2uiRoot }) {
+  const args = [
+    VERIFY_SCRIPT,
+    "--a2ui-root",
+    a2uiRoot,
+    "--manifest-dir",
+    manifestDir,
+    "--allowed-skips",
+    allowedSkipsPath,
+    ...(matrixOut ? ["--matrix-out", matrixOut] : []),
+  ];
+  return spawnSync(process.execPath, args, { encoding: "utf8" });
+}
+
+function writeModifiedManifest(dir, baseRecords, targetSuite, targetCase, patch) {
+  mkdirSync(dir, { recursive: true });
+  const mutated = baseRecords.map((rec) =>
+    rec.suite === targetSuite && rec.case === targetCase ? { ...rec, ...patch } : rec,
+  );
+  writeFileSync(
+    resolve(dir, "gen-ui-nsh-test.jsonl"),
+    mutated.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    "utf8",
+  );
+}
+
+let passed = 0;
+let failed = 0;
+
+function runCase(name, fn) {
+  try {
+    fn();
+    passed += 1;
+    console.log(`[conformance-tests] PASS ${name}`);
+  } catch (err) {
+    failed += 1;
+    console.error(`[conformance-tests] FAIL ${name}`);
+    console.error(err instanceof Error ? err.stack : String(err));
+  }
+}
+
+const { recordDir: cliRecordDir } = parseArgs(process.argv.slice(2));
+const a2uiRoot = ensurePinnedA2ui();
+const scratchRoot = mkdtempSync(resolve(tmpdir(), "gen-ui-conformance-tests-"));
+
+try {
+  let recordDir = cliRecordDir;
+  if (!recordDir) {
+    recordDir = resolve(scratchRoot, "live-record");
+    const runRes = spawnSync(process.execPath, [RUNNER_SCRIPT, "--output-dir", recordDir], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    if (runRes.status !== 0) {
+      console.error(runRes.stdout);
+      console.error(runRes.stderr);
+      throw new Error(`Live conformance run failed with exit code ${String(runRes.status)}`);
+    }
+  }
+
+  const recordPath = resolve(recordDir, "executed-case-record.json");
+  const manifestDir = resolve(recordDir, "manifest");
+  const matrixPath = resolve(recordDir, "matrix.md");
+  const summaryPath = resolve(recordDir, "summary.md");
+
+  assert.ok(existsSync(recordPath), `Missing executed-case-record.json at ${recordPath}`);
+  assert.ok(existsSync(matrixPath), `Missing matrix.md at ${matrixPath}`);
+  assert.ok(existsSync(summaryPath), `Missing summary.md at ${summaryPath}`);
+
+  const record = JSON.parse(readFileSync(recordPath, "utf8"));
+  const baseManifestRecords = readManifestRecords(manifestDir);
+
+  runCase("executed-case record captures pin, 22 render_surface + 7 accessibility cases, assertions, skips and exitCode=0", () => {
+    assert.equal(record.exitCode, 0);
+    assert.equal(record.harness, "gen-ui-nsh");
+    assert.equal(record.upstream.commit, PINNED_A2UI.commit);
+    assert.equal(record.upstream.shortCommit, PINNED_A2UI.shortCommit);
+    assert.equal(record.checker.invoked, true);
+    assert.equal(record.checker.exitCode, 0);
+    assert.equal(record.nshRunner.exitCode, 0);
+    assert.equal(record.skipPolicy.ok, true);
+    assert.equal(record.skipPolicy.entriesCount, 0);
+    assert.deepEqual(record.skipPolicy.upstreamAllowedReasons, UPSTREAM_ALLOWED_SKIP_REASONS);
+    assert.equal(record.staleUnsupportedKeys.length, 0);
+
+    const adapterCases = record.cases.filter((c) => c.suite === "core/adapter_conformance.yaml");
+    const a11yCases = record.cases.filter((c) => c.suite === "core/accessibility.yaml");
+    assert.equal(adapterCases.length, 22, "expected 22 render_surface cases");
+    assert.ok(adapterCases.every((c) => c.action === "render_surface" && c.status === "passed"));
+    assert.equal(a11yCases.length, 7, "expected 7 accessibility cases");
+    assert.ok(a11yCases.every((c) => c.action === "accessibility_check" && c.status === "passed"));
+    assert.equal(record.summary.passed, 29);
+    assert.equal(record.summary.failed, 0);
+    assert.equal(record.summary.skipped, 0);
+    assert.equal(record.summary.xfailed, 0);
+    assert.equal(baseManifestRecords.length, 29);
+
+    for (const c of record.cases) {
+      assert.ok(Array.isArray(c.assertions) && c.assertions.length > 0, `${c.suite}#${c.case} missing assertions`);
+      assert.ok(c.assertions.every((a) => a.status === "passed"), `${c.suite}#${c.case} has non-passed assertion`);
+    }
+  });
+
+  runCase("axeCore is registered as unsupported while native NSH accessibility assertions run on every accessibility case", () => {
+    const axeEntry = record.unsupportedChecksRegistry.find(
+      (entry) => entry.key === "accessibility_check.assertions.axeCore",
+    );
+    assert.ok(axeEntry, "axeCore must be registered in unsupportedChecksRegistry");
+    assert.equal(axeEntry.kind, "axeCore");
+    assert.ok(axeEntry.matchedOccurrences > 0, "axeCore registry entry must match upstream accessibility cases");
+
+    const a11yCases = record.cases.filter((c) => c.suite === "core/accessibility.yaml");
+    for (const c of a11yCases) {
+      const hasNativeA11yAssertion = c.assertions.some((a) => a.kind.includes("accessibilityTree"));
+      assert.ok(hasNativeA11yAssertion, `${c.case} must execute native NSH accessibilityTree assertions`);
+    }
+    const casesWithAxe = a11yCases.filter((c) => c.unsupportedChecks.some((u) => u.kind === "axeCore"));
+    assert.equal(casesWithAxe.length, 6, "all 6 upstream accessibility cases declaring axeCore must report it as unsupported");
+  });
+
+  runCase("captured outbound envelopes pass pinned upstream v1.0 renderer_to_agent.json schema", () => {
+    assert.equal(record.outboundSchema.ok, true);
+    assert.equal(record.outboundSchema.exitCode, 0);
+    assert.ok(record.outboundSchema.validatedCount > 0, "expected outbound envelopes to be schema-validated");
+  });
+
+  runCase("validation-category cases are listed as pending (never skipped in manifest or allowed_skips.yaml)", () => {
+    assert.equal(record.pending.validation.status, "pending");
+    assert.ok(record.pending.validation.totalCases > 0);
+    const pendingSuites = new Map(record.pending.validation.suites.map((s) => [s.suite, s]));
+    assert.equal(pendingSuites.get("core/validator_v1_0.yaml")?.caseCount, 50);
+    assert.equal(pendingSuites.get("core/message_processor_v1_0.yaml")?.caseCount, 83);
+    assert.equal(pendingSuites.get("core/common_types.yaml")?.caseCount, 12);
+
+    for (const suite of record.pending.validation.suites) {
+      assert.equal(suite.status, "pending");
+      assert.ok(suite.cases.every((c) => c.status === "pending"));
+    }
+
+    const allowedSkipsDoc = YAML.parse(readFileSync(REAL_ALLOWED_SKIPS, "utf8"));
+    assert.deepEqual(allowedSkipsDoc, { "gen-ui-nsh": [] });
+    assert.ok(baseManifestRecords.every((r) => r.status !== "skipped"));
+  });
+
+  const targetSuite = "core/adapter_conformance.yaml";
+  const targetCase = "tabs_switch_content";
+
+  runCase("negative: allowed_skips.yaml with a skip reason not in upstream's list fails verification", () => {
+    const dir = resolve(scratchRoot, "neg-non-upstream-why");
+    const mDir = resolve(dir, "manifest");
+    const badSkips = resolve(dir, "allowed_skips.yaml");
+    writeModifiedManifest(mDir, baseManifestRecords, targetSuite, targetCase, {
+      status: "skipped",
+      reason: "flaky in CI — skipped temporarily",
+    });
+    writeFileSync(
+      badSkips,
+      YAML.stringify({
+        "gen-ui-nsh": [
+          {
+            suites: [targetSuite],
+            cases: [targetCase],
+            why: "flaky in CI — skipped temporarily",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: badSkips, a2uiRoot });
+    assert.notEqual(res.status, 0, "non-upstream skip reason must fail verification");
+    assert.match(res.stderr, /SKIP_REASON_NOT_UPSTREAM_LISTED/);
+  });
+
+  runCase("negative: smuggling an upstream reason mid-sentence in allowed_skips.yaml fails verification", () => {
+    const dir = resolve(scratchRoot, "neg-smuggled-why");
+    const mDir = resolve(dir, "manifest");
+    const badSkips = resolve(dir, "allowed_skips.yaml");
+    writeModifiedManifest(mDir, baseManifestRecords, targetSuite, targetCase, {
+      status: "skipped",
+      reason: "a design the SDK deliberately differs in: test",
+    });
+    writeFileSync(
+      badSkips,
+      YAML.stringify({
+        "gen-ui-nsh": [
+          {
+            suites: [targetSuite],
+            cases: [targetCase],
+            why: "TODO fix later; maybe a design the SDK deliberately differs in",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: badSkips, a2uiRoot });
+    assert.notEqual(res.status, 0, "smuggled non-anchored skip reason must fail verification");
+    assert.match(res.stderr, /SKIP_REASON_NOT_UPSTREAM_LISTED/);
+  });
+
+  runCase("negative: manifest skipped record with a non-upstream reason fails even when allowed_skips.yaml has an upstream why", () => {
+    const dir = resolve(scratchRoot, "neg-manifest-reason");
+    const mDir = resolve(dir, "manifest");
+    const skipsPath = resolve(dir, "allowed_skips.yaml");
+    writeModifiedManifest(mDir, baseManifestRecords, targetSuite, targetCase, {
+      status: "skipped",
+      reason: "not implemented yet",
+    });
+    writeFileSync(
+      skipsPath,
+      YAML.stringify({
+        "gen-ui-nsh": [
+          {
+            suites: [targetSuite],
+            cases: [targetCase],
+            why: "a design the SDK deliberately differs in: controlled test case",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: skipsPath, a2uiRoot });
+    assert.notEqual(res.status, 0, "manifest skip with non-upstream reason must fail verification");
+    assert.match(res.stderr, /MANIFEST_SKIP_REASON_NOT_UPSTREAM_LISTED/);
+  });
+
+  runCase("negative: unlisted skipped case fails upstream check_executed_cases.py with GAP", () => {
+    const dir = resolve(scratchRoot, "neg-unlisted-gap");
+    const mDir = resolve(dir, "manifest");
+    writeModifiedManifest(mDir, baseManifestRecords, targetSuite, targetCase, {
+      status: "skipped",
+      reason: "a design the SDK deliberately differs in: not listed in conformance/allowed_skips.yaml",
+    });
+    const res = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: REAL_ALLOWED_SKIPS, a2uiRoot });
+    assert.notEqual(res.status, 0, "unlisted skip must fail check_executed_cases.py");
+    assert.match(res.stderr, /GAP:/);
+  });
+
+  runCase("negative: unknown schema key or missing harness key in allowed_skips.yaml fails verification", () => {
+    const dir = resolve(scratchRoot, "neg-bad-schema");
+    const mDir = resolve(dir, "manifest");
+    const badSkips = resolve(dir, "allowed_skips.yaml");
+    writeModifiedManifest(mDir, baseManifestRecords, targetSuite, targetCase, {
+      status: "skipped",
+      reason: "a design the SDK deliberately differs in: schema check",
+    });
+    writeFileSync(
+      badSkips,
+      YAML.stringify({
+        "gen-ui-nsh": [
+          {
+            suites: [targetSuite],
+            cases: [targetCase],
+            reason: "wrong key name",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: badSkips, a2uiRoot });
+    assert.notEqual(res.status, 0, "non-upstream schema key must fail verification");
+    assert.match(res.stderr, /INVALID_ALLOWED_SKIPS_SCHEMA/);
+
+    const missingHarnessSkips = resolve(dir, "missing_harness.yaml");
+    writeFileSync(missingHarnessSkips, YAML.stringify({ "other-harness": [] }), "utf8");
+    const missingRes = runVerifyCli({ manifestDir, allowedSkipsPath: missingHarnessSkips, a2uiRoot });
+    assert.notEqual(missingRes.status, 0, "missing harness key in allowed_skips.yaml must fail verification");
+    assert.match(missingRes.stderr, /INVALID_ALLOWED_SKIPS_SCHEMA/);
+  });
+
+  runCase("negative: xfailed manifest record fails upstream check_executed_cases.py with GAP", () => {
+    const dir = resolve(scratchRoot, "neg-xfailed");
+    const mDir = resolve(dir, "manifest");
+    writeModifiedManifest(mDir, baseManifestRecords, targetSuite, targetCase, {
+      status: "xfailed",
+      reason: "known bug",
+    });
+    const res = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: REAL_ALLOWED_SKIPS, a2uiRoot });
+    assert.notEqual(res.status, 0, "xfailed case must fail check_executed_cases.py");
+    assert.match(res.stderr, /GAP:/);
+  });
+
+  runCase("negative: unused allowed_skips.yaml entry fails upstream check_executed_cases.py with UNUSED_ALLOWED_SKIP", () => {
+    const dir = resolve(scratchRoot, "neg-unused");
+    const unusedSkips = resolve(dir, "allowed_skips.yaml");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      unusedSkips,
+      YAML.stringify({
+        "gen-ui-nsh": [
+          {
+            suites: [targetSuite],
+            cases: [targetCase],
+            why: "a design the SDK deliberately differs in: stale entry",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = runVerifyCli({ manifestDir, allowedSkipsPath: unusedSkips, a2uiRoot });
+    assert.notEqual(res.status, 0, "unused allowed_skips entry must fail check_executed_cases.py");
+    assert.match(res.stderr, /UNUSED_ALLOWED_SKIP:/);
+  });
+
+  runCase("positive control: valid upstream-listed skip reason matching a skipped manifest record passes verifier and check_executed_cases.py", () => {
+    const dir = resolve(scratchRoot, "pos-valid-skip");
+    const mDir = resolve(dir, "manifest");
+    const validSkips = resolve(dir, "allowed_skips.yaml");
+    const matrixOut = resolve(dir, "matrix.md");
+    const reason = "a design the SDK deliberately differs in: positive control for skip verifier";
+    writeModifiedManifest(mDir, baseManifestRecords, targetSuite, targetCase, {
+      status: "skipped",
+      reason,
+    });
+    writeFileSync(
+      validSkips,
+      YAML.stringify({
+        "gen-ui-nsh": [
+          {
+            suites: [targetSuite],
+            cases: [targetCase],
+            why: reason,
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: validSkips, matrixOut, a2uiRoot });
+    assert.equal(res.status, 0, `expected valid upstream skip to pass, got stderr=${res.stderr}`);
+    assert.match(readFileSync(matrixOut, "utf8"), /\| `core\/adapter_conformance\.yaml` \| 21 \| 0 \| 1 \| 0 \| 22 \|/);
+  });
+
+  runCase("negative end-to-end: run-conformance.mjs fails non-zero and writes failure record when allowed_skips.yaml has a non-upstream reason", () => {
+    const dir = resolve(scratchRoot, "neg-e2e-runner");
+    const outDir = resolve(dir, "out");
+    const badSkips = resolve(dir, "bad_allowed_skips.yaml");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      badSkips,
+      YAML.stringify({
+        "gen-ui-nsh": [
+          {
+            suites: [targetSuite],
+            cases: [targetCase],
+            why: "not in upstream list",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const res = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, "--output-dir", outDir, "--allowed-skips", badSkips],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+    assert.notEqual(res.status, 0, "run-conformance.mjs must fail non-zero on non-upstream skip reason");
+    assert.match(res.stderr, /SKIP_REASON_NOT_UPSTREAM_LISTED/);
+    const failRecordPath = resolve(outDir, "executed-case-record.json");
+    assert.ok(existsSync(failRecordPath), "run-conformance.mjs must still write executed-case-record.json on failure");
+    const failRecord = JSON.parse(readFileSync(failRecordPath, "utf8"));
+    assert.notEqual(failRecord.exitCode, 0);
+    assert.equal(failRecord.skipPolicy.ok, false);
+    assert.ok(failRecord.skipPolicy.errors.some((e) => e.code === "SKIP_REASON_NOT_UPSTREAM_LISTED"));
+  });
+
+  runCase("strict dispatch rejects unknown step or assertion keys", () => {
+    assert.throws(
+      () =>
+        assertKnownAdapterCase(
+          {
+            name: "bad_case",
+            action: "render_surface",
+            protocolVersion: "1.0",
+            steps: [{ op: "process_messages", expectUnknownField: true }],
+          },
+          "core/adapter_conformance.yaml",
+        ),
+      /Unknown step key 'expectUnknownField'/,
+    );
+    assert.throws(
+      () =>
+        assertKnownAccessibilityCase(
+          {
+            name: "bad_a11y",
+            action: "accessibility_check",
+            protocolVersion: "1.0",
+            assertions: { unknownCheck: [] },
+          },
+          "core/accessibility.yaml",
+        ),
+      /Unknown assertions key 'unknownCheck'/,
+    );
+  });
+
+  console.log(`[conformance-tests] Total: ${passed} passed, ${failed} failed`);
+  if (failed > 0) process.exit(1);
+} finally {
+  rmSync(scratchRoot, { recursive: true, force: true });
+}

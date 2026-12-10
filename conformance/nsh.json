@@ -1,0 +1,10 @@
+{
+  "name": "gen-ui A2UI v1.0 Conformance",
+  "id": "io.aimpact.genui.conformance",
+  "capabilities": {
+    "host": true,
+    "openUrl": {
+      "schemes": ["https", "http"]
+    }
+  }
+}
