@@ -42,7 +42,8 @@
         },
         "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
       },
-      "required": ["component", "snapshot"]
+      "required": ["component", "snapshot"],
+      "additionalProperties": false
     }
   },
   "functions": {},

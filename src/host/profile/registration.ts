@@ -403,6 +403,116 @@ export function validateComAimpactGenuiDeclaration(
   return { ok: true, declaration: { textFormat: parsedFmt.map } };
 }
 
+const HOST_BOUND_FORBIDDEN_SCHEMA_KEYWORDS = [
+  "patternProperties",
+  "if",
+  "then",
+  "else",
+  "dependentSchemas",
+  "unevaluatedProperties",
+  "oneOf",
+  "anyOf",
+] as const;
+
+function validateHostBoundClosedSchema(
+  schema: JsonSchema,
+  catalog: CatalogDefinition,
+  pointer: string,
+  errors: AdmissionError[],
+  isRoot: boolean,
+  seen = new Set<JsonSchema>(),
+): void {
+  if (seen.has(schema)) return;
+  seen.add(schema);
+
+  const raw = schema as unknown as Record<string, unknown>;
+  for (const kw of HOST_BOUND_FORBIDDEN_SCHEMA_KEYWORDS) {
+    if (Object.hasOwn(raw, kw) && raw[kw] !== undefined) {
+      errors.push({
+        code: "registration_prop_type",
+        pointer: joinPointer(pointer, kw),
+        message: `Host-bound component schema must not use "${kw}"`,
+      });
+    }
+  }
+
+  if (isRoot) {
+    if (schema.additionalProperties !== false) {
+      errors.push({
+        code: "registration_prop_type",
+        pointer: joinPointer(pointer, "additionalProperties"),
+        message: 'Host-bound component schema must be closed with "additionalProperties": false',
+      });
+    }
+  } else if (
+    Object.hasOwn(raw, "additionalProperties") &&
+    raw.additionalProperties !== undefined &&
+    raw.additionalProperties !== false
+  ) {
+    errors.push({
+      code: "registration_prop_type",
+      pointer: joinPointer(pointer, "additionalProperties"),
+      message: 'Host-bound component subschema must not allow non-false "additionalProperties"',
+    });
+  }
+
+  if (schema.$ref !== undefined && !DATA_BINDING_REFS.has(schema.$ref)) {
+    const target = resolveSchemaRef(schema.$ref, catalog);
+    if (target) {
+      validateHostBoundClosedSchema(target, catalog, pointer, errors, false, seen);
+    }
+  }
+  if (schema.properties) {
+    for (const [k, child] of Object.entries(schema.properties)) {
+      if (isPlainObject(child)) {
+        validateHostBoundClosedSchema(
+          child,
+          catalog,
+          joinPointer(joinPointer(pointer, "properties"), k),
+          errors,
+          false,
+          seen,
+        );
+      }
+    }
+  }
+  if (isPlainObject(schema.items)) {
+    validateHostBoundClosedSchema(
+      schema.items,
+      catalog,
+      joinPointer(pointer, "items"),
+      errors,
+      false,
+      seen,
+    );
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (let i = 0; i < schema.allOf.length; i += 1) {
+      const b = schema.allOf[i];
+      if (isPlainObject(b)) {
+        validateHostBoundClosedSchema(
+          b,
+          catalog,
+          joinPointer(joinPointer(pointer, "allOf"), i),
+          errors,
+          false,
+          seen,
+        );
+      }
+    }
+  }
+  if (isPlainObject(schema.not)) {
+    validateHostBoundClosedSchema(
+      schema.not,
+      catalog,
+      joinPointer(pointer, "not"),
+      errors,
+      false,
+      seen,
+    );
+  }
+}
+
 function validateComponentProfileRegistration(
   comp: RegisteredComponent,
   catalog: CatalogDefinition,
@@ -448,6 +558,8 @@ function validateComponentProfileRegistration(
 
   // D3.1 checks on Host-bound component schemas.
   if (decl.hostBound === true) {
+    validateHostBoundClosedSchema(comp.schema, catalog, compPtr, errors, true);
+
     const dataPropSchema = props[decl.dataProp];
     if (!dataPropSchema || !isExactDataBindingSchema(dataPropSchema, catalog)) {
       errors.push({

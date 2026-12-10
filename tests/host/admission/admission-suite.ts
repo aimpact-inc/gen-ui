@@ -588,6 +588,87 @@ export async function runAdmissionSuite(
     });
     assertHasErrorCode(badVisibleWhen, "registration_numeric_prop", "d31_visibleWhen_with_dynamic_string", parityLog);
 
+    // D3.1 closed Host-bound schema checks (PR #11 triggers: host-bound-extra-properties & additionalProperties).
+    const closedHostBoundViolations: readonly {
+      readonly label: string;
+      readonly expectedCode: string;
+      readonly extraSchema: Record<string, unknown>;
+    }[] = [
+      {
+        label: "d31_hb_missing_additionalProperties_false",
+        expectedCode: "registration_prop_type",
+        extraSchema: {},
+      },
+      {
+        label: "d31_hb_additionalProperties_true",
+        expectedCode: "registration_prop_type",
+        extraSchema: { additionalProperties: true },
+      },
+      {
+        label: "d31_hb_additionalProperties_number",
+        expectedCode: "registration_prop_type",
+        extraSchema: { additionalProperties: { type: "number" } },
+      },
+      {
+        label: "d31_hb_additionalProperties_dataBinding",
+        expectedCode: "registration_prop_type",
+        extraSchema: { additionalProperties: { $ref: "common_types.json#/$defs/DataBinding" } },
+      },
+      {
+        label: "d31_hb_if_then_score_number",
+        expectedCode: "registration_prop_type",
+        extraSchema: {
+          additionalProperties: false,
+          if: { required: ["score"] },
+          then: { properties: { score: { type: "number" } } },
+        },
+      },
+      {
+        label: "d31_hb_patternProperties_second_binding",
+        expectedCode: "registration_prop_type",
+        extraSchema: {
+          additionalProperties: false,
+          patternProperties: { "^second$": { $ref: "common_types.json#/$defs/DataBinding" } },
+        },
+      },
+      {
+        label: "d31_hb_unevaluatedProperties",
+        expectedCode: "registration_prop_type",
+        extraSchema: { additionalProperties: false, unevaluatedProperties: false },
+      },
+      {
+        label: "d31_hb_dependentSchemas",
+        expectedCode: "schema_invalid",
+        extraSchema: {
+          additionalProperties: false,
+          dependentSchemas: { title: { properties: { score: { type: "number" } } } },
+        },
+      },
+    ];
+    for (const c of closedHostBoundViolations) {
+      const reg = registerCatalog({
+        catalogId: `test/${c.label}/v1`,
+        protocolVersion: "1.0",
+        components: {
+          Example: {
+            type: "object",
+            metadata: {
+              extensions: {
+                com_aimpact_genui: { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true },
+              },
+            },
+            properties: {
+              component: { const: "Example" },
+              snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            },
+            required: ["component", "snapshot"],
+            ...c.extraSchema,
+          },
+        },
+      });
+      assertHasErrorCode(reg, c.expectedCode, c.label, parityLog);
+    }
+
     // Bad D3.4: catalog function writing literals to data model (e.g. MCP updateDataModel).
     const badWriterFn = registerCatalog({
       catalogId: "test/bad-writer-fn/v1",

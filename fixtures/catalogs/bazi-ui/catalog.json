@@ -34,7 +34,8 @@
         "title": { "type": "string" },
         "visibleWhen": { "$ref": "#/$defs/VisibleWhen" }
       },
-      "required": ["component", "selection"]
+      "required": ["component", "selection"],
+      "additionalProperties": false
     }
   },
   "functions": {},
