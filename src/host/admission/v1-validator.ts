@@ -1,5 +1,6 @@
 import { BUILTIN_COMMON_DEFS } from "./common-types.ts";
 import {
+  findForbiddenDataPathSegment,
   isRelaxedDataPath,
   isStrictJsonPointer,
   joinPointer,
@@ -389,15 +390,29 @@ function validateNestedCallsInValue(
 
   if (Object.hasOwn(value, "@path")) {
     const rawPath = value["@path"];
-    if (typeof rawPath === "string" && !isRelaxedDataPath(rawPath)) {
-      errors.push(
-        makeError({
-          code: "schema_invalid",
-          surfaceId: options.surfaceId,
-          pointer: joinPointer(pointer, "@path"),
-          message: `Invalid path syntax: '${rawPath}'`,
-        }),
-      );
+    if (typeof rawPath === "string") {
+      if (!isRelaxedDataPath(rawPath)) {
+        errors.push(
+          makeError({
+            code: "schema_invalid",
+            surfaceId: options.surfaceId,
+            pointer: joinPointer(pointer, "@path"),
+            message: `Invalid path syntax: '${rawPath}'`,
+          }),
+        );
+      } else {
+        const forbidden = findForbiddenDataPathSegment(rawPath);
+        if (forbidden !== null) {
+          errors.push(
+            makeError({
+              code: "schema_invalid",
+              surfaceId: options.surfaceId,
+              pointer: joinPointer(pointer, "@path"),
+              message: `Forbidden path segment '${forbidden}' in path '${rawPath}'`,
+            }),
+          );
+        }
+      }
     }
     return;
   }
@@ -671,6 +686,36 @@ export function validateV1Component(
   for (const [k, v] of Object.entries(comp)) {
     if (COMPONENT_CHECKABLE_ENVELOPE_KEYS.has(k) || k === "component") continue;
     validateNestedCallsInValue(v, joinPointer(ptr, k), fnCallOpts, errors);
+  }
+
+  // Validate template ChildList `path` values against syntax and renderer reserved segments.
+  for (const listProp of def.childRefs.listRefs) {
+    const rawList = comp[listProp];
+    if (isPlainObject(rawList) && typeof rawList.path === "string") {
+      const pathPtr = joinPointer(joinPointer(ptr, listProp), "path");
+      if (!isRelaxedDataPath(rawList.path)) {
+        errors.push(
+          makeError({
+            code: "schema_invalid",
+            surfaceId,
+            pointer: pathPtr,
+            message: `Invalid path syntax: '${rawList.path}'`,
+          }),
+        );
+      } else {
+        const forbidden = findForbiddenDataPathSegment(rawList.path);
+        if (forbidden !== null) {
+          errors.push(
+            makeError({
+              code: "schema_invalid",
+              surfaceId,
+              pointer: pathPtr,
+              message: `Forbidden path segment '${forbidden}' in path '${rawList.path}'`,
+            }),
+          );
+        }
+      }
+    }
   }
 
   if (errors.length > 0) return { ok: false, errors };
@@ -1179,6 +1224,18 @@ export class A2uiV1MessageValidator {
             message: `Invalid path syntax: ${describeUntrustedValue(body.path)}`,
           }),
         );
+      } else {
+        const forbidden = findForbiddenDataPathSegment(body.path);
+        if (forbidden !== null) {
+          errors.push(
+            makeError({
+              code: "schema_invalid",
+              surfaceId,
+              pointer: `${opPtr}/path`,
+              message: `Forbidden path segment '${forbidden}' in path '${body.path}'`,
+            }),
+          );
+        }
       }
     }
     const surface = surfaces.get(surfaceId);

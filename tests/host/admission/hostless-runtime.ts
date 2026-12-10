@@ -228,6 +228,24 @@ export function runHostlessSurfaceRuntimeSuite(
     parityLog.push("hlrt:canonical_mount=>ok");
   });
 
+  runCase("hostless.surface_runtime.rejects_reserved_data_path_before_mount", () => {
+    const { runtime, hostless, diagnostics } = makeSession();
+    const res = hostless.process([
+      { version: "1.0", createSurface: { surfaceId: "s_proto", catalogId: BASIC_ID } },
+      {
+        version: "1.0",
+        updateDataModel: { surfaceId: "s_proto", path: "/constructor", value: "sample" },
+      },
+    ]);
+    assert(!res.ok && !res.admitted, "reserved /constructor path must reject before mount");
+    assert(runtime.surface("s_proto") === undefined, "surface must not mount when updateDataModel uses /constructor");
+    assert(
+      diagnostics.some((d) => d.kind === "a2ui_error" && d.code === "schema_invalid"),
+      "expected schema_invalid diagnostic for reserved path segment",
+    );
+    parityLog.push(`hlrt:reserved_path=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+  });
+
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   return {

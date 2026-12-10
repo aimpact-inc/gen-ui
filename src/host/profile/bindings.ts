@@ -1,4 +1,5 @@
 import {
+  FORBIDDEN_DATA_PATH_SEGMENTS,
   isStrictJsonPointer,
   joinPointer,
   snapshotDigest,
@@ -46,10 +47,10 @@ export function parseHostBindingPath(
     };
   }
   const name = segments[1]!;
-  if (!BINDING_NAME_RE.test(name)) {
+  if (!BINDING_NAME_RE.test(name) || FORBIDDEN_DATA_PATH_SEGMENTS.has(name)) {
     return {
       ok: false,
-      reason: `Binding name "${name}" must match ^[A-Za-z0-9_-]{1,64}$ after RFC 6901 unescaping`,
+      reason: `Binding name "${name}" must match ^[A-Za-z0-9_-]{1,64}$ and must not be a reserved segment`,
     };
   }
   return { ok: true, name };
@@ -188,12 +189,12 @@ export function resolveAndAdmitBindings(params: ResolveBindingsParams): ResolveB
   let hasInvalidSubmittedBinding = false;
   for (const [bName, refEntry] of Object.entries(submittedBindings)) {
     const bPtr = joinPointer("/bindings", bName);
-    if (!BINDING_NAME_RE.test(bName)) {
+    if (!BINDING_NAME_RE.test(bName) || FORBIDDEN_DATA_PATH_SEGMENTS.has(bName)) {
       hasInvalidSubmittedBinding = true;
       errors.push({
         code: "binding_path",
         pointer: bPtr,
-        message: `Binding name "${bName}" must match ^[A-Za-z0-9_-]{1,64}$`,
+        message: `Binding name "${bName}" must match ^[A-Za-z0-9_-]{1,64}$ and must not be a reserved segment`,
       });
       continue;
     }

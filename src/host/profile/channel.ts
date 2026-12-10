@@ -1,4 +1,9 @@
-import { isStrictJsonPointer, joinPointer, unescapePointerToken } from "../admission/pointer.ts";
+import {
+  findForbiddenDataPathSegment,
+  isStrictJsonPointer,
+  joinPointer,
+  unescapePointerToken,
+} from "../admission/pointer.ts";
 import { collectEffectiveProperties } from "../admission/schema-interpreter.ts";
 import {
   isPlainObject,
@@ -118,6 +123,14 @@ export function parseUiInputPath(
       ok: false,
       code: "input_path_outside_ui",
       reason: `Input path "${path}" must be under /ui/<key>`,
+    };
+  }
+  const forbidden = findForbiddenDataPathSegment(path);
+  if (forbidden !== null) {
+    return {
+      ok: false,
+      code: "input_path_outside_ui",
+      reason: `Input path "${path}" uses forbidden segment "${forbidden}"`,
     };
   }
   return { ok: true };

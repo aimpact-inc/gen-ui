@@ -3,6 +3,16 @@ import { isPlainObject } from "./types.ts";
 /** Global maximum JSON and component nesting depth enforced by A2UI v1.0. */
 export const MAX_GLOBAL_DEPTH = 50;
 
+/**
+ * Data-path segments forbidden by the pinned `@a2ui/web_core` `DataModel.parsePath`
+ * (preventing prototype-chain traversal on decoded RFC 6901 segments).
+ */
+export const FORBIDDEN_DATA_PATH_SEGMENTS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
 /** Strict non-empty RFC 6901 JSON Pointer (leading `/`, valid `~0` / `~1` escapes). */
 const STRICT_NON_EMPTY_POINTER_RE = /^(\/([^~/]|~[01])*)+$/;
 
@@ -32,6 +42,21 @@ export function isStrictJsonPointer(
 
 export function isRelaxedDataPath(path: string): boolean {
   return RELAXED_DATA_PATH_RE.test(path);
+}
+
+/**
+ * Decodes each non-empty `/` segment using RFC 6901 unescaping (`~1` -> `/`, `~0` -> `~`)
+ * and returns the first segment forbidden by `@a2ui/web_core` `DataModel.parsePath`, or `null`.
+ */
+export function findForbiddenDataPathSegment(path: string): string | null {
+  for (const rawSegment of path.split("/")) {
+    if (rawSegment.length === 0) continue;
+    const decoded = rawSegment.replace(/~([01])/g, (_, g: string) => (g === "1" ? "/" : "~"));
+    if (FORBIDDEN_DATA_PATH_SEGMENTS.has(decoded)) {
+      return decoded;
+    }
+  }
+  return null;
 }
 
 export interface DepthOrPathViolation {
@@ -75,13 +100,24 @@ export function validatePayloadDepthAndPaths(
     if (checkBindingPaths) {
       for (const pathKey of ["@path", "path"] as const) {
         const raw = value[pathKey];
-        if (typeof raw === "string" && !isRelaxedDataPath(raw)) {
-          return {
-            code: "schema_invalid",
-            category: "ValidationError",
-            pointer: joinPointer(basePointer, pathKey),
-            message: `Invalid path syntax: '${raw}'`,
-          };
+        if (typeof raw === "string") {
+          if (!isRelaxedDataPath(raw)) {
+            return {
+              code: "schema_invalid",
+              category: "ValidationError",
+              pointer: joinPointer(basePointer, pathKey),
+              message: `Invalid path syntax: '${raw}'`,
+            };
+          }
+          const forbidden = findForbiddenDataPathSegment(raw);
+          if (forbidden !== null) {
+            return {
+              code: "schema_invalid",
+              category: "ValidationError",
+              pointer: joinPointer(basePointer, pathKey),
+              message: `Forbidden path segment '${forbidden}' in path '${raw}'`,
+            };
+          }
         }
       }
     }

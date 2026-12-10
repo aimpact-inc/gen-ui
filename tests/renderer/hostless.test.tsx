@@ -228,6 +228,17 @@ describe("hostless pre-mount A2UI v1.0 admission through the public renderer ent
     expect(runtime.surface("hl_coerc")).toBeDefined();
   });
 
+  test("rejects renderer-forbidden data path segments like /constructor before mount", () => {
+    const { runtime, hostless } = makeHostlessSession();
+    const res = hostless.process([
+      { version: "1.0", createSurface: { surfaceId: "hl_proto", catalogId: BASIC_ID } },
+      { version: "1.0", updateDataModel: { surfaceId: "hl_proto", path: "/constructor", value: "sample" } },
+    ]);
+    expect(res.ok).toBe(false);
+    expect(hostless.admission.hasSurface("hl_proto")).toBe(false);
+    expect(runtime.surface("hl_proto")).toBeUndefined();
+  });
+
   test("admits and mounts a canonical A2UI v1.0 batch", () => {
     const { runtime, hostless } = makeHostlessSession();
     const res = hostless.process([

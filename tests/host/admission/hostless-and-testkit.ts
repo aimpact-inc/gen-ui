@@ -327,6 +327,34 @@ export function runHostlessAndTestkitSuite(
     parityLog.push(`hl:pure_batch_uncoercible_version=>${badBatch.errors[0]!.code}@${badBatch.errors[0]!.pointer}`);
   });
 
+  runCase("hostless.rejects_renderer_reserved_path_segments_before_mount", () => {
+    for (const badPath of ["/constructor", "/__proto__", "/a/prototype/b"] as const) {
+      const { wrapped, spy } = makeHostless();
+      const res = wrapped.process([
+        { version: "1.0", createSurface: { surfaceId: "s_res", catalogId: BASIC_ID } },
+        { version: "1.0", updateDataModel: { surfaceId: "s_res", path: badPath, value: "sample" } },
+      ]);
+      assert(!res.ok && !res.admitted, `updateDataModel path "${badPath}" must be rejected before mount`);
+      assert(spy.calls.length === 0, `target.process must not be called for "${badPath}"`);
+      assert(!wrapped.admission.hasSurface("s_res"), `surface must not commit for "${badPath}"`);
+      parityLog.push(`hl:reserved_udm_${badPath}=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+    }
+    const { wrapped, spy } = makeHostless();
+    const badBinding = wrapped.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_bind_res",
+          catalogId: BASIC_ID,
+          components: [{ id: "root", component: "Text", text: { "@path": "/constructor" } }],
+        },
+      },
+    ]);
+    assert(!badBinding.ok && !badBinding.admitted, "binding @path '/constructor' must reject before mount");
+    assert(spy.calls.length === 0, "target.process must not be called for binding @path '/constructor'");
+    parityLog.push(`hl:reserved_binding=>${badBinding.errors[0]!.code}@${badBinding.errors[0]!.pointer}`);
+  });
+
   runCase("testkit.registration.accepts_valid_catalogs_and_rejects_broken_d31", () => {
     for (const [label, doc] of [
       ["standard", fixtures.standardCatalog],

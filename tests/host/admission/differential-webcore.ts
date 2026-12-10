@@ -199,6 +199,7 @@ export function runDifferentialWebCoreSuite(
           },
         },
         { version: "1.0", updateDataModel: { surfaceId: "s5", path: "/user/temp", value: null } },
+        { version: "1.0", updateDataModel: { surfaceId: "s5", path: "/a~1constructor", value: "escaped-ok" } },
         { version: "1.0", deleteSurface: { surfaceId: "s5" } },
       ],
     },
@@ -360,6 +361,30 @@ export function runDifferentialWebCoreSuite(
             ],
           },
         },
+      ],
+    },
+    {
+      name: "reject_reserved_segment_constructor",
+      kind: "both_reject",
+      messages: [
+        { version: "1.0", createSurface: { surfaceId: "r11", catalogId: BASIC_ID } },
+        { version: "1.0", updateDataModel: { surfaceId: "r11", path: "/constructor", value: "sample" } },
+      ],
+    },
+    {
+      name: "reject_reserved_segment_proto",
+      kind: "both_reject",
+      messages: [
+        { version: "1.0", createSurface: { surfaceId: "r12", catalogId: BASIC_ID } },
+        { version: "1.0", updateDataModel: { surfaceId: "r12", path: "/a/__proto__/b", value: "sample" } },
+      ],
+    },
+    {
+      name: "reject_reserved_segment_prototype",
+      kind: "both_reject",
+      messages: [
+        { version: "1.0", createSurface: { surfaceId: "r13", catalogId: BASIC_ID } },
+        { version: "1.0", updateDataModel: { surfaceId: "r13", path: "/prototype", value: "sample" } },
       ],
     },
 
