@@ -44,6 +44,8 @@ export class SurfaceRuntime {
   readonly #mounted = new Map<string, MountedSurface>();
   readonly #listeners = new Set<() => void>();
   #processing = false;
+  /** Nesting of `DataModel.set`: a write made while another runs (a subscriber's) is not the Host update. */
+  #setDepth = 0;
   #blocked = false;
 
   constructor(options: SurfaceRuntimeOptions) {
@@ -58,8 +60,18 @@ export class SurfaceRuntime {
     this.processor.model.onSurfaceDeleted.subscribe((surfaceId) => this.#detach(surfaceId));
   }
 
-  /** Processes Host messages; each error also goes to the diagnostics sink. */
+  /**
+   * Processes Host messages; each error also goes to the diagnostics sink. Views are notified once processing
+   * has finished, so no renderer code runs inside a Host update.
+   */
   process(messages: readonly unknown[]): readonly Record<string, unknown>[] {
+    if (this.#options.profile) {
+      const rejected = rejectSendDataModel(messages);
+      if (rejected) {
+        this.#options.diagnostics({ kind: "a2ui_error", surfaceId: rejected.surfaceId, code: rejected.code, message: rejected.message });
+        return [{ version: "1.0", error: rejected }];
+      }
+    }
     this.#processing = true;
     let errors: readonly Record<string, unknown>[];
     try {
@@ -179,12 +191,18 @@ export class SurfaceRuntime {
     const dataModel = surface.dataModel;
     const set = dataModel.set.bind(dataModel);
     dataModel.set = ((path: string, value: unknown, preserveNull?: boolean) => {
-      if (!this.#processing && isHostOwnedPath(path)) {
+      const hostUpdate = this.#processing && this.#setDepth === 0;
+      if (!hostUpdate && isHostOwnedPath(path)) {
         this.#blocked = true;
         this.#options.diagnostics({ kind: "write_blocked", surfaceId: surface.id, path });
         return dataModel;
       }
-      return set(path, value, preserveNull);
+      this.#setDepth += 1;
+      try {
+        return set(path, value, preserveNull);
+      } finally {
+        this.#setDepth -= 1;
+      }
     }) as typeof dataModel.set;
   }
 
@@ -202,8 +220,28 @@ export class SurfaceRuntime {
   }
 
   #notify(): void {
+    // `process` notifies once it is done.
+    if (this.#processing) return;
     for (const listener of this.#listeners) listener();
   }
+}
+
+/**
+ * Under the profile the renderer never sends the data model (ADR-068 D2), so a snapshot asking for it is refused
+ * whole rather than processed with the flag dropped.
+ */
+function rejectSendDataModel(messages: readonly unknown[]): { code: string; surfaceId?: string; message: string } | null {
+  for (const message of messages) {
+    const create = (message as { createSurface?: { surfaceId?: unknown; sendDataModel?: unknown } } | null)?.createSurface;
+    if (create?.sendDataModel === true) {
+      return {
+        code: "PROFILE_SEND_DATA_MODEL",
+        ...(typeof create.surfaceId === "string" ? { surfaceId: create.surfaceId } : {}),
+        message: "sendDataModel must be false under the Host binding profile",
+      };
+    }
+  }
+  return null;
 }
 
 /** `/`, `/bindings[/…]` and `/status[/…]`: what only the Host writes under the profile (ADR-068 D3.4). */
