@@ -66,13 +66,13 @@ export function parseModelText(text: string, format: TextFormat): ParsedText {
   const scan: Scan = { source: text, rejected: null };
   const blocks = parseBlocks(splitLines(text), scan);
   if (scan.rejected !== null) return { ok: false, code: "text_markup", ...scan.rejected };
-  const document: TextDocument = { blocks };
-  return { ok: true, document, plainText: projectPlainText(document) };
+  const textDocument: TextDocument = { blocks };
+  return { ok: true, document: textDocument, plainText: projectPlainText(textDocument) };
 }
 
 /** The text a reader sees: blocks separated by blank lines, list items on their own lines with their markers. */
-export function projectPlainText(document: TextDocument): string {
-  return document.blocks.map((block) => blockText(block, "")).join("\n\n");
+export function projectPlainText(textDocument: TextDocument): string {
+  return textDocument.blocks.map((block) => blockText(block, "")).join("\n\n");
 }
 
 // --- source spans -------------------------------------------------------------------------------------------
