@@ -5,7 +5,8 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./host": "./src/host/index.ts"
   },
   "description": "A2UI v1.0 generative UI renderer for NSH, with catalog registration, reader state and the surface lifecycle",
   "scripts": {
@@ -18,6 +19,10 @@
     "test:renderer": "node tests/renderer/run-renderer.mjs",
     "o2:bundle": "node tests/renderer/o2-bundle.mjs",
     "test:catalogs:standard": "node tests/catalogs/standard/run.mjs",
+    "test:host:node": "node tests/host/admission/run-admission-tests.mjs",
+    "test:host:bun": "bun tests/host/admission/run-admission-tests.mjs",
+    "test:host:workerd": "node tests/host/admission/run-workerd.mjs",
+    "test:conformance:validation": "node conformance/validation/run-validation-conformance.mjs",
     "test:s0": "npm run s0:setup && npm run test:s0:node && npm run test:s0:bun && npm run test:s0:workerd && npm run test:conformance && npm run test:s0:nsh"
   },
   "dependencies": {

@@ -228,6 +228,83 @@ jobs:
       - name: Run catalog checks, selector tests and the nsh test app
         run: npm run test:catalogs:standard
 
+  host-admission:
+    name: Host Admission, Hostless, Registration Testkit and Validation Conformance (Node, Bun, workerd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Install dependencies
+        run: bun install
+      - name: Fetch pinned upstreams (a2ui@5086aa3, bazi@063e941)
+        run: npm run s0:setup
+      - name: Validate schemas/com_aimpact_genui.json (Draft 2020-12) and catalog declarations
+        run: |
+          python3 -m pip install --quiet pyyaml jsonschema
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import jsonschema
+
+          schema = json.loads(Path("schemas/com_aimpact_genui.json").read_text())
+          jsonschema.Draft202012Validator.check_schema(schema)
+          validator = jsonschema.Draft202012Validator(schema)
+
+          for bad in [
+              {},
+              {"hostBound": False, "dataProp": "x", "evidence": [], "citable": False},
+              {"textFormat": {}},
+              {"textFormat": {"text": "plain"}},
+              {"hostBound": True, "dataProp": "x", "evidence": ["no-slash"], "citable": True},
+              {"textFormat": {"text": "markdown-subset"}, "extra": 1},
+              {"hostBound": True, "dataProp": "x", "evidence": [], "citable": True, "extra": 1},
+          ]:
+              if validator.is_valid(bad):
+                  raise SystemExit(f"schemas/com_aimpact_genui.json must reject: {bad}")
+
+          catalog_paths = [
+              Path("catalogs/standard/catalog.json"),
+              Path("testkit/fixtures/valid.catalog.json"),
+              *sorted(Path("fixtures/catalogs").glob("*/catalog.json")),
+          ]
+          for p in catalog_paths:
+              doc = json.loads(p.read_text())
+              for name, comp in (doc.get("components") or {}).items():
+                  decl = ((comp.get("metadata") or {}).get("extensions") or {}).get("com_aimpact_genui")
+                  if decl is not None:
+                      errs = list(validator.iter_errors(decl))
+                      if errs:
+                          raise SystemExit(f"{p}#components/{name} failed com_aimpact_genui.json: {errs}")
+              print(f"VALID com_aimpact_genui declarations: {p}")
+          PY
+      - name: Run Host admission, hostless, testkit and differential suites on Node and Bun with parity check
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run test:host:node | tee /tmp/host-node.log
+          npm run test:host:bun | tee /tmp/host-bun.log
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const fp = (p) => readFileSync(p, "utf8").split(/\r?\n/).find((l) => l.includes("ParityFingerprint:")).split("ParityFingerprint: ")[1];
+            const n = fp("/tmp/host-node.log");
+            const b = fp("/tmp/host-bun.log");
+            if (!n || n !== b) { console.error("Node/Bun ParityFingerprint mismatch"); process.exit(1); }
+            console.log(`Node === Bun ParityFingerprint exact match (${n.length} chars)`);
+          '
+      - name: Run bundled UI-free Host entry in workerd (zero Node/NSH/DOM deps, no codegen, Node parity)
+        run: npm run test:host:workerd
+      - name: Run A2UI v1.0 validation conformance manifest and check_executed_cases.py
+        run: npm run test:conformance:validation
+
   s0-gates:
     name: ADR-068 S0 Gates
     needs: [host-node-bun-workerd, conformance, nsh-test]
