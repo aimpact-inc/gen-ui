@@ -5,9 +5,9 @@ import {
   stringifyInterpolated,
   type ParsedExpressionPart,
 } from "./expressions.ts";
+import { compileA2uiRegex, MAX_REGEX_VALUE_LENGTH } from "./regex.ts";
 import type { FunctionContext, FunctionImplementation, ValidationResult } from "./types.ts";
 
-const MAX_REGEX_CODE_POINTS = 256;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -41,86 +41,6 @@ export interface BasicFunctionsOptions {
   readonly onOpenUrl?: (url: string) => void | Promise<unknown>;
 }
 
-/** Validates A2UI v1.0 portable regex dialect rules and rejects unsafe or unsupported syntax. */
-export function compileA2uiRegex(pattern: string): RegExp {
-  const codePoints = Array.from(pattern);
-  if (codePoints.length > MAX_REGEX_CODE_POINTS) {
-    throw new ExpressionError(`UNSUPPORTED_SYNTAX: regex exceeds ${MAX_REGEX_CODE_POINTS} code points`);
-  }
-
-  let inCharClass = false;
-  let escaped = false;
-  const groupStack: Array<{ hasQuantifier: boolean }> = [];
-
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i]!;
-    if (escaped) {
-      escaped = false;
-      if (!inCharClass) {
-        if (ch >= "1" && ch <= "9") {
-          throw new ExpressionError("UNSUPPORTED_SYNTAX: backreferences are not allowed");
-        }
-        if (ch === "p" || ch === "P") {
-          throw new ExpressionError("UNSUPPORTED_SYNTAX: Unicode property escapes are not allowed");
-        }
-        if (ch === "k") {
-          throw new ExpressionError("UNSUPPORTED_SYNTAX: named backreferences are not allowed");
-        }
-      }
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (inCharClass) {
-      if (ch === "]") inCharClass = false;
-      continue;
-    }
-    if (ch === "[") {
-      inCharClass = true;
-      continue;
-    }
-    if (ch === "(") {
-      if (pattern[i + 1] === "?") {
-        const next = pattern[i + 2];
-        if (next === "<") {
-          const after = pattern[i + 3];
-          if (after === "=" || after === "!") {
-            throw new ExpressionError("UNSUPPORTED_SYNTAX: lookbehind assertions are not allowed");
-          }
-          throw new ExpressionError("UNSUPPORTED_SYNTAX: named capture groups are not allowed");
-        }
-      }
-      groupStack.push({ hasQuantifier: false });
-      continue;
-    }
-    if (ch === ")") {
-      const closed = groupStack.pop();
-      const next = pattern[i + 1];
-      const quantified = next === "+" || next === "*" || next === "{";
-      if (closed?.hasQuantifier && quantified) {
-        throw new ExpressionError("UNSUPPORTED_SYNTAX: nested quantifiers may backtrack catastrophically");
-      }
-      if (quantified && groupStack.length > 0) {
-        groupStack[groupStack.length - 1]!.hasQuantifier = true;
-      }
-      continue;
-    }
-    if (ch === "+" || ch === "*" || ch === "{") {
-      if (groupStack.length > 0) {
-        groupStack[groupStack.length - 1]!.hasQuantifier = true;
-      }
-    }
-  }
-
-  try {
-    return new RegExp(pattern, "u");
-  } catch (error) {
-    throw new ExpressionError(error instanceof Error ? error.message : String(error));
-  }
-}
-
 export function validateRequired(value: unknown): ValidationResult {
   if (
     value === null ||
@@ -138,6 +58,12 @@ export function validateRegex(value: unknown, pattern: unknown): ValidationResul
     throw new ExpressionError("regex 'pattern' argument must be a string");
   }
   const re = compileA2uiRegex(pattern);
+  if (typeof value === "string") {
+    let length = 0;
+    for (const _ of value) {
+      if (++length > MAX_REGEX_VALUE_LENGTH) return { valid: false };
+    }
+  }
   if (typeof value !== "string" || !re.test(value)) {
     return { valid: false, code: "INVALID_FORMAT", message: "Value does not match the required pattern.", severity: "error" };
   }

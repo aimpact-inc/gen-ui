@@ -14,7 +14,7 @@ import {
   type OutboundMessageListener,
   type RendererDiagnostic,
 } from "../../src/index.ts";
-import { createBasicCatalogFunctions } from "../../src/renderer/core/basic-functions.ts";
+import { createBasicCatalogFunctions, validateRegex } from "../../src/renderer/core/basic-functions.ts";
 import { resolveDataPath, SurfaceDataModel } from "../../src/renderer/core/data-model.ts";
 import { parseExpressionTemplate } from "../../src/renderer/core/expressions.ts";
 
@@ -308,6 +308,20 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     const vals = kids.map((k) => unwrapProps(k.props).text);
     expect(vals.slice(0, 8)).toEqual(["2026-09-04", "$1,234.50", "1 item", false, true, true, { valid: true }, { valid: false, code: "INVALID_FORMAT", message: "Value does not match the required pattern.", severity: "error" }]);
     expect(diagnostics.some((d) => d.kind === "a2ui_error" && d.message.includes("UNSUPPORTED_SYNTAX"))).toBe(true);
+  });
+
+  test("regex uses the pinned dialect and code-point budgets", () => {
+    for (const [pattern, value] of [
+      ["^(a{1,2}){1,2}$", "aaa"],
+      ["^(a+)?$", "aaa"],
+      ["^(?:a|b)+$", "abb"],
+      ["^a+b+a+$", "aba"],
+      ["^.+$", "😀".repeat(4096)],
+    ] as const) expect(validateRegex(value, pattern).valid).toBe(true);
+    for (const pattern of ["(a+)+", "(?:a|ab)*", "[a-z]+(?=a)a+", "(\\d+)\\s*\\d+", "\\cA", "(?i:a)", "a".repeat(257)]) {
+      expect(() => validateRegex("aaa", pattern)).toThrow();
+    }
+    expect(validateRegex("😀".repeat(4097), "^.+$")).toEqual({ valid: false });
   });
 
   test("creates surfaces without a default catalog when the component names its catalog", () => {
