@@ -861,6 +861,58 @@ export async function runAdmissionSuite(
       parityLog,
       "/components/0/contact",
     );
+
+    // Topology: local $ref chain to Child + 6,000-node flat chain (no RangeError).
+    const localChildCatReg = registerCatalog({
+      catalogId: "test/local-child-ref/v1",
+      protocolVersion: "1.0",
+      $defs: {
+        LocalChild: { $ref: "common_types.json#/$defs/Child" },
+      },
+      components: {
+        Box: {
+          type: "object",
+          properties: {
+            component: { const: "Box" },
+            child: { $ref: "#/$defs/LocalChild" },
+          },
+          required: ["component"],
+        },
+      },
+    });
+    assert(localChildCatReg.ok, `local-child-ref catalog failed: ${JSON.stringify(localChildCatReg)}`);
+    const localChildCats = new Map<string, RegisteredCatalog>([
+      [localChildCatReg.catalog.catalogId, localChildCatReg.catalog],
+    ]);
+    const localChildOpts = {
+      defaultCatalogId: localChildCatReg.catalog.catalogId,
+      catalogs: localChildCats,
+      presentation: "card" as const,
+      checkText: () => ({ ok: true as const }),
+    };
+
+    assertHasErrorCode(
+      admitModelSubmission(
+        { components: [{ id: "root", component: "Box", child: "root" }] },
+        localChildOpts,
+      ),
+      "schema_invalid",
+      "topo_indirect_child_self_ref",
+      parityLog,
+      "/components/0/child",
+    );
+
+    const chain6000: ComponentInstance[] = [];
+    for (let i = 0; i < 6000; i += 1) {
+      const id = i === 0 ? "root" : `n${i}`;
+      chain6000.push(
+        i < 5999
+          ? { id, component: "Box", child: `n${i + 1}` }
+          : { id, component: "Box" },
+      );
+    }
+    const chain6000Res = admitModelSubmission({ components: chain6000 }, localChildOpts);
+    assertHasErrorCode(chain6000Res, "schema_invalid", "topo_6000_node_chain_iterative", parityLog);
   });
 
   // ---------------------------------------------------------------------------

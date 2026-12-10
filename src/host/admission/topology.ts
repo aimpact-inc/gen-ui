@@ -25,25 +25,44 @@ const CHILD_LIST_REFS = new Set([
   `${COMMON_TYPES_ABS_PREFIX}ChildList`,
 ]);
 
-function isDirectSingleChildRef(schema: JsonSchema): boolean {
-  return typeof schema.$ref === "string" && CHILD_SINGLE_REFS.has(schema.$ref);
+function resolveChildRefKind(
+  schema: JsonSchema,
+  catalog?: CatalogDefinition,
+): "single" | "list" | null {
+  let current: JsonSchema | null = schema;
+  const seenRefs = new Set<string>();
+  while (current && isPlainObject(current) && typeof current.$ref === "string") {
+    const ref = current.$ref;
+    if (CHILD_SINGLE_REFS.has(ref)) return "single";
+    if (CHILD_LIST_REFS.has(ref)) return "list";
+    if (seenRefs.has(ref)) return null;
+    seenRefs.add(ref);
+    current = resolveSchemaRef(ref, catalog);
+  }
+  return null;
 }
 
-function isDirectChildListRef(schema: JsonSchema): boolean {
-  return typeof schema.$ref === "string" && CHILD_LIST_REFS.has(schema.$ref);
+function resolveSchemaChain(
+  schema: JsonSchema,
+  catalog?: CatalogDefinition,
+): JsonSchema | null {
+  let current: JsonSchema | null = schema;
+  const seenRefs = new Set<string>();
+  while (current && isPlainObject(current) && typeof current.$ref === "string") {
+    const ref = current.$ref;
+    if (CHILD_SINGLE_REFS.has(ref) || CHILD_LIST_REFS.has(ref)) return current;
+    if (seenRefs.has(ref)) return null;
+    seenRefs.add(ref);
+    current = resolveSchemaRef(ref, catalog);
+  }
+  return current && isPlainObject(current) ? current : null;
 }
 
 function isComponentIdArraySchema(schema: JsonSchema, catalog?: CatalogDefinition): boolean {
-  const resolved = schema.$ref && !isDirectSingleChildRef(schema) && !isDirectChildListRef(schema)
-    ? resolveSchemaRef(schema.$ref, catalog)
-    : schema;
+  const resolved = resolveSchemaChain(schema, catalog);
   if (!resolved) return false;
-  if (resolved.type === "array" && resolved.items) {
-    if (isDirectSingleChildRef(resolved.items)) return true;
-    if (resolved.items.$ref) {
-      const itemTarget = resolveSchemaRef(resolved.items.$ref, catalog);
-      if (itemTarget && isDirectSingleChildRef(itemTarget)) return true;
-    }
+  if (resolved.type === "array" && isPlainObject(resolved.items)) {
+    return resolveChildRefKind(resolved.items, catalog) === "single";
   }
   return false;
 }
@@ -52,22 +71,16 @@ function findNestedChildRefKeys(
   schema: JsonSchema,
   catalog?: CatalogDefinition,
 ): Set<string> | null {
-  const resolved = schema.$ref && !isDirectSingleChildRef(schema) && !isDirectChildListRef(schema)
-    ? resolveSchemaRef(schema.$ref, catalog)
-    : schema;
-  if (!resolved || resolved.type !== "array" || !resolved.items) return null;
-  const itemSchema = resolved.items.$ref
-    ? resolveSchemaRef(resolved.items.$ref, catalog)
-    : resolved.items;
+  const resolved = resolveSchemaChain(schema, catalog);
+  if (!resolved || resolved.type !== "array" || !isPlainObject(resolved.items)) return null;
+  const itemSchema = resolveSchemaChain(resolved.items, catalog);
   if (!itemSchema) return null;
   const { properties } = collectEffectiveProperties(itemSchema, catalog);
   const nestedKeys = new Set<string>();
   for (const [k, propSchema] of Object.entries(properties)) {
-    if (
-      isDirectSingleChildRef(propSchema) ||
-      isDirectChildListRef(propSchema) ||
-      isComponentIdArraySchema(propSchema, catalog)
-    ) {
+    if (!isPlainObject(propSchema)) continue;
+    const kind = resolveChildRefKind(propSchema, catalog);
+    if (kind !== null || isComponentIdArraySchema(propSchema, catalog)) {
       nestedKeys.add(k);
     }
   }
@@ -76,7 +89,8 @@ function findNestedChildRefKeys(
 
 /**
  * Extracts schema-declared child reference properties from a component schema once at registration.
- * Plain `type: "string"` properties that do NOT reference `Child` or `ComponentId` are excluded.
+ * Follows local `$ref` chains to `Child`, `ComponentId` or `ChildList`; plain `type: "string"`
+ * properties that do NOT reference `Child` or `ComponentId` are excluded.
  */
 export function extractComponentChildRefs(
   schema: JsonSchema,
@@ -86,12 +100,15 @@ export function extractComponentChildRefs(
   const listRefs = new Set<string>();
   const nestedRefs: Record<string, ReadonlySet<string>> = {};
 
+  if (!isPlainObject(schema)) return { singleRefs, listRefs, nestedRefs };
+
   const { properties } = collectEffectiveProperties(schema, catalog);
   for (const [propName, propSchema] of Object.entries(properties)) {
-    if (propName === "id" || propName === "component") continue;
-    if (isDirectSingleChildRef(propSchema)) {
+    if (propName === "id" || propName === "component" || !isPlainObject(propSchema)) continue;
+    const kind = resolveChildRefKind(propSchema, catalog);
+    if (kind === "single") {
       singleRefs.add(propName);
-    } else if (isDirectChildListRef(propSchema) || isComponentIdArraySchema(propSchema, catalog)) {
+    } else if (kind === "list" || isComponentIdArraySchema(propSchema, catalog)) {
       listRefs.add(propName);
     } else {
       const nested = findNestedChildRefKeys(propSchema, catalog);
@@ -343,13 +360,29 @@ export function validateSurfaceTopology(
 
   if (errors.length > 0) return errors;
 
-  // Cycle detection across all nodes (even when root is absent or permissive) + depth check from root.
+  // Iterative cycle detection across all nodes (no recursion stack overflow on large chains).
   const state = new Map<string, "visiting" | "visited">();
+  const startOrder: string[] = [];
+  if (hasRoot) startOrder.push("root");
+  for (const id of entriesById.keys()) {
+    if (id !== "root") startOrder.push(id);
+  }
 
-  function dfsCycle(id: string): boolean {
-    state.set(id, "visiting");
-    const refs = childrenMap.get(id) ?? [];
-    for (const ref of refs) {
+  for (const startId of startOrder) {
+    if (state.has(startId)) continue;
+    const stack: { id: string; nextIdx: number }[] = [{ id: startId, nextIdx: 0 }];
+    state.set(startId, "visiting");
+
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]!;
+      const refs = childrenMap.get(frame.id) ?? [];
+      if (frame.nextIdx >= refs.length) {
+        state.set(frame.id, "visited");
+        stack.pop();
+        continue;
+      }
+      const ref = refs[frame.nextIdx]!;
+      frame.nextIdx += 1;
       if (!entriesById.has(ref.childId)) continue;
       const st = state.get(ref.childId);
       if (st === "visiting") {
@@ -358,36 +391,25 @@ export function validateSurfaceTopology(
           category: "ValidationError",
           ...(surfaceId ? { surfaceId } : {}),
           pointer: ref.pointer,
-          message: `Circular component reference detected: '${id}' -> '${ref.childId}' (Circular reference detected)`,
+          message: `Circular component reference detected: '${frame.id}' -> '${ref.childId}' (Circular reference detected)`,
         });
-        return true;
+        return errors;
       }
       if (st !== "visited") {
-        if (dfsCycle(ref.childId)) return true;
-      }
-    }
-    state.set(id, "visited");
-    return false;
-  }
-
-  if (hasRoot) {
-    dfsCycle("root");
-  }
-  if (errors.length === 0) {
-    for (const id of entriesById.keys()) {
-      if (!state.has(id)) {
-        if (dfsCycle(id)) break;
+        state.set(ref.childId, "visiting");
+        stack.push({ id: ref.childId, nextIdx: 0 });
       }
     }
   }
-  if (errors.length > 0) return errors;
 
-  // Depth check + reachability from root (only when root exists and graph is acyclic).
+  // Iterative depth check + reachability from root (graph is verified acyclic above).
   if (hasRoot) {
     const reachable = new Set<string>();
     const maxDepthMemo = new Map<string, number>();
+    const depthStack: { id: string; depth: number }[] = [{ id: "root", depth: 0 }];
 
-    function walkDepth(id: string, depth: number): boolean {
+    while (depthStack.length > 0) {
+      const { id, depth } = depthStack.pop()!;
       reachable.add(id);
       if (depth > MAX_GLOBAL_DEPTH) {
         const entry = entriesById.get(id)!;
@@ -398,22 +420,20 @@ export function validateSurfaceTopology(
           pointer: entry.pointer,
           message: `Global recursion limit exceeded: component depth > ${MAX_GLOBAL_DEPTH}`,
         });
-        return true;
+        return errors;
       }
       const prevBest = maxDepthMemo.get(id);
       if (prevBest !== undefined && prevBest >= depth) {
-        return false;
+        continue;
       }
       maxDepthMemo.set(id, depth);
-      for (const ref of childrenMap.get(id) ?? []) {
-        if (!entriesById.has(ref.childId)) continue;
-        if (walkDepth(ref.childId, depth + 1)) return true;
+      const refs = childrenMap.get(id) ?? [];
+      for (let i = refs.length - 1; i >= 0; i -= 1) {
+        const childId = refs[i]!.childId;
+        if (entriesById.has(childId)) {
+          depthStack.push({ id: childId, depth: depth + 1 });
+        }
       }
-      return false;
-    }
-
-    if (walkDepth("root", 0)) {
-      return errors;
     }
 
     if (!cfg.allowOrphanComponents) {
