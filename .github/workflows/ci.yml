@@ -306,7 +306,7 @@ jobs:
         run: npm run test:conformance:validation
 
   host-report:
-    name: Host Report Semantics, Presentations, Upgrade and Release Workflow (Node, Bun, workerd)
+    name: Host Report Semantics, Presentations and Upgrade (Node, Bun, workerd)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -321,7 +321,7 @@ jobs:
         run: bun install
       - name: Fetch pinned upstreams (a2ui@5086aa3, bazi@063e941)
         run: npm run s0:setup
-      - name: Run Host report, golden comparator, S0 report gates and release workflow checks on Node and Bun with parity check
+      - name: Run Host report, golden comparator and S0 report gates on Node and Bun with parity check
         shell: bash
         run: |
           set -euo pipefail
