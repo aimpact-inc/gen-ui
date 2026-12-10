@@ -59,6 +59,7 @@ export function replaceVisibleWhen(
 /**
  * Validates FilterBar declarations and `visibleWhen` references:
  * - `root` and `FilterBar` components cannot carry `visibleWhen`.
+ * - A `FilterBar` cannot have any ancestor declaring `visibleWhen` (`schema_invalid`).
  * - Each mounted `FilterBar` has a unique `filterId`, unique option values, and a `defaultValue`
  *   present in its options.
  * - Every `visibleWhen.filter` names a mounted `FilterBar` and every entry in `visibleWhen.in`
@@ -67,13 +68,43 @@ export function replaceVisibleWhen(
 export function validateFilterDeclarations(params: {
   readonly components: readonly ComponentInstance[];
   readonly mountedIds: ReadonlySet<string>;
+  readonly catalogs: ReadonlyMap<string, RegisteredCatalog>;
   readonly defaultCatalogId: string;
   readonly policy: PresentationPolicy;
 }): ReportError[] {
-  const { components, mountedIds, defaultCatalogId, policy } = params;
+  const { components, mountedIds, catalogs, defaultCatalogId, policy } = params;
   const roles = resolveReportRoleSets(policy.reportRoles);
   const errors: ReportError[] = [];
   const filterOptionsById = new Map<string, Set<string>>();
+
+  const byId = new Map<string, ComponentInstance>();
+  for (const comp of components) {
+    byId.set(comp.id, comp);
+  }
+
+  // Any layout descendant of a component declaring `visibleWhen` has a conditional ancestor.
+  const hasConditionalAncestor = new Set<string>();
+  const pending: string[] = [];
+  for (const comp of components) {
+    if (comp.visibleWhen === undefined) continue;
+    for (const childId of layoutChildIdsForComponent(comp, catalogs, defaultCatalogId)) {
+      if (!hasConditionalAncestor.has(childId)) {
+        hasConditionalAncestor.add(childId);
+        pending.push(childId);
+      }
+    }
+  }
+  while (pending.length > 0) {
+    const currentId = pending.pop()!;
+    const currentComp = byId.get(currentId);
+    if (!currentComp) continue;
+    for (const childId of layoutChildIdsForComponent(currentComp, catalogs, defaultCatalogId)) {
+      if (!hasConditionalAncestor.has(childId)) {
+        hasConditionalAncestor.add(childId);
+        pending.push(childId);
+      }
+    }
+  }
 
   for (let i = 0; i < components.length; i += 1) {
     const comp = components[i]!;
@@ -94,6 +125,14 @@ export function validateFilterDeclarations(params: {
         code: "filter_invalid",
         pointer: `/components/${i}/visibleWhen`,
         message: `Filter component "${comp.id}" cannot declare "visibleWhen"`,
+      });
+    }
+
+    if (hasConditionalAncestor.has(comp.id)) {
+      errors.push({
+        code: "schema_invalid",
+        pointer: `/components/${i}`,
+        message: `Filter component "${comp.id}" cannot have an ancestor declaring "visibleWhen"`,
       });
     }
 

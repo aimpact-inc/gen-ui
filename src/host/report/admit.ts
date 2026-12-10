@@ -282,6 +282,7 @@ export function admitReportSubmission(
   const filterErrors = validateFilterDeclarations({
     components: admitted.components,
     mountedIds,
+    catalogs: options.catalogs,
     defaultCatalogId: options.defaultCatalogId,
     policy,
   });

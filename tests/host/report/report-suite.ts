@@ -1335,6 +1335,190 @@ export async function runReportSuite(
       makeConfig("r_hidden_box_ok", "report"),
     );
     assert(hiddenContainerValid.ok, `Hidden container with hidden child should pass: ${JSON.stringify(hiddenContainerValid)}`);
+
+    // FilterBar under any ancestor declaring visibleWhen must be rejected with schema_invalid
+    // at the FilterBar's component pointer (direct parent, nested ancestor, cross-filter ancestor, Tabs).
+    const filterUnderConditionalCases: readonly {
+      readonly label: string;
+      readonly expectedPointer: string;
+      readonly components: readonly Record<string, unknown>[];
+    }[] = [
+      {
+        label: "filter_under_direct_visibleWhen_column",
+        expectedPointer: "/components/3",
+        components: [
+          { id: "root", component: "Column", children: ["nar_always", "cond_col"] },
+          { id: "nar_always", component: "Narrative", text: "Always visible summary." },
+          {
+            id: "cond_col",
+            component: "Column",
+            children: ["flt", "nar_annual"],
+            visibleWhen: { filter: "period", in: ["annual"] },
+          },
+          {
+            id: "flt",
+            component: "FilterBar",
+            filterId: "period",
+            label: "Period",
+            defaultValue: "annual",
+            options: [
+              { value: "annual", label: "Annual" },
+              { value: "quarterly", label: "Quarterly" },
+            ],
+          },
+          { id: "nar_annual", component: "Narrative", text: "Annual summary." },
+        ],
+      },
+      {
+        label: "filter_under_nested_visibleWhen_ancestor",
+        expectedPointer: "/components/4",
+        components: [
+          { id: "root", component: "Column", children: ["nar_always", "outer_cond"] },
+          { id: "nar_always", component: "Narrative", text: "Always visible summary." },
+          {
+            id: "outer_cond",
+            component: "Column",
+            children: ["inner_card", "nar_annual"],
+            visibleWhen: { filter: "period", in: ["annual"] },
+          },
+          { id: "inner_card", component: "Card", title: "Controls", child: "flt" },
+          {
+            id: "flt",
+            component: "FilterBar",
+            filterId: "period",
+            label: "Period",
+            defaultValue: "annual",
+            options: [
+              { value: "annual", label: "Annual" },
+              { value: "quarterly", label: "Quarterly" },
+            ],
+          },
+          { id: "nar_annual", component: "Narrative", text: "Annual summary." },
+        ],
+      },
+      {
+        label: "filter_under_other_filter_visibleWhen_ancestor",
+        expectedPointer: "/components/4",
+        components: [
+          { id: "root", component: "Column", children: ["flt_region", "nar_always", "region_col"] },
+          {
+            id: "flt_region",
+            component: "FilterBar",
+            filterId: "region",
+            label: "Region",
+            defaultValue: "apac",
+            options: [
+              { value: "apac", label: "APAC" },
+              { value: "emea", label: "EMEA" },
+            ],
+          },
+          { id: "nar_always", component: "Narrative", text: "Always visible summary." },
+          {
+            id: "region_col",
+            component: "Column",
+            children: ["flt_period", "nar_apac"],
+            visibleWhen: { filter: "region", in: ["apac"] },
+          },
+          {
+            id: "flt_period",
+            component: "FilterBar",
+            filterId: "period",
+            label: "Period",
+            defaultValue: "annual",
+            options: [
+              { value: "annual", label: "Annual" },
+              { value: "quarterly", label: "Quarterly" },
+            ],
+          },
+          { id: "nar_apac", component: "Narrative", text: "APAC summary." },
+        ],
+      },
+      {
+        label: "filter_under_visibleWhen_tabs_ancestor",
+        expectedPointer: "/components/4",
+        components: [
+          { id: "root", component: "Column", children: ["nar_always", "cond_tabs"] },
+          { id: "nar_always", component: "Narrative", text: "Always visible summary." },
+          {
+            id: "cond_tabs",
+            component: "Tabs",
+            tabs: [{ id: "tab_a", title: "Tab A", child: "tab_col" }],
+            visibleWhen: { filter: "period", in: ["annual"] },
+          },
+          { id: "tab_col", component: "Column", children: ["flt", "nar_tab"] },
+          {
+            id: "flt",
+            component: "FilterBar",
+            filterId: "period",
+            label: "Period",
+            defaultValue: "annual",
+            options: [
+              { value: "annual", label: "Annual" },
+              { value: "quarterly", label: "Quarterly" },
+            ],
+          },
+          { id: "nar_tab", component: "Narrative", text: "Tab body." },
+        ],
+      },
+    ];
+
+    for (const tc of filterUnderConditionalCases) {
+      const res = HostSurfaceItem.create(makeConfig(`r_${tc.label}`, "report"), {
+        components: tc.components,
+      });
+      assertHasErrorCode(res, "schema_invalid", tc.label, parityLog);
+      assert(
+        !res.ok && res.errors.some((e) => e.code === "schema_invalid" && e.pointer === tc.expectedPointer),
+        `${tc.label}: expected schema_invalid at ${tc.expectedPointer}, got ${JSON.stringify(res)}`,
+      );
+    }
+
+    // Negative control: FilterBar under an unconditional ancestor beside a conditional sibling stays valid,
+    // and editing to move that FilterBar under the conditional ancestor is rejected without mutating state.
+    const filterUnconditionalParent = HostSurfaceItem.create(makeConfig("r_flt_uncond_parent", "report"), {
+      components: [
+        { id: "root", component: "Column", children: ["controls_col", "nar_always", "cond_col"] },
+        { id: "controls_col", component: "Column", children: ["flt", "nar_ctrl"] },
+        {
+          id: "flt",
+          component: "FilterBar",
+          filterId: "period",
+          label: "Period",
+          defaultValue: "annual",
+          options: [
+            { value: "annual", label: "Annual" },
+            { value: "quarterly", label: "Quarterly" },
+          ],
+        },
+        { id: "nar_ctrl", component: "Narrative", text: "Choose a reporting period." },
+        { id: "nar_always", component: "Narrative", text: "Always visible summary." },
+        {
+          id: "cond_col",
+          component: "Column",
+          children: ["nar_annual"],
+          visibleWhen: { filter: "period", in: ["annual"] },
+        },
+        { id: "nar_annual", component: "Narrative", text: "Annual summary." },
+      ],
+    });
+    assert(
+      filterUnconditionalParent.ok,
+      `FilterBar under unconditional Column should pass: ${JSON.stringify(filterUnconditionalParent)}`,
+    );
+    const editMovesFilterUnderCond = filterUnconditionalParent.item.edit({
+      baseRev: 1,
+      submission: {
+        components: filterUnderConditionalCases[0]!.components,
+        bindings: {},
+      },
+    });
+    assertHasErrorCode(editMovesFilterUnderCond, "schema_invalid", "edit_filter_under_visibleWhen", parityLog);
+    assert(
+      !editMovesFilterUnderCond.ok &&
+        editMovesFilterUnderCond.errors.some((e) => e.code === "schema_invalid" && e.pointer === "/components/3"),
+      `edit_filter_under_visibleWhen expected pointer /components/3, got ${JSON.stringify(editMovesFilterUnderCond)}`,
+    );
+    assertEqual(filterUnconditionalParent.item.snapshot().rev, 1, "rejected filter nesting edit leaves rev unchanged");
   });
 
   // ---------------------------------------------------------------------------
@@ -1734,6 +1918,41 @@ export async function runReportSuite(
       );
       assertHasErrorCode(res, "evidence_unsupported", label, parityLog);
     }
+
+    // FilterBar under a conditional Column is rejected with schema_invalid on the published standard catalog.
+    const pubFilterUnderCond = HostSurfaceItem.create(
+      makeConfig("r_pub_flt_under_cond", "report", { catalogs: publishedCatalogs }),
+      {
+        components: [
+          { id: "root", component: "Column", children: ["nar_always", "cond_col"] },
+          { id: "nar_always", component: "Narrative", text: "Always visible summary." },
+          {
+            id: "cond_col",
+            component: "Column",
+            children: ["flt", "nar_annual"],
+            visibleWhen: { filter: "period", in: ["annual"] },
+          },
+          {
+            id: "flt",
+            component: "FilterBar",
+            filterId: "period",
+            label: "Period",
+            defaultValue: "annual",
+            options: [
+              { value: "annual", label: "Annual" },
+              { value: "quarterly", label: "Quarterly" },
+            ],
+          },
+          { id: "nar_annual", component: "Narrative", text: "Annual details." },
+        ],
+      },
+    );
+    assertHasErrorCode(pubFilterUnderCond, "schema_invalid", "pub_std_filter_under_visibleWhen", parityLog);
+    assert(
+      !pubFilterUnderCond.ok &&
+        pubFilterUnderCond.errors.some((e) => e.code === "schema_invalid" && e.pointer === "/components/3"),
+      `pub_std_filter_under_visibleWhen expected pointer /components/3, got ${JSON.stringify(pubFilterUnderCond)}`,
+    );
   });
 
   const passed = results.filter((r) => r.passed).length;
