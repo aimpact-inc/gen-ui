@@ -142,10 +142,6 @@ function joinLines(parts: readonly LineSpan[]): Span {
   return { text, at };
 }
 
-function subSpan(span: Span, from: number, to: number): Span {
-  return { text: span.text.slice(from, to), at: span.at.slice(from, to) };
-}
-
 // --- blocks ---------------------------------------------------------------------------------------------
 
 const HEADING = /^(#{2,4})( +)(.*?)(?: +#+ *)?$/;
@@ -281,18 +277,47 @@ function indentOf(line: string): number {
 
 // --- inline ---------------------------------------------------------------------------------------------
 
+/** An inline node while emphasis is resolved; text and delimiter characters keep their source offsets. */
+type InlineNode =
+  | { readonly kind: "text"; readonly text: string; readonly at: readonly number[] }
+  | { readonly kind: "code"; readonly code: string }
+  | { readonly kind: "elem"; readonly type: "strong" | "emphasis"; readonly children: InlineNode[] }
+  | Delimiter;
+
+/** A `*` or `_` run; `at` holds the offsets of its characters not yet used by a match. */
+interface Delimiter {
+  readonly kind: "delim";
+  readonly ch: "*" | "_";
+  readonly at: number[];
+  /** Length of the run as written, for the rule of three. */
+  readonly length: number;
+  readonly canOpen: boolean;
+  readonly canClose: boolean;
+  /** Position among the delimiter runs of the inline, in source order. */
+  readonly seq: number;
+  inert: boolean;
+}
+
 /**
- * Strong (`**`, `__`), emphasis (`*`, `_`) and code spans; any other character, unmatched ones included, is text.
- * Every `<` outside a code span is matched as raw HTML against the whole source at its own offset, because a
- * tag can hold blank lines or emphasis delimiters that the block and inline slicing here would cut it at.
+ * Code spans, then strong and emphasis by the CommonMark delimiter-run algorithm (flanking runs, the rule of
+ * three, openers bottoms) limited to `*` and `_`; every other character, unmatched delimiters included, is text.
  */
 function parseInline(span: Span, source: string): TextInline[] {
+  const nodes = tokenize(span, source);
+  resolveEmphasis(nodes);
+  return toTextInlines(nodes);
+}
+
+function tokenize(span: Span, source: string): InlineNode[] {
   const input = span.text;
-  const out: TextInline[] = [];
+  const nodes: InlineNode[] = [];
   let text = "";
+  let at: number[] = [];
+  let seq = 0;
   const flush = () => {
-    if (text.length > 0) out.push({ type: "text", text });
+    if (text.length > 0) nodes.push({ kind: "text", text, at });
     text = "";
+    at = [];
   };
   let i = 0;
   while (i < input.length) {
@@ -302,34 +327,105 @@ function parseInline(span: Span, source: string): TextInline[] {
       const close = findCodeClose(input, i + run, run);
       if (close >= 0) {
         flush();
-        out.push({ type: "code", code: trimCodeSpan(input.slice(i + run, close)) });
+        nodes.push({ kind: "code", code: trimCodeSpan(input.slice(i + run, close)) });
         i = close + run;
         continue;
       }
       text += input.slice(i, i + run);
+      at.push(...span.at.slice(i, i + run));
       i += run;
       continue;
     }
     if (ch === "*" || ch === "_") {
       const run = runLength(input, i, ch);
-      const width = run >= 2 ? 2 : 1;
-      const delim = ch.repeat(width);
-      if (canOpen(input, i, width, ch)) {
-        const close = findDelimiterClose(input, i + width, delim, ch);
-        if (close >= 0) {
-          flush();
-          out.push({ type: width === 2 ? "strong" : "emphasis", content: parseInline(subSpan(span, i + width, close), source) });
-          i = close + width;
-          continue;
-        }
-      }
-      text += input.slice(i, i + run);
+      flush();
+      nodes.push({ kind: "delim", ch, at: span.at.slice(i, i + run), length: run, ...flanking(input, i, run, ch), seq, inert: false });
+      seq += 1;
       i += run;
       continue;
     }
     if (ch === "<" && isRawHtmlAt(source, span.at[i]!)) throw new RawHtml(span.at[i]!);
     text += ch;
+    at.push(span.at[i]!);
     i += 1;
+  }
+  flush();
+  return nodes;
+}
+
+function flanking(input: string, at: number, run: number, ch: "*" | "_"): { canOpen: boolean; canClose: boolean } {
+  const before = input[at - 1];
+  const after = input[at + run];
+  const left = !isSpace(after) && (!isPunctuation(after) || isSpace(before) || isPunctuation(before));
+  const right = !isSpace(before) && (!isPunctuation(before) || isSpace(after) || isPunctuation(after));
+  if (ch === "*") return { canOpen: left, canClose: right };
+  return { canOpen: left && (!right || isPunctuation(before)), canClose: right && (!left || isPunctuation(after)) };
+}
+
+function resolveEmphasis(nodes: InlineNode[]): void {
+  // Per closer kind, the delimiter `seq` at or below which no opener can match it any more.
+  const bottoms = new Map<string, number>();
+  let i = 0;
+  while (i < nodes.length) {
+    const closer = nodes[i]!;
+    if (closer.kind !== "delim" || closer.inert || !closer.canClose) {
+      i += 1;
+      continue;
+    }
+    const key = `${closer.ch}${closer.canOpen ? 1 : 0}${closer.length % 3}`;
+    const floor = bottoms.get(key) ?? -1;
+    let o = -1;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const n = nodes[j]!;
+      if (n.kind !== "delim" || n.inert) continue;
+      if (n.seq <= floor) break;
+      if (n.ch === closer.ch && n.canOpen && !breaksRuleOfThree(n, closer)) {
+        o = j;
+        break;
+      }
+    }
+    if (o < 0) {
+      bottoms.set(key, closer.seq - 1);
+      if (!closer.canOpen) closer.inert = true;
+      i += 1;
+      continue;
+    }
+    const opener = nodes[o] as Delimiter;
+    const use = opener.at.length >= 2 && closer.at.length >= 2 ? 2 : 1;
+    opener.at.splice(opener.at.length - use, use);
+    closer.at.splice(0, use);
+    nodes.splice(o + 1, i - o - 1, { kind: "elem", type: use === 2 ? "strong" : "emphasis", children: nodes.slice(o + 1, i) });
+    i = o + 2;
+    if (opener.at.length === 0) {
+      nodes.splice(o, 1);
+      i -= 1;
+    }
+    if (closer.at.length === 0) nodes.splice(i, 1);
+  }
+}
+
+function breaksRuleOfThree(opener: Delimiter, closer: Delimiter): boolean {
+  return (
+    (opener.canClose || closer.canOpen) &&
+    (opener.length + closer.length) % 3 === 0 &&
+    !(opener.length % 3 === 0 && closer.length % 3 === 0)
+  );
+}
+
+function toTextInlines(nodes: readonly InlineNode[]): TextInline[] {
+  const out: TextInline[] = [];
+  let text = "";
+  const flush = () => {
+    if (text.length > 0) out.push({ type: "text", text });
+    text = "";
+  };
+  for (const node of nodes) {
+    if (node.kind === "text") text += node.text;
+    else if (node.kind === "delim") text += node.ch.repeat(node.at.length);
+    else {
+      flush();
+      out.push(node.kind === "code" ? { type: "code", code: node.code } : { type: node.type, content: toTextInlines(node.children) });
+    }
   }
   flush();
   return out;
@@ -361,42 +457,13 @@ function trimCodeSpan(code: string): string {
     : code;
 }
 
-function isWordChar(ch: string | undefined): boolean {
-  return ch !== undefined && /[\p{L}\p{N}]/u.test(ch);
-}
-
+/** Line ends and the start and end of the inline count as white space, as in CommonMark. */
 function isSpace(ch: string | undefined): boolean {
-  return ch === undefined || /\s/.test(ch);
+  return ch === undefined || /\s/u.test(ch);
 }
 
-function canOpen(source: string, at: number, width: number, ch: string): boolean {
-  const after = source[at + width];
-  if (isSpace(after)) return false;
-  // `_` inside a word (snake_case) is text, as in CommonMark.
-  return !(ch === "_" && isWordChar(source[at - 1]));
-}
-
-function findDelimiterClose(source: string, from: number, delim: string, ch: string): number {
-  let i = from;
-  while (i < source.length) {
-    if (source[i] === "`") {
-      const run = runLength(source, i, "`");
-      const close = findCodeClose(source, i + run, run);
-      i = close >= 0 ? close + run : i + run;
-      continue;
-    }
-    if (source[i] === ch) {
-      const run = runLength(source, i, ch);
-      if (run >= delim.length && i > from && !isSpace(source[i - 1])) {
-        const closeAt = i + run - delim.length;
-        if (!(ch === "_" && isWordChar(source[closeAt + delim.length]))) return closeAt;
-      }
-      i += run;
-      continue;
-    }
-    i += 1;
-  }
-  return -1;
+function isPunctuation(ch: string | undefined): boolean {
+  return ch !== undefined && /[\p{P}\p{S}]/u.test(ch);
 }
 
 // --- raw HTML ---------------------------------------------------------------------------------------------

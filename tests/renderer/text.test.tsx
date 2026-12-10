@@ -48,6 +48,28 @@ describe("model-text parser (src/core/text)", () => {
     expect(parsed.plainText).toBe("Outlook\n\nRevenue grew 12% in Q3, see HK.0700.");
   });
 
+  test("strong and emphasis follow the CommonMark delimiter runs; nested pairs keep their delimiters", () => {
+    const parsed = accepted("*italic **bold** italic*");
+    expect(parsed.document.blocks).toEqual([
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "emphasis",
+            content: [
+              { type: "text", text: "italic " },
+              { type: "strong", content: [{ type: "text", text: "bold" }] },
+              { type: "text", text: " italic" },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(parsed.plainText).toBe("italic bold italic");
+    // Rule of three: a closer that can also open does not match here, so every delimiter stays text.
+    expect(accepted("foo*bar**").plainText).toBe("foo*bar**");
+  });
+
   test("markup outside the subset stays literal text, never dropped", () => {
     const source = "# H1 [x](http://9.9) ![i](y) <https://a.b> ~~s~~ $9$ [^1] snake_case_name";
     const parsed = accepted(source);
