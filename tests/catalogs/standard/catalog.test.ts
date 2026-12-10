@@ -95,3 +95,19 @@ test("checkPropNames compares what a catalog-local $ref resolves to, not its spe
     [["prop-name", "example.org/testkit-other/v1#/components/ExampleBlock/properties/captionValue"]],
   );
 });
+
+test("checkPropNames reads default, const and enum as literal JSON, never as schema references", () => {
+  const withDefault = (catalogId: string, target: object, literal: object) => ({
+    catalogId,
+    components: { Example: { properties: { source: { type: "object", default: literal, enum: [literal] } } } },
+    $defs: { Target: target },
+  });
+  // A $ref-shaped literal is data: no resolution, so a malformed pointer cannot throw.
+  assert.deepEqual(checkPropNames([withDefault("example.org/a/v1", { type: "string" }, { $ref: "#/%" })]), []);
+  // The same literal in two catalogs is the same value, whatever each catalog's $defs hold.
+  const literal = { $ref: "#/$defs/Target" };
+  assert.deepEqual(
+    checkPropNames([withDefault("example.org/a/v1", { type: "string" }, literal), withDefault("example.org/b/v1", { type: "number" }, literal)]),
+    [],
+  );
+});

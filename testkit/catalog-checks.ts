@@ -76,6 +76,8 @@ export function checkVisibleWhenCopy(catalog: CatalogDocument, published: Json):
 
 const ANNOTATIONS = new Set(["description", "title", "examples", "$comment"]);
 const NAME_MAPS = new Set(["properties", "patternProperties", "$defs"]);
+/** Keywords whose values are instance data, not schemas. */
+const LITERALS = new Set(["default", "const", "enum"]);
 
 /** The catalog a schema belongs to, and the local references being resolved on the way to it. */
 interface SignatureScope {
@@ -84,7 +86,8 @@ interface SignatureScope {
 }
 
 /**
- * A schema without annotations, keys sorted, so equal types compare equal. A catalog-local
+ * A schema without annotations, keys sorted, so equal types compare equal. `default`, `const`
+ * and `enum` hold instance data and compare as literal JSON. Elsewhere a catalog-local
  * `$ref` counts as the schema it resolves to in its own catalog, since two catalogs may give
  * the same reference different targets; a reference back into its own resolution keeps its
  * spelling.
@@ -97,12 +100,23 @@ function typeSignature(schema: Json, scope: SignatureScope, inNameMap = false): 
     .sort();
   const parts = keys.map((key) => {
     const value = schema[key]!;
+    if (!inNameMap && LITERALS.has(key)) return `${JSON.stringify(key)}:${literalSignature(value)}`;
     if (!inNameMap && key === "$ref" && typeof value === "string" && value.startsWith("#")) {
       return `${JSON.stringify(key)}:${refSignature(value, scope)}`;
     }
     return `${JSON.stringify(key)}:${typeSignature(value, scope, !inNameMap && NAME_MAPS.has(key))}`;
   });
   return `{${parts.join(",")}}`;
+}
+
+/** Instance data with object keys sorted: compared as written, with nothing stripped or resolved. */
+function literalSignature(value: Json): string {
+  if (Array.isArray(value)) return `[${value.map(literalSignature).join(",")}]`;
+  if (!isObject(value)) return JSON.stringify(value);
+  return `{${Object.keys(value)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${literalSignature(value[key]!)}`)
+    .join(",")}}`;
 }
 
 function refSignature(ref: string, scope: SignatureScope): string {
