@@ -10,7 +10,7 @@ import {
   type ExpectedAccessibilityNode,
   type ExpectedViewNode,
   type UnsupportedCheckReport,
-} from "../../../spike/renderer/conformance-adapter.ts";
+} from "./harness.ts";
 
 interface SerializedViewNode {
   path: string;

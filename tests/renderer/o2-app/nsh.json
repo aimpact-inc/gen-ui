@@ -1,0 +1,7 @@
+{
+  "name": "gen-ui O2 size probe",
+  "id": "io.aimpact.genui.o2probe",
+  "dependencies": {
+    "gen-ui": { "path": "../../.." }
+  }
+}
