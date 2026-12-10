@@ -622,6 +622,75 @@ try {
     assert.ok(existsSync(resolve(createdDir, "executed-case-record.json")));
   });
 
+  runCase("default run stages inside fresh run dir and leaves pre-existing files and symlinks at former staging path byte-identical", () => {
+    const notesCasesBytes = Buffer.from("user scratch notes (cases) — must never be overwritten\n", "utf8");
+    const notesOutboundBytes = Buffer.from("user scratch notes (outbound) — must never be overwritten\n", "utf8");
+    const extraFileBytes = Buffer.from("user file in former build dir\n", "utf8");
+
+    // Case A: pre-existing file symlinks + regular file inside node_modules/.gen-ui-conformance-build.
+    const checkoutA = createDisposableCheckout(resolve(scratchRoot, "disposable-former-staging-files"));
+    const formerBuildA = resolve(checkoutA, "node_modules/.gen-ui-conformance-build");
+    mkdirSync(formerBuildA);
+    const notesCases = resolve(scratchRoot, "victim-notes-cases.txt");
+    const notesOutbound = resolve(scratchRoot, "victim-notes-outbound.txt");
+    writeFileSync(notesCases, notesCasesBytes);
+    writeFileSync(notesOutbound, notesOutboundBytes);
+    const casesLink = resolve(formerBuildA, "cases-input.json");
+    const outboundLink = resolve(formerBuildA, "outbound-envelopes.json");
+    const extraFile = resolve(formerBuildA, "user-note.txt");
+    symlinkSync(notesCases, casesLink);
+    symlinkSync(notesOutbound, outboundLink);
+    writeFileSync(extraFile, extraFileBytes);
+
+    const resA = spawnSync(process.execPath, [resolve(checkoutA, "conformance/run-conformance.mjs")], {
+      cwd: checkoutA,
+      encoding: "utf8",
+    });
+    const createdDirA = parseRecordDirFromOutput(resA.stdout);
+    trackSpawnedRecordDir(createdDirA);
+
+    assert.ok(lstatSync(casesLink).isSymbolicLink(), "former cases-input.json symlink must remain intact");
+    assert.ok(lstatSync(outboundLink).isSymbolicLink(), "former outbound-envelopes.json symlink must remain intact");
+    assert.deepEqual(readFileSync(notesCases), notesCasesBytes, "cases-input.json symlink target must stay byte-identical");
+    assert.deepEqual(
+      readFileSync(notesOutbound),
+      notesOutboundBytes,
+      "outbound-envelopes.json symlink target must stay byte-identical",
+    );
+    assert.deepEqual(readFileSync(extraFile), extraFileBytes, "pre-existing file in former staging dir must stay byte-identical");
+    assert.equal(resA.status, 0, `default run with former staging symlinks failed: ${resA.stderr}`);
+    assert.ok(createdDirA && existsSync(resolve(createdDirA, "staging", "cases-input.json")));
+    assert.ok(existsSync(resolve(createdDirA, "staging", "outbound-envelopes.json")));
+
+    // Case B: pre-existing symlink AT node_modules/.gen-ui-conformance-build itself.
+    const checkoutB = createDisposableCheckout(resolve(scratchRoot, "disposable-former-staging-dir-link"));
+    const victimDir = resolve(scratchRoot, "victim-staging-dir");
+    mkdirSync(victimDir);
+    const victimCases = resolve(victimDir, "cases-input.json");
+    const victimOutbound = resolve(victimDir, "outbound-envelopes.json");
+    writeFileSync(victimCases, notesCasesBytes);
+    writeFileSync(victimOutbound, notesOutboundBytes);
+    const dirLink = resolve(checkoutB, "node_modules/.gen-ui-conformance-build");
+    symlinkSync(victimDir, dirLink);
+
+    const resB = spawnSync(process.execPath, [resolve(checkoutB, "conformance/run-conformance.mjs")], {
+      cwd: checkoutB,
+      encoding: "utf8",
+    });
+    const createdDirB = parseRecordDirFromOutput(resB.stdout);
+    trackSpawnedRecordDir(createdDirB);
+
+    assert.ok(lstatSync(dirLink).isSymbolicLink(), "former staging directory symlink must remain intact");
+    assert.equal(readlinkSync(dirLink), victimDir);
+    assert.deepEqual(readFileSync(victimCases), notesCasesBytes, "victim cases-input.json through dir symlink must stay byte-identical");
+    assert.deepEqual(
+      readFileSync(victimOutbound),
+      notesOutboundBytes,
+      "victim outbound-envelopes.json through dir symlink must stay byte-identical",
+    );
+    assert.equal(resB.status, 0, `default run with former staging dir symlink failed: ${resB.stderr}`);
+  });
+
   runCase("negative end-to-end: run-conformance.mjs fails non-zero and writes failure record when allowed_skips.yaml has a non-upstream reason", () => {
     const dir = resolve(scratchRoot, "neg-e2e-runner");
     const outDir = resolve(dir, "out");

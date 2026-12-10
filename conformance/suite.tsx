@@ -1,5 +1,4 @@
 import { describe, expect, open, test, type App } from "nsh/test";
-import casesBundle from "../node_modules/.gen-ui-conformance-build/cases-input.json";
 import {
   LEGACY_BARE_MIXIN_KEYS,
   UNSUPPORTED_CHECKS,
@@ -433,11 +432,19 @@ function emitCaseReport(report: ConformanceCaseReport): void {
   console.log(`CONFORMANCE_CASE_JSON:${JSON.stringify(report)}`);
 }
 
-describe("A2UI v1.0 Native NSH Conformance Harness", () => {
-  const basicCatalogDoc = casesBundle.basicCatalogDoc as Record<string, unknown>;
-  const adapterCases = casesBundle.adapterCases as unknown as AdapterTestCase[];
-  const accessibilityCases = casesBundle.accessibilityCases as unknown as AccessibilityTestCase[];
-  const legacyRejectionCases = casesBundle.legacyRejectionCases as unknown as LegacyRejectionCase[];
+export interface ConformanceCasesBundle {
+  readonly basicCatalogDoc: Record<string, unknown>;
+  readonly adapterCases: readonly AdapterTestCase[];
+  readonly accessibilityCases: readonly AccessibilityTestCase[];
+  readonly legacyRejectionCases: readonly LegacyRejectionCase[];
+}
+
+export function registerConformanceSuite(casesBundle: ConformanceCasesBundle): void {
+  describe("A2UI v1.0 Native NSH Conformance Harness", () => {
+    const basicCatalogDoc = casesBundle.basicCatalogDoc;
+    const adapterCases = casesBundle.adapterCases;
+    const accessibilityCases = casesBundle.accessibilityCases;
+    const legacyRejectionCases = casesBundle.legacyRejectionCases;
 
   for (const tc of adapterCases) {
     test(`core/adapter_conformance.yaml#${tc.name}`, async () => {
@@ -955,4 +962,5 @@ describe("A2UI v1.0 Native NSH Conformance Harness", () => {
       }
     });
   }
-});
+  });
+}

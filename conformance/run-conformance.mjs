@@ -78,8 +78,10 @@ function allocateOutputDir(requestedOutputDir) {
     outputDir = requestedOutputDir;
   }
   const manifestDir = join(outputDir, "manifest");
+  const stagingDir = join(outputDir, "staging");
   mkdirSync(manifestDir);
-  return { outputDir, manifestDir };
+  mkdirSync(stagingDir);
+  return { outputDir, manifestDir, stagingDir };
 }
 
 function readToolVersion(bin, args) {
@@ -140,7 +142,7 @@ function renderSummaryMarkdown(record) {
 
 function main() {
   const { requestedOutputDir, allowedSkipsPath } = parseArgs(process.argv.slice(2));
-  const { outputDir, manifestDir } = allocateOutputDir(requestedOutputDir);
+  const { outputDir, manifestDir, stagingDir } = allocateOutputDir(requestedOutputDir);
   const a2uiRoot = ensurePinnedA2ui();
   const conformanceRoot = resolve(a2uiRoot, "conformance");
   const basicCatalogDoc = JSON.parse(
@@ -236,12 +238,21 @@ function main() {
     );
   }
 
-  // Staging bundle imported statically by conformance/conformance.test.tsx under nsh test.
-  const buildDir = resolve(REPO_ROOT, "node_modules/.gen-ui-conformance-build");
-  mkdirSync(buildDir, { recursive: true });
-  const casesInputPath = resolve(buildDir, "cases-input.json");
-  const outboundEnvelopesPath = resolve(buildDir, "outbound-envelopes.json");
+  // Write all NSH staging inputs exclusively inside the fresh run directory created above.
+  const casesInputPath = join(stagingDir, "cases-input.json");
+  const outboundEnvelopesPath = join(stagingDir, "outbound-envelopes.json");
+  const stagingNshJsonPath = join(stagingDir, "nsh.json");
+  const stagingAppPath = join(stagingDir, "App.tsx");
+  const stagingTestPath = join(stagingDir, "conformance.test.tsx");
 
+  writeFileSync(stagingNshJsonPath, readFileSync(resolve(HERE, "nsh.json"), "utf8"), {
+    encoding: "utf8",
+    flag: "wx",
+  });
+  writeFileSync(stagingAppPath, `import ${JSON.stringify(resolve(HERE, "App.tsx"))};\n`, {
+    encoding: "utf8",
+    flag: "wx",
+  });
   writeFileSync(
     casesInputPath,
     JSON.stringify({
@@ -250,7 +261,18 @@ function main() {
       accessibilityCases: activeAccessibilityCases,
       legacyRejectionCases,
     }),
-    "utf8",
+    { encoding: "utf8", flag: "wx" },
+  );
+  writeFileSync(
+    stagingTestPath,
+    [
+      'import casesBundle from "./cases-input.json";',
+      `import { registerConformanceSuite, type ConformanceCasesBundle } from ${JSON.stringify(resolve(HERE, "suite.tsx"))};`,
+      "",
+      "registerConformanceSuite(casesBundle as unknown as ConformanceCasesBundle);",
+      "",
+    ].join("\n"),
+    { encoding: "utf8", flag: "wx" },
   );
 
   const manifestPath = join(manifestDir, `${DEFAULT_HARNESS}-${process.pid}.jsonl`);
@@ -262,7 +284,7 @@ function main() {
   const pythonBin = process.env.GEN_UI_CONFORMANCE_PYTHON || "python3";
 
   const nshResult = spawnSync(nshBin, ["test", "conformance.test.tsx"], {
-    cwd: HERE,
+    cwd: stagingDir,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -305,7 +327,10 @@ function main() {
       });
     }
   }
-  writeFileSync(outboundEnvelopesPath, JSON.stringify(allOutboundEnvelopes, null, 2) + "\n", "utf8");
+  writeFileSync(outboundEnvelopesPath, JSON.stringify(allOutboundEnvelopes, null, 2) + "\n", {
+    encoding: "utf8",
+    flag: "wx",
+  });
 
   // Track unsupported-check registry usage so stale entries fail closed.
   const unsupportedCounts = Object.fromEntries(Object.keys(UNSUPPORTED_CHECKS).map((k) => [k, 0]));
