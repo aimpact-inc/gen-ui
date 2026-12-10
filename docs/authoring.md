@@ -1,0 +1,137 @@
+# Catalog authoring rules
+
+These rules apply to every catalog that gen-ui renders: the standard catalog
+(`catalogs/standard/catalog.json`) and each domain catalog (fin-ui, mingli-ui and
+external ones). A domain catalog runs the gen-ui test kit (`testkit/`) in its own CI.
+The source is ADR-068 D3.1, D4, D5 and D6, and the platform-neutral visual invariants
+of ADR-056 D8.
+
+## Catalog format
+
+- A catalog is one A2UI v1.0 `catalog_definition` file. It is the only source for Host
+  admission, rendering and the Host-binding declaration.
+- gen-ui's own fields live only under `metadata.extensions.com_aimpact_genui` of a
+  component definition. The declaration schema is `schemas/com_aimpact_genui.json`.
+- A catalog names no data source, MCP server, finance or mingli concept outside its own
+  components.
+
+## One prop name, one meaning
+
+Within the set of catalogs that an app installs together, which always includes the
+standard catalog, a component prop name has one meaning and one type. A
+component-specific meaning gets its own name.
+
+- Example: a required `report | dashboard` enum on a report root and a nullable child
+  prop must not both be called `layout`. Models conflate such pairs.
+- "Same type" means the prop schemas are equal after removing `description`, `title`,
+  `examples` and `$comment`. `default`, `enum`, `minLength` and nullability count.
+- The text format counts too. A `text` prop declared `markdown-subset` and a plain
+  `text` prop are two meanings.
+- Reuse the standard catalog's schema for a shared name. For example, `title`, `label`
+  and `message` are `{ "type": "string", "minLength": 1 }`; `tone` is
+  `neutral | positive | warning | negative`; `value` is an input's `DataBinding`.
+- Check: `checkPropNames([standard, ...yourCatalogs])`.
+
+## Filtering: `visibleWhen`
+
+A catalog cannot `$ref` another catalog, so a catalog whose components can be filtered
+copies the published schema.
+
+- Copy `schemas/visible-when.json` byte for byte into `$defs.VisibleWhen`. The copy has
+  the same keys in the same order with the same values.
+- Declare the prop on each filterable component as exactly
+  `"visibleWhen": { "$ref": "#/$defs/VisibleWhen" }`. The Host recognises it by that
+  name, and accepts only literal filter keys, never a binding or function call.
+- A component shows while its `FilterBar` has one of the values in `in`. A rule whose
+  filter has no selected value hides the component. Rendering, the Host's
+  `filter_empty_container` check and print all decide with `src/core/select/`.
+- `FilterBar` itself has no `visibleWhen`: the reader must always be able to change the
+  selection.
+- Check: `checkVisibleWhenCopy(catalog, publishedSchema)`.
+
+## Text props
+
+- A text prop is plain text by default.
+- Only body text may be `markdown-subset`. Declare it per prop:
+  `com_aimpact_genui: { "textFormat": { "<prop>": "markdown-subset" } }`. Plain props
+  are not listed. Titles, labels, headings and accessibility text stay plain.
+- The subset is paragraphs, headings of level 2 to 4, bullet and numbered lists nested
+  at most two deep, strong, emphasis and inline code. Outside the subset a markup
+  character stays literal text; a construct that cannot stay literal, such as raw HTML,
+  is rejected with `text_markup`.
+- gen-ui core parses model text once. The Host checks the parsed plain text, and the
+  renderer draws the same parse result. A component never parses model text itself.
+- The standard catalog marks the `text` prop of `Text`, `Narrative` and `Callout`.
+
+## Model text and verified data
+
+- Model-written prose in a report (`Narrative`, `Callout`) draws with the
+  `ai-narrative`, `ai-narrative-foreground` and `ai-narrative-rule` tokens and an
+  "AI interpretation" label, set apart from verified data blocks.
+- A model-written number never draws with verified-data styling. The standard
+  model-filled components (`Table`, `KeyValue`, `MetricTile`) take their values as text
+  and draw them as model text; `Progress` draws its model-written fraction as a bar.
+  They belong in the `card` presentation only and are never evidence.
+- Only a Host-bound domain component draws verified data, from its bound snapshot. Its
+  title is model text and draws as model text. Its units, labels and screen-reader text
+  come from the snapshot or from the component implementation.
+
+## Rules for Host-bound domain components
+
+A Host-bound component draws its own data, so the standard catalog cannot draw these
+invariants for it. Each rule below names what the test kit observes in `nsh test` with
+the `en` locale.
+
+### Missing values
+
+A missing value draws blank: no dash, `N/A` or `0`. Screen readers hear "no value".
+
+- Observed: the value's view shows no text, and its accessibility `value` is
+  `no value` (the app's i18n supplies other locales).
+
+### Data as of
+
+A Host-bound block with a declared `asOf` pointer shows "Data as of" with the value the
+pointer selects in the bound snapshot. A report shows it at report level too. Stale
+data still shows, with its date.
+
+- Observed: the block shows `Data as of <value at asOf>`; a different snapshot value
+  changes the text.
+
+### Failed and degraded blocks
+
+Failure draws muted, never with the destructive colour. A symbol and text carry the
+state, so colour is never the only signal.
+
+- `failed` (and a render failure): the block's content is replaced by text drawn in
+  `muted-foreground` on `muted`, with a symbol and a reason.
+- `degraded`: the content draws, and a status line in `muted-foreground` with a symbol
+  says that part of the data is missing.
+- Observed: the status text's colour equals the resolved `muted-foreground` token, in
+  light and dark appearance.
+
+## What the app injects
+
+gen-ui reads these from the app and has no default of its own:
+
+- i18n strings, including "no value", "Data as of" and "AI interpretation";
+- brand tokens, through `nsh.json` `"theme"`, in light and dark;
+- the allow-list source for external links opened by `Link`;
+- export hooks for CSV and print. Print follows the reader's current filter selection;
+  CSV covers every block.
+
+## Optional standard components
+
+`Image`, `Video`, `AudioPlayer` and `TextField` come from the A2UI basic catalog's media
+and free-text inputs. An app's catalog policy decides whether to install them; the
+byok-sdk desktop app installs none of them.
+
+## Test kit
+
+| Check | Function | Broken fixture that must fail |
+|---|---|---|
+| `visibleWhen` copy | `checkVisibleWhenCopy` | `testkit/fixtures/broken/visible-when-*.catalog.json` |
+| One prop name, one meaning | `checkPropNames` | `testkit/fixtures/broken/prop-name-*.catalog.json` |
+
+Each check takes parsed JSON and returns findings `{ check, pointer, message }`. An
+empty list passes. `testkit/fixtures/valid.catalog.json` passes every check.
