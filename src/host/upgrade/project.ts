@@ -29,7 +29,8 @@ function componentHasLayoutChildren(
  * - Unknown root, layout, or non-Host-bound component catalog -> envelope-level
  *   `upgrade_required` (`unknown_layout_catalog`).
  * - Unknown single Host-bound domain block -> substituted in-place with standard catalog
- *   `UpgradeRequired` (preserving `id` and `visibleWhen`), while sibling blocks stay intact.
+ *   `UpgradeRequired` (preserving `id` and `visibleWhen`, omitting its binding and block status),
+ *   while sibling blocks stay intact.
  * - `sendDataModel` is always `false`; `surfaceId` is `${itemId}.r${rev}`.
  */
 export function projectSurfaceForRenderer(
@@ -128,7 +129,9 @@ export function projectSurfaceForRenderer(
 
   const statusObj: Record<string, typeof input.statusByComponentId[string]> = Object.create(null);
   for (const key of Object.keys(input.statusByComponentId)) {
-    statusObj[key] = input.statusByComponentId[key]!;
+    if (!substitutedIdSet.has(key)) {
+      statusObj[key] = input.statusByComponentId[key]!;
+    }
   }
 
   const createSurface: A2uiCreateSurfaceMessage = {

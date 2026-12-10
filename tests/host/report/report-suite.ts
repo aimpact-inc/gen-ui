@@ -1646,7 +1646,78 @@ export async function runReportSuite(
         !Object.hasOwn(partialEnv.createSurface.createSurface.dataModel.bindings, "bazi_b"),
         "substituted block binding omitted from dataModel.bindings",
       );
+      assert(
+        Object.hasOwn(partialEnv.createSurface.createSurface.dataModel.status, "fin_blk"),
+        "surviving block status retained in dataModel.status",
+      );
+      assert(
+        !Object.hasOwn(partialEnv.createSurface.createSurface.dataModel.status, "bazi_blk"),
+        "substituted block status omitted from dataModel.status",
+      );
       parityLog.push(`upg_block=>${baziFallback?.component}:${baziFallback?.missingCatalogId}`);
+    }
+
+    // 4. Substituted UpgradeRequired blocks carry no block status from the replaced block
+    //    (failed/degraded/ready, including own "__proto__" id), so standardBlockAppearance
+    //    renders the upgrade notice rather than failed/Retry UI while surviving blocks keep status.
+    for (const [label, blockId, status] of [
+      ["upg_failed_leaf", "bazi_blk", "failed"],
+      ["upg_degraded_leaf", "bazi_blk", "degraded"],
+      ["upg_proto_failed_leaf", "__proto__", "failed"],
+    ] as const) {
+      const itemRes = HostSurfaceItem.create(
+        makeConfig(`r_${label}`, "report", {
+          statusOverrides: new Map<string, BlockStatus>([
+            ["fin_blk", "failed"],
+            [blockId, status],
+          ]),
+        }),
+        {
+          components: [
+            { id: "root", component: "Column", children: ["fin_blk", blockId] },
+            {
+              id: "fin_blk",
+              component: "KpiStrip",
+              "@catalogId": "aimpact-inc/fin-ui/v1",
+              snapshot: { "@path": "/bindings/kpi_b" },
+            },
+            {
+              id: blockId,
+              component: "PaipanGrid",
+              "@catalogId": "astrozi-ai/bazi-ui/v1",
+              selection: { "@path": "/bindings/bazi_b" },
+            },
+          ],
+          bindings: { kpi_b: { ref: "kpi-v1" }, bazi_b: { ref: "bazi-case-0" } },
+        },
+      );
+      assert(itemRes.ok, `${label} create failed: ${JSON.stringify(itemRes)}`);
+
+      // Renderer supports standard + fin-ui, lacks bazi-ui: blockId is substituted, fin_blk survives.
+      const env = itemRes.item.readForRenderer(
+        new Set(["aimpact-inc/gen-ui/standard/v1", "aimpact-inc/fin-ui/v1"]),
+      );
+      assertEqual(env.kind, "surface", `${label} returns surface`);
+      if (env.kind === "surface") {
+        const subComp = env.createSurface.createSurface.components.find((c) => c.id === blockId);
+        assertEqual(subComp?.component, "UpgradeRequired", `${label} substituted with UpgradeRequired`);
+        const statusMap = env.createSurface.createSurface.dataModel.status;
+        assertEqual(Object.getPrototypeOf(statusMap), null, `${label} status map keeps null prototype`);
+        assert(
+          !Object.hasOwn(statusMap, blockId) && statusMap[blockId] === undefined,
+          `${label} must omit substituted block id from projected dataModel.status, got ${JSON.stringify(statusMap)}`,
+        );
+        assertEqual(statusMap["fin_blk"], "failed", `${label} keeps surviving sibling failed status`);
+        parityLog.push(`${label}=>omitted`);
+      }
+
+      // Renderer supports only standard catalog: both leaves substituted, projected status map is empty.
+      const stdOnlyEnv = itemRes.item.readForRenderer(new Set(["aimpact-inc/gen-ui/standard/v1"]));
+      assertEqual(stdOnlyEnv.kind, "surface", `${label} standard-only returns surface`);
+      if (stdOnlyEnv.kind === "surface") {
+        const statusMap = stdOnlyEnv.createSurface.createSurface.dataModel.status;
+        assertEqual(Object.keys(statusMap).length, 0, `${label} standard-only omits all substituted statuses`);
+      }
     }
   });
 
