@@ -1,3 +1,4 @@
+import { collectEffectiveProperties } from "../../host/admission/schema-interpreter.ts";
 import type { CatalogDefinition as SchemaCatalog, JsonSchema } from "../../host/admission/types.ts";
 import type { CatalogDefinition } from "../../registry/index.ts";
 import {
@@ -35,61 +36,53 @@ export function compileCatalog(
     }
   }
 
+  const schemaCatalog = definition as SchemaCatalog;
   const compiledFunctions = new Map<string, CompiledFunction>();
-  collectDeclaredFunctions(definition.functions, compiledFunctions);
+  collectDeclaredFunctions(definition.functions, schemaCatalog, compiledFunctions);
   for (const fn of functions) {
     const existing = compiledFunctions.get(fn.name);
     compiledFunctions.set(fn.name, {
       name: fn.name,
-      returnType: fn.returnType ?? existing?.returnType,
-      allowedCallers: fn.allowedCallers ?? existing?.allowedCallers,
-      requiresUserActivation: fn.requiresUserActivation ?? existing?.requiresUserActivation,
+      returnType: existing?.returnType ?? fn.returnType,
+      allowedCallers: existing?.allowedCallers ?? "rendererOnly",
+      requiresUserActivation: existing?.requiresUserActivation === true || fn.requiresUserActivation === true,
+      argumentSchema: existing?.argumentSchema,
       implementation: fn,
     });
   }
 
   return {
     id: definition.catalogId,
-    definition: definition as SchemaCatalog,
+    definition: schemaCatalog,
     protocolVersion: String(definition.protocolVersion ?? "1.0"),
     components,
     functions: compiledFunctions,
   };
 }
 
-function collectDeclaredFunctions(
-  declared: unknown,
-  out: Map<string, CompiledFunction>,
-): void {
-  if (Array.isArray(declared)) {
-    for (const entry of declared) {
-      if (!isPlainObject(entry) || typeof entry.name !== "string") continue;
-      out.set(entry.name, {
-        name: entry.name,
-        returnType: typeof entry.returnType === "string" ? entry.returnType : undefined,
-        allowedCallers: parseAllowedCallers(entry.allowedCallers),
-        requiresUserActivation: entry.requiresUserActivation === true,
-      });
-    }
-    return;
-  }
-  if (!isPlainObject(declared)) return;
-  for (const [name, schema] of Object.entries(declared)) {
+function collectDeclaredFunctions(declared: unknown, catalog: SchemaCatalog, out: Map<string, CompiledFunction>): void {
+  if (!isPlainObject(declared) && !Array.isArray(declared)) return;
+  for (const [key, schema] of Object.entries(declared)) {
     if (!isPlainObject(schema)) continue;
+    const name = Array.isArray(declared) ? schema.name : key;
+    if (typeof name !== "string") continue;
+    const definition = schema as JsonSchema;
+    const { properties } = collectEffectiveProperties(definition, catalog);
+    const argumentSchema = properties.args ?? (Object.hasOwn(properties, "@call") ? undefined :
+      isPlainObject(schema.parameters) ? schema.parameters as JsonSchema : definition);
     out.set(name, {
       name,
-      returnType: typeof schema.returnType === "string" ? schema.returnType : undefined,
+      returnType: definition.returnType,
       allowedCallers: parseAllowedCallers(schema.allowedCallers),
       requiresUserActivation: schema.requiresUserActivation === true,
+      argumentSchema,
     });
   }
 }
 
-function parseAllowedCallers(value: unknown): AllowedCallers | undefined {
-  if (value === "rendererOnly" || value === "agentOnly" || value === "rendererOrAgent") {
-    return value;
-  }
-  return undefined;
+function parseAllowedCallers(value: unknown): AllowedCallers {
+  if (value === "agentOnly" || value === "rendererOrAgent") return value;
+  return "rendererOnly";
 }
 
 function compileComponent(

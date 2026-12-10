@@ -1,11 +1,12 @@
-import { DataModelError, resolveDataPath, SurfaceDataModel } from "./data-model.ts";
-import { ExpressionError } from "./expressions.ts";
+import { evaluateAgentCall } from "./agent-function.ts";
+import { DataModelError } from "./data-model.ts";
+import { ExpressionError, isFunctionCall } from "./expressions.ts";
+import { isPromiseLike } from "./function-call.ts";
 import { ManagedSurface, type AgentCallHandle } from "./surface.ts";
 import {
   EventChannel,
   isPlainObject,
   type CompiledCatalog,
-  type FunctionContext,
   type OutboundMessage,
   type OutboundMessageListener,
   type SurfaceError,
@@ -262,90 +263,40 @@ export class MessageEngine {
       return;
     }
     const functionCallId = raw.functionCallId;
-    const callFn = raw.callFunction;
-    if (!isPlainObject(callFn) || typeof callFn["@call"] !== "string" || typeof callFn.catalogId !== "string") {
-      const err: SurfaceError = {
-        code: "INVALID_FUNCTION_CALL",
-        functionCallId,
-        message: "callRendererFunction requires callFunction with '@call' and 'catalogId'.",
-      };
-      errors.push(errorEnvelope(err));
-      return;
-    }
-    if (callFn.args !== undefined && !isPlainObject(callFn.args)) {
-      const err: SurfaceError = {
-        code: "INVALID_FUNCTION_CALL",
-        functionCallId,
-        message: "callRendererFunction callFunction.args must be an object.",
-      };
-      errors.push(errorEnvelope(err));
-      return;
-    }
-
     let surface: ManagedSurface | undefined;
     const sendResponseError = (code: string, message: string) => {
-      this.send({
-        version: "1.0",
-        rendererFunctionResponse: { functionCallId, error: { code, message } },
-      }, surface);
+      this.send({ version: "1.0", rendererFunctionResponse: { functionCallId, error: { code, message } } }, surface);
     };
-
+    const call = raw.callFunction;
+    if (!isFunctionCall(call) || typeof call.catalogId !== "string") {
+      sendResponseError("INVALID_FUNCTION_CALL", "callRendererFunction requires callFunction with '@call' and 'catalogId'.");
+      return;
+    }
     if (raw.surfaceId !== undefined) {
-      if (typeof raw.surfaceId !== "string" || !this.#surfaces.has(raw.surfaceId)) {
+      surface = typeof raw.surfaceId === "string" ? this.#surfaces.get(raw.surfaceId) : undefined;
+      if (!surface) {
         sendResponseError("INVALID_FUNCTION_CALL", `Surface not found: ${String(raw.surfaceId)}`);
         return;
       }
-      surface = this.#surfaces.get(raw.surfaceId);
     }
-
-    const catalog = this.#catalogs.get(callFn.catalogId);
+    const catalog = this.#catalogs.get(call.catalogId);
     if (!catalog) {
-      sendResponseError("INVALID_FUNCTION_CALL", `Catalog not found: ${callFn.catalogId}`);
+      sendResponseError("INVALID_FUNCTION_CALL", `Catalog not found: ${call.catalogId}`);
       return;
     }
-
-    const fnName = callFn["@call"];
-    const compiledFn = catalog.functions.get(fnName);
-    if (!compiledFn?.implementation) {
-      sendResponseError("INVALID_FUNCTION_CALL", `Function not found: ${fnName}`);
-      return;
-    }
-
-    if (compiledFn.allowedCallers === "rendererOnly") {
-      sendResponseError("INVALID_FUNCTION_CALL", `Function '${fnName}' cannot be called by agent (allowedCallers is rendererOnly).`);
-      return;
-    }
-
-    if (compiledFn.requiresUserActivation) {
-      sendResponseError("INVALID_FUNCTION_CALL", `Function '${fnName}' requires user activation context to execute.`);
-      return;
-    }
-
-    const dataModel = surface ? surface.dataModel : new SurfaceDataModel();
-    const fnContext: FunctionContext = {
-      surfaceId: surface?.id ?? "",
-      dataModel,
-      dataPath: "/",
-      userActivation: false,
-      index: undefined,
-      resolvePath: (p) => resolveDataPath(p, "/"),
-      resolveValue: (v) => v,
-      invokeFunction: (nestedName, nestedArgs, nestedCatalogId) => {
-        const target = nestedCatalogId ? this.#catalogs.get(nestedCatalogId) : catalog;
-        const impl = target?.functions.get(nestedName)?.implementation;
-        if (!impl) throw new ExpressionError(`Function '${nestedName}' not found`);
-        return impl.execute(nestedArgs, fnContext);
-      },
+    const onValue = (value: unknown) => {
+      this.send({ version: "1.0", rendererFunctionResponse: { functionCallId, value: value ?? null } }, surface);
     };
-
+    const onError = (err: unknown) => {
+      const code = err instanceof ExpressionError && err.code === "INVALID_FUNCTION_CALL" ? err.code : "EXECUTION_ERROR";
+      sendResponseError(code, err instanceof Error ? err.message : String(err));
+    };
     try {
-      const value = compiledFn.implementation.execute((callFn.args as Record<string, unknown>) ?? {}, fnContext);
-      this.send({
-        version: "1.0",
-        rendererFunctionResponse: { functionCallId, value: value === undefined ? null : value },
-      }, surface);
+      const value = evaluateAgentCall(call, catalog, this.#catalogs, surface);
+      if (isPromiseLike(value)) void Promise.resolve(value).then(onValue, onError);
+      else onValue(value);
     } catch (err) {
-      sendResponseError("EXECUTION_ERROR", err instanceof Error ? err.message : String(err));
+      onError(err);
     }
   }
 

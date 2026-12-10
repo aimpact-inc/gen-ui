@@ -5,6 +5,7 @@ import {
   stringifyInterpolated,
   type ParsedExpressionPart,
 } from "./expressions.ts";
+import { settleValues } from "./function-call.ts";
 import { compileA2uiRegex, MAX_REGEX_VALUE_LENGTH } from "./regex.ts";
 import type { FunctionContext, FunctionImplementation, ValidationResult } from "./types.ts";
 
@@ -114,22 +115,24 @@ function evalParsedPart(part: ParsedExpressionPart, context: FunctionContext): u
   if ("path" in part) {
     return context.dataModel.get(context.resolvePath(part.path));
   }
-  const evaluatedArgs: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(part.args)) {
-    evaluatedArgs[k] = evalParsedPart(v, context);
-  }
-  return context.invokeFunction(part.call, evaluatedArgs);
+  const entries = Object.entries(part.args);
+  return settleValues(entries.map(([, value]) => evalParsedPart(value, context)), (values) =>
+    context.invokeFunction(part.call, Object.fromEntries(entries.map(([key], i) => [key, values[i]]))));
 }
 
-export function evalFormatString(template: unknown, context: FunctionContext): string {
+function checkParsedPart(part: ParsedExpressionPart, check: (name: string) => void): void {
+  if (part === null || typeof part !== "object" || !("call" in part)) return;
+  check(part.call);
+  for (const subExpression of Object.values(part.args)) checkParsedPart(subExpression, check);
+}
+
+export function evalFormatString(template: unknown, context: FunctionContext): string | Promise<string> {
   if (typeof template !== "string") return "";
   const parts = parseExpressionTemplate(template);
-  if (parts.length === 0) return "";
-  let out = "";
-  for (let i = 0; i < parts.length; i += 1) {
-    out += stringifyInterpolated(evalParsedPart(parts[i]!, context));
+  if (context.checkFunction) {
+    for (const part of parts) checkParsedPart(part, context.checkFunction);
   }
-  return out;
+  return settleValues(parts.map((part) => evalParsedPart(part, context)), (values) => values.map(stringifyInterpolated).join(""));
 }
 
 function formatNumberValue(

@@ -14,7 +14,7 @@ import {
   type OutboundMessageListener,
   type RendererDiagnostic,
 } from "../../src/index.ts";
-import { createBasicCatalogFunctions, validateRegex } from "../../src/renderer/core/basic-functions.ts";
+import { createBasicCatalogFunctions, evalFormatString, validateRegex } from "../../src/renderer/core/basic-functions.ts";
 import { resolveDataPath, SurfaceDataModel } from "../../src/renderer/core/data-model.ts";
 import { parseExpressionTemplate } from "../../src/renderer/core/expressions.ts";
 
@@ -428,6 +428,55 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 10)),
     ]);
     expect(settled).toBe(true);
+  });
+
+  test("agent RPC enforces caller and argument schemas and settles resolved results", async () => {
+    const outbound: OutboundMessage[] = [];
+    let sideEffects = 0;
+    const definition = {
+      catalogId: "test/agent/v1", protocolVersion: "1.0",
+      functions: {
+        echo: { allowedCallers: "rendererOrAgent", properties: { args: {
+          type: "object", properties: { value: { type: "string" }, side: {} }, required: ["value"],
+        } } },
+        bump: { allowedCallers: "agentOnly" },
+        privateFn: {},
+        gesture: { requiresUserActivation: true },
+        template: { allowedCallers: "agentOnly" },
+      },
+    };
+    const { runtime } = makeBasicRuntime({ extraCatalogs: [{ definition, functions: [
+      { name: "echo", execute: async (args) => args.value },
+      { name: "bump", execute: () => { sideEffects += 1; } },
+      { name: "privateFn", allowedCallers: "rendererOrAgent", execute: () => "private" },
+      { name: "gesture", execute: () => "gesture" },
+      { name: "template", execute: (args, context) => evalFormatString(args.value, context) },
+    ] }], outboundListener: (m) => outbound.push(m) });
+    const catalogId = definition.catalogId;
+    runtime.process([{ version: "1.0", createSurface: {
+      surfaceId: "s_agent", catalogId, dataModel: { title: "Ada" },
+    } }]);
+    const call = (functionCallId: string, name: string, args: Record<string, unknown>, id = catalogId) => ({
+      version: "1.0", callRendererFunction: { surfaceId: "s_agent", functionCallId, callFunction: { "@call": name, catalogId: id, args } },
+    });
+    runtime.process([
+      call("basic-default", "formatNumber", { value: 123 }, BASIC_ID),
+      call("missing-arg", "echo", {}),
+      call("nested-private", "echo", { value: { "@call": "bump" }, side: [{ "@call": "privateFn" }] }),
+      call("nested-activation", "echo", { value: { "@call": "gesture" } }),
+      call("template-private", "template", { value: "${bump()} ${privateFn()}" }),
+      call("async-resolved", "echo", { value: { "@path": "/title" } }),
+      { version: "1.0", updateDataModel: { surfaceId: "s_agent", path: "/title", value: "Later" } },
+    ]);
+    const refused = ["basic-default", "missing-arg", "nested-private", "nested-activation", "template-private"];
+    for (const id of refused) {
+      expect(outbound.find((m) => "rendererFunctionResponse" in m && m.rendererFunctionResponse.functionCallId === id))
+        .toMatchObject({ rendererFunctionResponse: { error: { code: "INVALID_FUNCTION_CALL" } } });
+    }
+    expect(sideEffects).toBe(0);
+    expect(outbound).toHaveLength(refused.length);
+    await Promise.resolve();
+    expect(outbound[refused.length]).toEqual({ version: "1.0", rendererFunctionResponse: { functionCallId: "async-resolved", value: "Ada" } });
   });
 
   test("RPC handles callRendererFunction guards and callAgentFunction success/error correlation", () => {

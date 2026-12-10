@@ -147,6 +147,7 @@ export interface FunctionContext {
   readonly index: number | undefined;
   resolvePath(path: string): string;
   resolveValue(value: unknown): unknown;
+  checkFunction?(name: string): void;
   invokeFunction(name: string, args: Record<string, unknown>, catalogId?: string): unknown;
 }
 
@@ -178,8 +179,9 @@ export interface CompiledComponent {
 export interface CompiledFunction {
   readonly name: string;
   readonly returnType?: string;
-  readonly allowedCallers?: AllowedCallers;
-  readonly requiresUserActivation?: boolean;
+  readonly allowedCallers: AllowedCallers;
+  readonly requiresUserActivation: boolean;
+  readonly argumentSchema?: JsonSchema;
   readonly implementation?: FunctionImplementation;
 }
 
