@@ -483,9 +483,25 @@ host.on("check_same_rev_and_remount", async () => {
   );
 });
 
-host.on("check_stale_then_fresh", async () => {
-  // The projection advances to rev 3 while the lagging Host still answers rev 2: dropped, no re-read loop.
-  const reads0 = source.readsOf("life1");
+/** The Host lags and answers the mounted rev for a newer projection: dropped, no second createSurface, no error. */
+host.on("check_same_rev_completion", async () => {
+  const before = creates("life1");
+  const errors = diagnostics.filter((d) => d.kind === "a2ui_error").length;
+  lifecycleRead = () => lifecycleSurface(1, KPI_V1);
+  advance(lifeProjection, 2);
+  await waitFor(() => lifecycle.some((e) => e.type === "staleDropped" && e.itemKey === "life1"));
+  const dropped = lifecycle.findLast((e) => e.type === "staleDropped" && e.itemKey === "life1");
+  summary.set(
+    `SAMEREV:droppedRev=${dropped?.type === "staleDropped" ? dropped.rev : "none"}:noCreate=${creates("life1") === before}:noError=${diagnostics.filter((d) => d.kind === "a2ui_error").length === errors}:mounted=${lifeController().mounted?.surfaceId}`,
+  );
+});
+
+let staleReads0 = 0;
+
+host.on("check_stale", async () => {
+  // The projection advances to rev 3 while the lagging Host still answers rev 2 (newer than mounted rev 1):
+  // dropped, the read is no longer in flight, and repeated projections of rev 3 read nothing more.
+  staleReads0 = source.readsOf("life1");
   lifecycleRead = () => lifecycleSurface(2, KPI_V2);
   advance(lifeProjection, 3);
   await waitFor(() => lifecycle.some((e) => e.type === "staleDropped" && e.itemKey === "life1"));
@@ -493,10 +509,15 @@ host.on("check_stale_then_fresh", async () => {
   await settle();
   advance(lifeProjection, 3);
   await settle();
-  const staleReads = source.readsOf("life1") - reads0;
-  const stillR1 = lifeController().mounted?.surfaceId === "life1.r1";
+  const dropped = lifecycle.findLast((e) => e.type === "staleDropped" && e.itemKey === "life1");
+  summary.set(
+    `STALE:reads=${source.readsOf("life1") - staleReads0}:droppedRev=${dropped?.type === "staleDropped" ? dropped.rev : "none"}:projectionRev=${dropped?.type === "staleDropped" ? dropped.projectionRev : "none"}:inFlight=${lifeController().readsInFlight.join(",")}:mounted=${lifeController().mounted?.surfaceId}`,
+  );
+});
 
+host.on("check_fresh", async () => {
   // The projection advances to rev 4: exactly one fresh read, rev 4 mounts, then the previous surface is deleted.
+  const reads0 = source.readsOf("life1");
   lifecycleRead = () => lifecycleSurface(4, KPI_V2);
   advance(lifeProjection, 4);
   await waitFor(() => lifeController().mounted?.rev === 4);
@@ -506,7 +527,7 @@ host.on("check_stale_then_fresh", async () => {
     .map((e) => `${e.type}:${"surfaceId" in e ? e.surfaceId : ""}`)
     .join(",");
   summary.set(
-    `STALE:staleReads=${staleReads}:stillR1=${stillR1}:freshReads=${source.readsOf("life1") - reads0 - staleReads}:order=${order}:r1Gone=${renderer.runtime.surface("life1.r1") === undefined}`,
+    `FRESH:reads=${source.readsOf("life1") - reads0}:order=${order}:r1Gone=${renderer.runtime.surface("life1.r1") === undefined}`,
   );
 });
 

@@ -66,6 +66,8 @@ describe("A2UI v1.0 NSH renderer: revisions and surface lifecycle (ADR-068 D2)",
     // Kept per item: another item's filter is untouched, and nothing went to the Host.
     expect(app.shows("text:PRINT:quarterly:other=annual:Quarterly view v1")).toBe(true);
     expect(app.host.calls()).toHaveLength(0);
+    expect(app.host.posts()).toHaveLength(0);
+    expect((await post<{ actions: unknown[] }>(app, "source_log", "source_log")).actions).toEqual([]);
 
     await app.host.send("filter_retry_rev2");
     await app.waitFor("text:142.8M");
@@ -87,17 +89,26 @@ describe("A2UI v1.0 NSH renderer: revisions and surface lifecycle (ADR-068 D2)",
     await app.host.send("check_same_rev_and_remount");
     await app.waitFor("text:REMOUNT:sameRevNoRead=true:deleted=true:surfaceGone=true:recreated=true:mountedRev=1");
     expect(app.texts()).toContain("125.5M");
+
+    // A completion that carries the mounted rev is dropped: no second createSurface and no INTEGRITY_ERROR.
+    await app.host.send("check_same_rev_completion");
+    await app.waitFor("text:SAMEREV:droppedRev=1:noCreate=true:noError=true:mounted=life1.r1");
+    expect(app.texts()).toContain("125.5M");
   });
 
   test("a result older than the projection is dropped without a re-read loop; one fresh read follows the next advance", async () => {
     const app = await open("./App.tsx", DESKTOP);
     await app.host.send("scene", "lifecycle");
     await app.waitFor("text:125.5M");
-    await app.host.send("check_stale_then_fresh");
+    await app.host.send("check_stale");
+    await app.waitFor("text:STALE:reads=1:droppedRev=2:projectionRev=3:inFlight=:mounted=life1.r1");
+    // The dropped rev 2 never shows: rev 1 stays on screen.
+    expect(app.texts()).toContain("125.5M");
+    expect(app.texts()).not.toContain("142.8M");
+
+    await app.host.send("check_fresh");
     // The new revision renders before the previous surfaceId is deleted.
-    await app.waitFor(
-      "text:STALE:staleReads=1:stillR1=true:freshReads=1:order=createSurface:life1.r4,deleteSurface:life1.r1:r1Gone=true",
-    );
+    await app.waitFor("text:FRESH:reads=1:order=createSurface:life1.r4,deleteSurface:life1.r1:r1Gone=true");
     expect(app.texts()).toContain("142.8M");
     expect(app.texts()).not.toContain("125.5M");
   });
@@ -117,11 +128,16 @@ describe("A2UI v1.0 NSH renderer: revisions and surface lifecycle (ADR-068 D2)",
     await app.host.send("scene", "siblings");
     await app.waitFor("id:a2ui-sib1-sib_in");
     await app.type("id:a2ui-sib1-sib_in", "abc");
+    expect(app.value("id:a2ui-sib1-sib_in")).toBe("abc");
 
     const before = await keysOf(app, "sib1", ["tag", "sib_in"]);
     expect(before).toHaveLength(3);
-    for (const entry of before) expect(typeof entry.viewId).toBe("number");
+    for (const entry of before) {
+      expect(entry.renderKey.length).toBeGreaterThan(0);
+      expect(typeof entry.viewId).toBe("number");
+    }
     const tagKeys = before.filter((e) => e.componentId === "tag").map((e) => e.renderKey);
+    expect(tagKeys).toHaveLength(2);
     expect(tagKeys[0]).not.toBe(tagKeys[1]);
 
     await app.host.send("swap_siblings_rev2");
