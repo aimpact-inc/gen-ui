@@ -1,6 +1,8 @@
 import {
+  admitModelSubmission,
   createHostlessRuntime,
   HostlessAdmission,
+  registerCatalog,
   type CatalogDefinition,
   type HostlessDiagnostic,
   type HostlessRuntimeTarget,
@@ -447,6 +449,39 @@ export function runHostlessAndTestkitSuite(
       assert(hit !== undefined, `checkCatalogRegistration(${c.label}) expected ${c.expectedCode}, got ${JSON.stringify(findings)}`);
       parityLog.push(`tk:${c.label}=>${hit.code}@${hit.pointer}`);
     }
+  });
+
+  runCase("standard_catalog.table_nested_rows_checked_by_checkText", () => {
+    const reg = registerCatalog(fixtures.standardCatalog);
+    assert(reg.ok, `published standard catalog failed registration: ${JSON.stringify(reg)}`);
+    const res = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["t"] },
+          {
+            id: "t",
+            component: "Table",
+            columns: [{ label: "Metric" }],
+            rows: [[{ valueText: "guaranteed return" }]],
+          },
+        ],
+      },
+      {
+        defaultCatalogId: reg.catalog.catalogId,
+        catalogs: new Map([[reg.catalog.catalogId, reg.catalog]]),
+        presentation: "card",
+        checkText: (i) =>
+          i.text.toLowerCase().includes("guaranteed")
+            ? { ok: false, reason: "banned" }
+            : { ok: true },
+      },
+    );
+    assert(!res.ok, "shipped standard catalog Table rows[0][0].valueText must reach checkText");
+    const hit = res.errors.find(
+      (e) => e.code === "text_rejected" && e.pointer === "/components/1/rows/0/0/valueText",
+    );
+    assert(hit !== undefined, `Expected text_rejected@/components/1/rows/0/0/valueText, got ${JSON.stringify(res.errors)}`);
+    parityLog.push(`std:table_cell=>${hit.code}@${hit.pointer}`);
   });
 
   const passed = results.filter((r) => r.passed).length;

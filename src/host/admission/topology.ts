@@ -228,6 +228,34 @@ export interface TopologyEntry {
 }
 
 /**
+ * Collects all component IDs reachable from `startId` via schema-declared child references.
+ * Uses an explicit stack so depth is never bounded by JS call-stack limits.
+ */
+export function collectReachableComponentIds(
+  entriesById: ReadonlyMap<string, TopologyEntry>,
+  startId = "root",
+  options?: { readonly excludeFields?: ReadonlySet<string> },
+): Set<string> {
+  const reachable = new Set<string>();
+  const stack = entriesById.has(startId) ? [startId] : [];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (reachable.has(id)) continue;
+    reachable.add(id);
+    const entry = entriesById.get(id);
+    if (!entry?.def) continue;
+    for (const ref of extractComponentChildren(entry.comp, entry.def.childRefs, entry.pointer)) {
+      if (options?.excludeFields) {
+        const topField = ref.fieldPath.split(/[\[.]/, 1)[0]!;
+        if (options.excludeFields.has(topField)) continue;
+      }
+      stack.push(ref.childId);
+    }
+  }
+  return reachable;
+}
+
+/**
  * Collects all component IDs reachable from any `ChildList` template in the surface (schema-driven).
  */
 export function collectTemplateReachableIds(

@@ -1,6 +1,10 @@
 import { COMMON_TYPES_ABS_PREFIX, COMMON_TYPES_PREFIX } from "../admission/common-types.ts";
 import { joinPointer } from "../admission/pointer.ts";
-import { collectEffectiveProperties, resolveSchemaRef } from "../admission/schema-interpreter.ts";
+import {
+  collectEffectiveProperties,
+  resolveSchemaRef,
+  validateValueAgainstSchema,
+} from "../admission/schema-interpreter.ts";
 import {
   isPlainObject,
   type AdmissionError,
@@ -69,14 +73,29 @@ export function findNestedFunctionCall(value: unknown, pointer: string): string 
   return null;
 }
 
+function isChildRefSchema(
+  schema: JsonSchema,
+  catalog: CatalogDefinition,
+  seen = new Set<JsonSchema>(),
+): boolean {
+  if (!isPlainObject(schema) || seen.has(schema)) return false;
+  seen.add(schema);
+  if (typeof schema.$ref === "string") {
+    if (CHILD_REFS.has(schema.$ref)) return true;
+    const target = resolveSchemaRef(schema.$ref, catalog);
+    return target ? isChildRefSchema(target, catalog, seen) : false;
+  }
+  return false;
+}
+
 function isCheckedTextLeafSchema(
   schema: JsonSchema,
   catalog: CatalogDefinition,
   seen = new Set<JsonSchema>(),
 ): boolean {
-  if (seen.has(schema)) return false;
+  if (!isPlainObject(schema) || seen.has(schema)) return false;
   seen.add(schema);
-  if (schema.$ref !== undefined) {
+  if (typeof schema.$ref === "string") {
     if (DYNAMIC_STRING_REFS.has(schema.$ref)) return true;
     if (CHILD_REFS.has(schema.$ref)) return false;
     const target = resolveSchemaRef(schema.$ref, catalog);
@@ -85,11 +104,52 @@ function isCheckedTextLeafSchema(
   return schema.type === "string" && schema.enum === undefined && schema.const === undefined;
 }
 
+function resolveSchemaChain(schema: JsonSchema, catalog: CatalogDefinition): JsonSchema | null {
+  let current: JsonSchema | null = schema;
+  const seen = new Set<JsonSchema>();
+  while (current && isPlainObject(current) && typeof current.$ref === "string") {
+    if (seen.has(current)) return null;
+    seen.add(current);
+    if (
+      ACTION_REFS.has(current.$ref) ||
+      DYNAMIC_STRING_REFS.has(current.$ref) ||
+      CHILD_REFS.has(current.$ref)
+    ) {
+      return current;
+    }
+    current = resolveSchemaRef(current.$ref, catalog);
+  }
+  return current && isPlainObject(current) ? current : null;
+}
+
+function isPlainStringArrayItem(itemSchema: JsonSchema, catalog: CatalogDefinition): boolean {
+  if (isChildRefSchema(itemSchema, catalog)) return true;
+  const resolved = resolveSchemaChain(itemSchema, catalog);
+  if (!resolved) return true;
+  if (resolved.$ref && DYNAMIC_STRING_REFS.has(resolved.$ref)) return false;
+  return resolved.type === "string";
+}
+
+function schemaAllowsType(schema: JsonSchema, expected: string): boolean {
+  if (schema.type === expected) return true;
+  return Array.isArray(schema.type) && schema.type.includes(expected);
+}
+
 export interface CheckedTextField {
   readonly pointer: string;
   readonly propName: string;
   readonly value: unknown;
   readonly isMarkdownSubset: boolean;
+}
+
+function pushUniqueField(
+  out: CheckedTextField[],
+  seenPointers: Set<string>,
+  field: CheckedTextField,
+): void {
+  if (seenPointers.has(field.pointer)) return;
+  seenPointers.add(field.pointer);
+  out.push(field);
 }
 
 function collectTextFieldsFromSchema(
@@ -101,12 +161,14 @@ function collectTextFieldsFromSchema(
   parentKey: string | undefined,
   out: CheckedTextField[],
   isMarkdownSubset = false,
+  seenPointers = new Set<string>(),
+  depth = 0,
 ): void {
-  if (value === undefined) return;
+  if (value === undefined || depth > 64 || !isPlainObject(schema)) return;
 
-  if (schema.$ref !== undefined && ACTION_REFS.has(schema.$ref)) {
+  if (typeof schema.$ref === "string" && ACTION_REFS.has(schema.$ref)) {
     if (isPlainObject(value) && isPlainObject(value.event) && Object.hasOwn(value.event, "userMessage")) {
-      out.push({
+      pushUniqueField(out, seenPointers, {
         pointer: `${pointer}/event/userMessage`,
         propName: "userMessage",
         value: value.event.userMessage,
@@ -117,52 +179,114 @@ function collectTextFieldsFromSchema(
   }
 
   if (isCheckedTextLeafSchema(schema, catalog)) {
-    out.push({ pointer, propName, value, isMarkdownSubset });
+    pushUniqueField(out, seenPointers, { pointer, propName, value, isMarkdownSubset });
     return;
   }
 
-  const resolved = schema.$ref ? resolveSchemaRef(schema.$ref, catalog) : schema;
+  if (isChildRefSchema(schema, catalog)) return;
+
+  const resolved = resolveSchemaChain(schema, catalog);
   if (!resolved) return;
 
-  if (resolved.type === "array" && resolved.items && Array.isArray(value)) {
-    const itemSchema = resolved.items.$ref
-      ? resolveSchemaRef(resolved.items.$ref, catalog)
-      : resolved.items;
-    if (!itemSchema) return;
-    // Plain string arrays (e.g. citations, identifier lists) are not checked as prose text.
-    if (itemSchema.type === "string" || (resolved.items.$ref && CHILD_REFS.has(resolved.items.$ref))) {
-      return;
+  if (typeof resolved.$ref === "string" && ACTION_REFS.has(resolved.$ref)) {
+    if (isPlainObject(value) && isPlainObject(value.event) && Object.hasOwn(value.event, "userMessage")) {
+      pushUniqueField(out, seenPointers, {
+        pointer: `${pointer}/event/userMessage`,
+        propName: "userMessage",
+        value: value.event.userMessage,
+        isMarkdownSubset: false,
+      });
     }
-    const { properties: itemProps } = collectEffectiveProperties(itemSchema, catalog);
-    for (let i = 0; i < value.length; i += 1) {
-      const itemVal = value[i];
-      if (!isPlainObject(itemVal)) continue;
-      const itemPtr = joinPointer(pointer, i);
-      for (const [subKey, subSchema] of Object.entries(itemProps)) {
-        if (NON_TEXT_NESTED_KEYS.has(subKey)) continue;
-        // Skip option identifier values inside FilterBar.options / ChoicePicker.options.
-        if (parentKey === "options" && subKey === "value") continue;
-        if (subSchema.$ref && CHILD_REFS.has(subSchema.$ref)) continue;
-        if (!Object.hasOwn(itemVal, subKey)) continue;
+    return;
+  }
+
+  if (
+    Array.isArray(resolved.type) &&
+    resolved.type.includes("string") &&
+    resolved.enum === undefined &&
+    resolved.const === undefined &&
+    typeof value === "string"
+  ) {
+    pushUniqueField(out, seenPointers, { pointer, propName, value, isMarkdownSubset });
+    return;
+  }
+
+  if (Array.isArray(resolved.allOf)) {
+    for (const branch of resolved.allOf) {
+      if (!isPlainObject(branch)) continue;
+      collectTextFieldsFromSchema(
+        value,
+        branch,
+        catalog,
+        pointer,
+        propName,
+        parentKey,
+        out,
+        isMarkdownSubset,
+        seenPointers,
+        depth + 1,
+      );
+    }
+  }
+
+  for (const unionKey of ["anyOf", "oneOf"] as const) {
+    const branches = resolved[unionKey];
+    if (!Array.isArray(branches)) continue;
+    for (const branch of branches) {
+      if (!isPlainObject(branch)) continue;
+      if (validateValueAgainstSchema(value, branch, catalog, pointer).length === 0) {
         collectTextFieldsFromSchema(
-          itemVal[subKey],
-          subSchema,
+          value,
+          branch,
           catalog,
-          joinPointer(itemPtr, subKey),
-          subKey,
-          subKey,
+          pointer,
+          propName,
+          parentKey,
           out,
+          isMarkdownSubset,
+          seenPointers,
+          depth + 1,
         );
       }
     }
+  }
+
+  if (
+    (schemaAllowsType(resolved, "array") || resolved.items !== undefined) &&
+    isPlainObject(resolved.items) &&
+    Array.isArray(value)
+  ) {
+    // Plain string arrays (e.g. citations, identifier lists) are not checked as prose text.
+    if (isPlainStringArrayItem(resolved.items, catalog)) {
+      return;
+    }
+    for (let i = 0; i < value.length; i += 1) {
+      collectTextFieldsFromSchema(
+        value[i],
+        resolved.items,
+        catalog,
+        joinPointer(pointer, i),
+        propName,
+        parentKey,
+        out,
+        false,
+        seenPointers,
+        depth + 1,
+      );
+    }
     return;
   }
 
-  if (resolved.type === "object" && isPlainObject(value)) {
+  if (
+    (schemaAllowsType(resolved, "object") || resolved.properties !== undefined) &&
+    isPlainObject(value)
+  ) {
     const { properties: subProps } = collectEffectiveProperties(resolved, catalog);
     for (const [subKey, subSchema] of Object.entries(subProps)) {
       if (NON_TEXT_NESTED_KEYS.has(subKey)) continue;
-      if (subSchema.$ref && CHILD_REFS.has(subSchema.$ref)) continue;
+      // Skip option identifier values inside FilterBar.options / ChoicePicker.options.
+      if (parentKey === "options" && subKey === "value") continue;
+      if (isChildRefSchema(subSchema, catalog)) continue;
       if (!Object.hasOwn(value, subKey)) continue;
       collectTextFieldsFromSchema(
         value[subKey],
@@ -172,6 +296,9 @@ function collectTextFieldsFromSchema(
         subKey,
         subKey,
         out,
+        false,
+        seenPointers,
+        depth + 1,
       );
     }
   }
@@ -194,7 +321,7 @@ export function collectComponentTextFields(
   for (const [propKey, propSchema] of Object.entries(properties)) {
     if (NON_TEXT_TOP_LEVEL_KEYS.has(propKey)) continue;
     if (def.hostBound && propKey === def.hostBound.dataProp) continue;
-    if (def.childRefs.singleRefs.has(propKey) && propSchema.$ref && CHILD_REFS.has(propSchema.$ref)) {
+    if (def.childRefs.singleRefs.has(propKey) && isChildRefSchema(propSchema, catalog)) {
       continue;
     }
     if (!Object.hasOwn(comp, propKey)) continue;

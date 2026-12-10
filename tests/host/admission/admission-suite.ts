@@ -2078,6 +2078,134 @@ export async function runAdmissionSuite(
       resolverCallsWithStrayBadRow === 0,
       `resolver must not run when any submitted binding row is malformed (called ${resolverCallsWithStrayBadRow}x)`,
     );
+
+    // D3.5 nested-array text discovery (Table.rows[][].valueText) and union-branch text (anyOf string|null).
+    const tableAndUnionCatReg = registerCatalog({
+      catalogId: "test/table-and-union/v1",
+      protocolVersion: "1.0",
+      components: {
+        Column: {
+          type: "object",
+          properties: {
+            component: { const: "Column" },
+            children: { $ref: "common_types.json#/$defs/ChildList" },
+          },
+          required: ["component", "children"],
+        },
+        Table: {
+          type: "object",
+          properties: {
+            component: { const: "Table" },
+            columns: {
+              type: "array",
+              minItems: 1,
+              items: {
+                type: "object",
+                properties: { label: { type: "string", minLength: 1 } },
+                required: ["label"],
+                additionalProperties: false,
+              },
+            },
+            rows: {
+              type: "array",
+              items: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: { valueText: { type: "string", minLength: 1 } },
+                  additionalProperties: false,
+                },
+              },
+            },
+          },
+          required: ["component", "columns", "rows"],
+        },
+        NoteBox: {
+          type: "object",
+          properties: {
+            component: { const: "NoteBox" },
+            caption: { anyOf: [{ type: "string" }, { type: "null" }] },
+          },
+          required: ["component"],
+        },
+      },
+    });
+    assert(tableAndUnionCatReg.ok, `table-and-union catalog failed: ${JSON.stringify(tableAndUnionCatReg)}`);
+    const tableAndUnionCats = new Map<string, RegisteredCatalog>([
+      [tableAndUnionCatReg.catalog.catalogId, tableAndUnionCatReg.catalog],
+    ]);
+    const tableAndUnionOpts = {
+      defaultCatalogId: tableAndUnionCatReg.catalog.catalogId,
+      catalogs: tableAndUnionCats,
+      presentation: "card" as const,
+      checkText: (input: { text: string }) =>
+        input.text.toLowerCase().includes("guaranteed") || input.text.includes("BLOCK")
+          ? { ok: false as const, reason: "blocked" }
+          : { ok: true as const },
+    };
+
+    const tableCellBannedRes = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["tbl"] },
+          {
+            id: "tbl",
+            component: "Table",
+            columns: [{ label: "Metric" }],
+            rows: [[{ valueText: "guaranteed return" }]],
+          },
+        ],
+        bindings: {},
+      },
+      tableAndUnionOpts,
+    );
+    assertHasErrorCode(
+      tableCellBannedRes,
+      "text_rejected",
+      "d35_table_nested_cell_text_rejected",
+      parityLog,
+      "/components/1/rows/0/0/valueText",
+    );
+
+    const tableCellNotStringRes = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["tbl"] },
+          {
+            id: "tbl",
+            component: "Table",
+            columns: [{ label: "Metric" }],
+            rows: [[{ valueText: { "@path": "/ui/val" } }]],
+          },
+        ],
+        bindings: {},
+      },
+      tableAndUnionOpts,
+    );
+    assertHasErrorCode(
+      tableCellNotStringRes,
+      "text_not_string",
+      "d35_table_nested_cell_not_string",
+      parityLog,
+      "/components/1/rows/0/0/valueText",
+    );
+
+    const unionRejected = admitModelSubmission(
+      { components: [{ id: "root", component: "NoteBox", caption: "BLOCK" }] },
+      tableAndUnionOpts,
+    );
+    assertHasErrorCode(
+      unionRejected,
+      "text_rejected",
+      "d35_anyof_string_or_null_rejects_blocked",
+      parityLog,
+      "/components/0/caption",
+    );
+    const unionNullOk = admitModelSubmission(
+      { components: [{ id: "root", component: "NoteBox", caption: null }] },
+      tableAndUnionOpts,
+    );
+    assert(unionNullOk.ok, `anyOf string|null with null caption should pass: ${JSON.stringify(unionNullOk)}`);
   });
 
   const passed = results.filter((r) => r.passed).length;

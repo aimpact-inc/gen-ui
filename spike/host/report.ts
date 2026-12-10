@@ -1,11 +1,13 @@
 import {
   admitModelSubmission,
-  joinPointer,
+  collectComponentTextFields,
+  collectReachableComponentIds,
   snapshotDigest,
   type AdmittedBindingRecord as CoreAdmittedBindingRecord,
   type AdmissionError as CoreAdmissionError,
   type ComponentInstance,
   type RegisteredCatalog,
+  type TopologyEntry,
 } from "../../src/host/index.ts";
 import { checkFilterEmptyContainers } from "./select.ts";
 import type {
@@ -136,36 +138,16 @@ function adapterKey(catalogId: string, componentName: string): string {
   return `${catalogId}#${componentName}`;
 }
 
-function collectMountedIds(components: readonly ComponentInstance[]): Set<string> {
-  const byId = new Map<string, ComponentInstance>();
-  for (const c of components) {
-    if (typeof c.id === "string") byId.set(c.id, c);
+const NON_MOUNTING_CITATION_FIELDS = new Set(["citations"]);
+
+function cloneStatusMap(
+  src: Readonly<Record<string, BlockStatus>>,
+): Record<string, BlockStatus> {
+  const out: Record<string, BlockStatus> = Object.create(null);
+  for (const [k, v] of Object.entries(src)) {
+    out[k] = v;
   }
-  const mounted = new Set<string>();
-  const stack = byId.has("root") ? ["root"] : [];
-  while (stack.length > 0) {
-    const id = stack.pop()!;
-    if (mounted.has(id)) continue;
-    mounted.add(id);
-    const comp = byId.get(id);
-    if (!comp) continue;
-    if (typeof comp.child === "string") stack.push(comp.child);
-    if (Array.isArray(comp.children)) {
-      for (const childId of comp.children) {
-        if (typeof childId === "string") stack.push(childId);
-      }
-    } else if (comp.children && typeof comp.children === "object" && typeof (comp.children as { componentId?: unknown }).componentId === "string") {
-      stack.push((comp.children as { componentId: string }).componentId);
-    }
-    if (Array.isArray(comp.tabs)) {
-      for (const tab of comp.tabs) {
-        if (tab && typeof tab === "object" && typeof (tab as { child?: unknown }).child === "string") {
-          stack.push((tab as { child: string }).child);
-        }
-      }
-    }
-  }
-  return mounted;
+  return out;
 }
 
 /**
@@ -272,7 +254,7 @@ export function admitReportSubmission(
 
   // Build report binding records with block status & attempt history.
   const bindings = new Map<string, AdmittedBindingRecord>();
-  const statusByComponentId: Record<string, BlockStatus> = {};
+  const statusByComponentId: Record<string, BlockStatus> = Object.create(null);
   for (const [compId, ident] of admitted.hostBoundByComponentId.entries()) {
     const coreRec = admitted.bindings.get(ident.bindingName)!;
     const prevRec = options.prior?.bindings.get(ident.bindingName);
@@ -294,14 +276,24 @@ export function admitReportSubmission(
   }
 
   // D3.6 citations & report-aware checkText.
-  const mountedIds = collectMountedIds(admitted.components);
   const compById = new Map(admitted.components.map((c) => [c.id, c]));
+  const topologyEntries = new Map<string, TopologyEntry>();
+  for (let i = 0; i < admitted.components.length; i += 1) {
+    const comp = admitted.components[i]!;
+    const catId = comp["@catalogId"] ?? options.defaultCatalogId;
+    const def = options.catalogs.get(catId)?.components.get(comp.component);
+    topologyEntries.set(comp.id, { comp, pointer: `/components/${i}`, def });
+  }
+  const mountedIds = collectReachableComponentIds(topologyEntries, "root", {
+    excludeFields: NON_MOUNTING_CITATION_FIELDS,
+  });
 
   for (let i = 0; i < admitted.components.length; i += 1) {
     const comp = admitted.components[i]!;
     const ptr = `/components/${i}`;
     const catId = comp["@catalogId"] ?? options.defaultCatalogId;
-    const def = options.catalogs.get(catId)?.components.get(comp.component);
+    const catalog = options.catalogs.get(catId);
+    const def = catalog?.components.get(comp.component);
 
     let ownBinding:
       | {
@@ -372,13 +364,13 @@ export function admitReportSubmission(
       }
     }
 
-    if ((options.profileEnabled ?? true) && def) {
-      for (const propKey of ["title", "text", "label", "placeholder", "message"] as const) {
-        const val = comp[propKey];
-        if (typeof val !== "string") continue;
+    if ((options.profileEnabled ?? true) && def && catalog) {
+      const textFields = collectComponentTextFields(comp, def, catalog.definition, ptr);
+      for (const field of textFields) {
+        if (typeof field.value !== "string") continue;
         const textResult = options.checkText({
-          text: val,
-          pointer: joinPointer(ptr, propKey),
+          text: field.value,
+          pointer: field.pointer,
           componentId: comp.id,
           componentType: comp.component,
           presentation: options.presentation,
@@ -388,7 +380,7 @@ export function admitReportSubmission(
         if (!textResult.ok) {
           reportErrors.push({
             code: textResult.code ?? "text_rejected",
-            pointer: joinPointer(ptr, propKey),
+            pointer: field.pointer,
             message: textResult.reason,
           });
         }
@@ -428,7 +420,7 @@ export class HostSurfaceItem {
     { component: string; catalogId: string; bindingName: string }
   >();
   #retiredHostBoundIds = new Set<string>();
-  #statusByComponentId: Record<string, BlockStatus> = {};
+  #statusByComponentId: Record<string, BlockStatus> = Object.create(null);
   #uiInitial: Record<string, unknown> = {};
   readonly #inFlightRetries = new Map<string, Promise<RetryResult>>();
 
@@ -454,7 +446,7 @@ export class HostSurfaceItem {
     item.#components = cloneJson([...admitted.components]);
     item.#bindings = new Map(admitted.bindings);
     item.#hostBoundByComponentId = new Map(admitted.hostBoundByComponentId);
-    item.#statusByComponentId = { ...admitted.statusByComponentId };
+    item.#statusByComponentId = cloneStatusMap(admitted.statusByComponentId);
     item.#uiInitial = cloneJson(uiInitial);
     return { ok: true, item };
   }
@@ -472,7 +464,7 @@ export class HostSurfaceItem {
       bindings: new Map(this.#bindings),
       hostBoundByComponentId: new Map(this.#hostBoundByComponentId),
       retiredHostBoundIds: new Set(this.#retiredHostBoundIds),
-      statusByComponentId: { ...this.#statusByComponentId },
+      statusByComponentId: cloneStatusMap(this.#statusByComponentId),
     };
   }
 
@@ -540,7 +532,7 @@ export class HostSurfaceItem {
     this.#bindings = new Map(admitted.bindings);
     this.#hostBoundByComponentId = new Map(admitted.hostBoundByComponentId);
     this.#retiredHostBoundIds = nextRetired;
-    this.#statusByComponentId = { ...admitted.statusByComponentId };
+    this.#statusByComponentId = cloneStatusMap(admitted.statusByComponentId);
     this.#rev += 1;
     this.#editsUsed += 1;
 
@@ -681,7 +673,9 @@ export class HostSurfaceItem {
     };
 
     this.#bindings.set(liveIdentity.bindingName, updatedBinding);
-    this.#statusByComponentId = { ...this.#statusByComponentId, [componentId]: nextStatus };
+    const nextStatusMap = cloneStatusMap(this.#statusByComponentId);
+    nextStatusMap[componentId] = nextStatus;
+    this.#statusByComponentId = nextStatusMap;
     this.#rev += 1;
 
     return { ok: true, rev: this.#rev, attemptId, status: nextStatus };
@@ -738,7 +732,7 @@ export class HostSurfaceItem {
       return fallback;
     });
 
-    const bindingsObj: Record<string, unknown> = {};
+    const bindingsObj: Record<string, unknown> = Object.create(null);
     for (const [name, rec] of this.#bindings.entries()) {
       bindingsObj[name] = cloneJson(rec.snapshotRoot);
     }
@@ -752,7 +746,7 @@ export class HostSurfaceItem {
         components: projectedComponents,
         dataModel: {
           bindings: bindingsObj,
-          status: { ...this.#statusByComponentId },
+          status: cloneStatusMap(this.#statusByComponentId),
           ui: cloneJson(this.#uiInitial),
         },
       },

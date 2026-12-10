@@ -877,6 +877,146 @@ export async function runS0HostSuite(
     }
   });
 
+  await runCase("gate3.report.schema_driven_text_and_proto_status_map", async () => {
+    const blockCheck: TextCheckHook = (input) =>
+      input.text.includes("BLOCK")
+        ? { ok: false, code: "text_rejected", reason: "blocked token" }
+        : { ok: true };
+
+    // Tabs item with tabs[0].title = "BLOCK" must be rejected by report admission.
+    const tabsRes = admitReportSubmission(
+      {
+        components: [
+          {
+            id: "root",
+            component: "Tabs",
+            tabs: [{ id: "tab1", title: "BLOCK", child: "t1" }],
+          },
+          { id: "t1", component: "Narrative", text: "Safe body" },
+        ],
+        bindings: {},
+      },
+      baseConfig("r_tabs_block", "report", { checkText: blockCheck }),
+    );
+    assertHasErrorCode(tabsRes, "text_rejected", "report_tabs_title_block", parityLog);
+    assert(
+      !tabsRes.ok && tabsRes.errors.some((e) => e.pointer === "/components/0/tabs/0/title"),
+      `Expected /components/0/tabs/0/title pointer, got ${JSON.stringify(tabsRes)}`,
+    );
+
+    // Custom catalog component with plain string `caption: "BLOCK"` and nested Table cells must be rejected.
+    const customCaptionReg = registerCatalog({
+      catalogId: "test/report-caption/v1",
+      protocolVersion: "1.0",
+      components: {
+        CaptionCard: {
+          type: "object",
+          properties: {
+            component: { const: "CaptionCard" },
+            caption: { type: "string" },
+          },
+          required: ["component", "caption"],
+        },
+        Table: {
+          type: "object",
+          properties: {
+            component: { const: "Table" },
+            columns: {
+              type: "array",
+              minItems: 1,
+              items: {
+                type: "object",
+                properties: { label: { type: "string", minLength: 1 } },
+                required: ["label"],
+                additionalProperties: false,
+              },
+            },
+            rows: {
+              type: "array",
+              items: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: { valueText: { type: "string", minLength: 1 } },
+                  additionalProperties: false,
+                },
+              },
+            },
+          },
+          required: ["component", "columns", "rows"],
+        },
+      },
+    });
+    assert(customCaptionReg.ok, `custom caption catalog failed: ${JSON.stringify(customCaptionReg)}`);
+    const customCatalogs = new Map(catalogs);
+    customCatalogs.set(customCaptionReg.catalog.catalogId, customCaptionReg.catalog);
+    const captionRes = admitReportSubmission(
+      {
+        components: [
+          {
+            id: "root",
+            component: "CaptionCard",
+            "@catalogId": customCaptionReg.catalog.catalogId,
+            caption: "BLOCK",
+          },
+        ],
+        bindings: {},
+      },
+      baseConfig("r_caption_block", "card", { catalogs: customCatalogs, checkText: blockCheck }),
+    );
+    assertHasErrorCode(captionRes, "text_rejected", "report_custom_caption_block", parityLog);
+    assert(
+      !captionRes.ok && captionRes.errors.some((e) => e.pointer === "/components/0/caption"),
+      `Expected /components/0/caption pointer, got ${JSON.stringify(captionRes)}`,
+    );
+
+    // Table nested cell rows[0][0].valueText = "BLOCK" must be rejected via report adapter too.
+    const tableRes = admitReportSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["tbl"] },
+          {
+            id: "tbl",
+            component: "Table",
+            "@catalogId": customCaptionReg.catalog.catalogId,
+            columns: [{ label: "Metric" }],
+            rows: [[{ valueText: "BLOCK" }]],
+          },
+        ],
+        bindings: {},
+      },
+      baseConfig("r_table_block", "card", { catalogs: customCatalogs, checkText: blockCheck }),
+    );
+    assertHasErrorCode(tableRes, "text_rejected", "report_table_cell_block", parityLog);
+    assert(
+      !tableRes.ok && tableRes.errors.some((e) => e.pointer === "/components/1/rows/0/0/valueText"),
+      `Expected /components/1/rows/0/0/valueText pointer, got ${JSON.stringify(tableRes)}`,
+    );
+
+    // Prototype-safe statusByComponentId preserves an own "__proto__" component id.
+    const protoStatusRes = admitReportSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["__proto__"] },
+          {
+            id: "__proto__",
+            component: "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            snapshot: { "@path": "/bindings/kpi_p" },
+          },
+        ],
+        bindings: { kpi_p: { ref: "kpi-v1" } },
+      },
+      baseConfig("r_proto_status", "report"),
+    );
+    assert(protoStatusRes.ok, `proto component id report admit failed: ${JSON.stringify(protoStatusRes)}`);
+    assert(
+      Object.hasOwn(protoStatusRes.statusByComponentId, "__proto__") &&
+        protoStatusRes.statusByComponentId["__proto__"] === "ready",
+      "statusByComponentId must preserve own '__proto__' key",
+    );
+  });
+
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   return {
