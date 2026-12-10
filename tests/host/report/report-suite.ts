@@ -1714,6 +1714,26 @@ export async function runReportSuite(
       },
     );
     assertHasErrorCode(emptyBoxPub, "filter_empty_container", "pub_std_filter_empty_container", parityLog);
+
+    // Default number comparator under published standard catalog rejects unsupported full-width,
+    // Unicode decimal digits, and scientific notation in uncited root Narrative.
+    for (const [label, text] of [
+      ["pub_std_default_cmp_fullwidth", "Revenue was ９９９ units."],
+      ["pub_std_default_cmp_exponent", "Revenue was 1e6 units."],
+      ["pub_std_default_cmp_arabic_indic", "Revenue was ٩٩٩ units."],
+      ["pub_std_default_cmp_overflow_exponent", "Revenue was 1e999 units."],
+    ] as const) {
+      const res = HostSurfaceItem.create(
+        makeConfig(`r_${label}`, "report", {
+          catalogs: publishedCatalogs,
+          numberComparator: undefined,
+        }),
+        {
+          components: [{ id: "root", component: "Narrative", text }],
+        },
+      );
+      assertHasErrorCode(res, "evidence_unsupported", label, parityLog);
+    }
   });
 
   const passed = results.filter((r) => r.passed).length;

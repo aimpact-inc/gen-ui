@@ -330,6 +330,228 @@ export function runNumberComparatorGoldenSuite(): NumberSuiteReport {
     parity.push("generic_scales=OK");
   });
 
+  // 4. Full-width/Unicode decimal digits (\p{Nd}), exponent notation, and fail-closed edge cases.
+  runCase("generic.comparator.unicode_decimal_digits_and_exponent_notation", () => {
+    const notationCases: readonly {
+      readonly label: string;
+      readonly text: string;
+      readonly evidence: readonly EvidenceNumber[];
+      readonly cited: boolean;
+      readonly expected: string | null;
+    }[] = [
+      // Full-width digits & scientific notation without evidence.
+      {
+        label: "fullwidth_unsupported",
+        text: "Revenue was ９９９ units.",
+        evidence: [],
+        cited: true,
+        expected: "９９９",
+      },
+      {
+        label: "exponent_1e6_unsupported",
+        text: "Revenue was 1e6 units.",
+        evidence: [],
+        cited: true,
+        expected: "1e6",
+      },
+      // Full-width decimals, signs, percent, and full-width scientific notation.
+      {
+        label: "fullwidth_percent_supported",
+        text: "增长 １２．３％",
+        evidence: [{ value: 12.34, unit: "percent" }],
+        cited: true,
+        expected: null,
+      },
+      {
+        label: "fullwidth_percent_unsupported",
+        text: "增长 １２．３５％",
+        evidence: [{ value: 12.34, unit: "percent" }],
+        cited: true,
+        expected: "１２．３５％",
+      },
+      {
+        label: "fullwidth_signed_mismatch",
+        text: "变动 －５．２％",
+        evidence: [{ value: 5.21, unit: "percent" }],
+        cited: true,
+        expected: "－５．２％",
+      },
+      {
+        label: "fullwidth_exponent_unsupported",
+        text: "Revenue was １ｅ６ units.",
+        evidence: [],
+        cited: true,
+        expected: "１ｅ６",
+      },
+      {
+        label: "fullwidth_exponent_supported",
+        text: "Revenue was １ｅ６ units.",
+        evidence: [{ value: 1_000_000, unit: "plain" }],
+        cited: true,
+        expected: null,
+      },
+      // Other Unicode decimal digit scripts (\p{Nd}), including surrogate-pair math digits.
+      {
+        label: "arabic_indic_unsupported",
+        text: "Revenue was ٩٩٩ units.",
+        evidence: [],
+        cited: true,
+        expected: "٩٩٩",
+      },
+      {
+        label: "arabic_indic_supported",
+        text: "Revenue was ١٢٥٫٥M units.",
+        evidence: [{ value: 125_500_000, unit: "plain" }],
+        cited: true,
+        expected: null,
+      },
+      {
+        label: "devanagari_unsupported",
+        text: "Revenue was ९९९ units.",
+        evidence: [],
+        cited: true,
+        expected: "९९९",
+      },
+      {
+        label: "thai_unsupported",
+        text: "Revenue was ๙๙๙ units.",
+        evidence: [],
+        cited: true,
+        expected: "๙๙๙",
+      },
+      {
+        label: "math_bold_surrogate_unsupported",
+        text: "Revenue was 𝟗𝟗𝟗 units.",
+        evidence: [],
+        cited: true,
+        expected: "𝟗𝟗𝟗",
+      },
+      // Scientific notation evidence matching & precision.
+      {
+        label: "exponent_1e6_supported",
+        text: "Revenue was 1e6 units.",
+        evidence: [{ value: 1_000_000, unit: "plain" }],
+        cited: true,
+        expected: null,
+      },
+      {
+        label: "exponent_1E6_wrong_evidence",
+        text: "Revenue was 1E6 units.",
+        evidence: [{ value: 2_000_000, unit: "plain" }],
+        cited: true,
+        expected: "1E6",
+      },
+      {
+        label: "exponent_decimal_supported",
+        text: "Revenue was 1.255e8 units.",
+        evidence: [{ value: 125_500_000, unit: "plain" }],
+        cited: true,
+        expected: null,
+      },
+      {
+        label: "exponent_decimal_precision_mismatch",
+        text: "Revenue was 1.255e8 units.",
+        evidence: [{ value: 125_600_000, unit: "plain" }],
+        cited: true,
+        expected: "1.255e8",
+      },
+      {
+        label: "exponent_negative_supported",
+        text: "Ratio was 1.5e-3 units.",
+        evidence: [{ value: 0.00154, unit: "plain" }],
+        cited: true,
+        expected: null,
+      },
+      {
+        label: "exponent_negative_unsupported",
+        text: "Ratio was 1.5e-3 units.",
+        evidence: [{ value: 0.002, unit: "plain" }],
+        cited: true,
+        expected: "1.5e-3",
+      },
+      {
+        label: "exponent_signed_negative_supported",
+        text: "Delta was -2.5E+4 units.",
+        evidence: [{ value: -25_000, unit: "plain" }],
+        cited: true,
+        expected: null,
+      },
+      {
+        label: "exponent_signed_negative_sign_mismatch",
+        text: "Delta was -2.5E+4 units.",
+        evidence: [{ value: 25_000, unit: "plain" }],
+        cited: true,
+        expected: "-2.5E+4",
+      },
+      // Fail-closed extreme & malformed notations: never prose, never falsely matched.
+      {
+        label: "exponent_overflow_fails_closed",
+        text: "Revenue was 1e999 units.",
+        evidence: [{ value: 1_000_000, unit: "plain" }],
+        cited: true,
+        expected: "1e999",
+      },
+      {
+        label: "exponent_underflow_fails_closed_against_zero",
+        text: "Delta was 1e-500 units.",
+        evidence: [{ value: 0, unit: "plain" }],
+        cited: true,
+        expected: "1e-500",
+      },
+      {
+        label: "exponent_tiny_does_not_match_zero",
+        text: "Delta was 1e-10 units.",
+        evidence: [{ value: 0, unit: "plain" }],
+        cited: true,
+        expected: "1e-10",
+      },
+      {
+        label: "exponent_zero_huge_fails_closed",
+        text: "Delta was 0e1000 units.",
+        evidence: [{ value: 125.5, unit: "plain" }],
+        cited: true,
+        expected: "0e1000",
+      },
+      {
+        label: "exponent_year_like_not_exempt",
+        text: "Figure 2025e0 units.",
+        evidence: [],
+        cited: true,
+        expected: "2025e0",
+      },
+      {
+        label: "exponent_comma_mantissa_fails_closed",
+        text: "Revenue was 1,000e3 units.",
+        evidence: [{ value: 1_000_000, unit: "plain" }],
+        cited: true,
+        expected: "1,000e3",
+      },
+      {
+        label: "exponent_attached_to_word_not_identifier",
+        text: "Revenue was 1e6units.",
+        evidence: [],
+        cited: true,
+        expected: "1e6",
+      },
+      {
+        label: "fullwidth_attached_to_word_not_identifier",
+        text: "Revenue was ９９９units.",
+        evidence: [],
+        cited: true,
+        expected: "９９９",
+      },
+    ];
+
+    for (const tc of notationCases) {
+      const bad = DEFAULT_NUMBER_COMPARATOR.findUnsupportedNumber(tc.text, {
+        evidence: tc.evidence,
+        cited: tc.cited,
+      });
+      assertEqual(bad?.text ?? null, tc.expected, tc.label);
+      parity.push(`${tc.label}=${bad?.text ?? "OK"}`);
+    }
+  });
+
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   return {

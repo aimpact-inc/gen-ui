@@ -167,6 +167,69 @@ const RUN_SEPARATOR = new RegExp(
 // Markdown emphasis around a number (`**13,900**`, `*5%*`, `__7__`) is not part of the token.
 const EMPHASIS = /\*{1,3}|_{2,3}/g;
 
+const UNICODE_DECIMAL_DIGIT = /^\p{Nd}$/u;
+const unicodeDigitCache = new Map<number, string>();
+
+function unicodeDecimalDigitToAscii(cp: number): string | null {
+  if (cp >= 0x30 && cp <= 0x39) return String.fromCharCode(cp);
+  if (cp >= 0xff10 && cp <= 0xff19) return String.fromCharCode(0x30 + (cp - 0xff10));
+  if (cp < 0x80) return null;
+  const cached = unicodeDigitCache.get(cp);
+  if (cached !== undefined) return cached;
+  if (!UNICODE_DECIMAL_DIGIT.test(String.fromCodePoint(cp))) return null;
+  // Unicode General Category Nd blocks are contiguous 10-code-point runs (0..9);
+  // adjacent Nd blocks (e.g. U+1D7CE..U+1D7FF) stay aligned modulo 10.
+  let offset = 0;
+  while (cp - offset - 1 >= 0 && UNICODE_DECIMAL_DIGIT.test(String.fromCodePoint(cp - offset - 1))) {
+    offset += 1;
+  }
+  const digit = String(offset % 10);
+  unicodeDigitCache.set(cp, digit);
+  return digit;
+}
+
+/**
+ * Normalizes Unicode decimal digits (`\p{Nd}`) and full-width/Arabic numeric punctuation
+ * to ASCII for scanning while preserving an exact UTF-16 index map back to `text`.
+ */
+function normalizeForScan(text: string): {
+  readonly normalized: string;
+  readonly normToOrig: readonly number[];
+} {
+  let normalized = "";
+  const normToOrig: number[] = [];
+  for (let origIdx = 0; origIdx < text.length; ) {
+    const cp = text.codePointAt(origIdx)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const asciiDigit = unicodeDecimalDigitToAscii(cp);
+    if (asciiDigit !== null) {
+      normalized += asciiDigit;
+      normToOrig.push(origIdx);
+    } else if (cp === 0xff0b) {
+      normalized += "+";
+      normToOrig.push(origIdx);
+    } else if (cp === 0xff0d) {
+      normalized += "-";
+      normToOrig.push(origIdx);
+    } else if (cp === 0xff0e || cp === 0x066b) {
+      normalized += ".";
+      normToOrig.push(origIdx);
+    } else if (cp === 0xff05) {
+      normalized += "%";
+      normToOrig.push(origIdx);
+    } else if (step === 2) {
+      normalized += text.slice(origIdx, origIdx + 2);
+      normToOrig.push(origIdx, origIdx + 1);
+    } else {
+      normalized += text[origIdx]!;
+      normToOrig.push(origIdx);
+    }
+    origIdx += step;
+  }
+  normToOrig.push(text.length);
+  return { normalized, normToOrig };
+}
+
 function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -192,7 +255,7 @@ function buildTokenPattern(units: readonly NumberUnitExtension[]): {
   });
   const unitGroup = unitBranches.length > 0 ? `(?:\\s*(${unitBranches.join("|")}))?` : "";
   const regex = new RegExp(
-    `([+\\-−]?)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?${unitGroup}`,
+    `([+\\-−]?)(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?(?:([eEｅＥ])([+\\-−]?)(\\d+))?${unitGroup}`,
     "g",
   );
   return { regex, unitMap: deduped };
@@ -220,12 +283,18 @@ export function reportNumberMatches(
   token: ReportNumberToken,
   evidence: EvidenceNumber,
 ): boolean {
+  if (!Number.isFinite(token.value) || !Number.isFinite(evidence.value)) {
+    return false;
+  }
   const candidates = displayedValues(token, evidence);
   const tolerance = 0.5 * 10 ** -token.decimals;
+  if (!Number.isFinite(tolerance)) return false;
   return candidates.some((candidate) => {
+    if (!Number.isFinite(candidate)) return false;
     const compared = token.signed ? candidate : Math.abs(candidate);
     const target = token.signed ? token.value : Math.abs(token.value);
-    return Math.abs(compared - target) <= tolerance + 1e-9 * Math.max(1, Math.abs(target));
+    const eps = 1e-9 * Math.max(tolerance, Math.abs(target));
+    return Math.abs(compared - target) <= tolerance + eps;
   });
 }
 
@@ -243,7 +312,8 @@ export function createNumberComparator(config: NumberComparatorConfig = {}): Num
     : GENERIC_SCRUB_PATTERNS;
 
   function extractNumbers(text: string, options: NumberScanOptions): ReportNumberToken[] {
-    let scrubbed = text.replace(EMPHASIS, (match) => " ".repeat(match.length));
+    const { normalized, normToOrig } = normalizeForScan(text);
+    let scrubbed = normalized.replace(EMPHASIS, (match) => " ".repeat(match.length));
     for (const pattern of scrubPatterns) {
       scrubbed = scrubbed.replace(pattern, (match) => " ".repeat(match.length));
     }
@@ -251,13 +321,26 @@ export function createNumberComparator(config: NumberComparatorConfig = {}): Num
     const found: { token: ReportNumberToken; start: number; end: number }[] = [];
     for (const match of scrubbed.matchAll(tokenRegex)) {
       const start = match.index;
-      const [, sign = "", whole = "", fraction] = match;
-      let rawUnit: string | undefined = match[4];
+      const [, sign = "", whole = "", fraction, expMarker, expSign = "", expDigits] = match;
+      let rawUnit: string | undefined = match[7];
       let end = start + match[0].length;
+      const hasExponent = expMarker !== undefined;
+      const coreEnd =
+        start +
+        sign.length +
+        whole.length +
+        (fraction !== undefined ? 1 + fraction.length : 0);
+      const hasNonAsciiDigit = /[^0-9+\-−,.]/.test(
+        text.slice(normToOrig[start]!, normToOrig[coreEnd]!),
+      );
 
       // A short letter unit that runs into a word (`5 months`, `5 mnemonic`) is the word's prefix.
       const isPlainIdentifierDigits =
-        sign === "" && fraction === undefined && !whole.includes(",");
+        sign === "" &&
+        fraction === undefined &&
+        !hasExponent &&
+        !hasNonAsciiDigit &&
+        !whole.includes(",");
       if (rawUnit !== undefined) {
         const matchedUnit = unitMap.get(rawUnit);
         if (matchedUnit?.letterBoundary && /^[A-Za-z_]/.test(scrubbed.slice(end))) {
@@ -266,7 +349,7 @@ export function createNumberComparator(config: NumberComparatorConfig = {}): Num
           rawUnit = undefined;
           while (spaced && /\s/.test(scrubbed[end - 1] ?? "")) end -= 1;
           // Attached directly to a word (`5months`, `3kinds`): identifier only for plain unsigned
-          // integers; decimals or comma-grouped numbers (`660.3bn`, `13,900mn`) still need evidence.
+          // integers; decimals, exponents, or comma-grouped numbers still need evidence.
           if (!spaced && isPlainIdentifierDigits) continue;
         }
       }
@@ -280,17 +363,56 @@ export function createNumberComparator(config: NumberComparatorConfig = {}): Num
       if (/^\.[A-Za-z]/.test(after) && isPlainIdentifierDigits) continue;
 
       const digits = whole.replace(/,/g, "");
-      const decimals = fraction?.length ?? 0;
-      const value = Number(`${digits}${fraction === undefined ? "" : `.${fraction}`}`);
-      if (!Number.isFinite(value)) continue;
+      const fractionDecimals = fraction?.length ?? 0;
+      const mantissaExpr = `${digits}${fraction === undefined ? "" : `.${fraction}`}`;
+      const mantissaHasNonZero =
+        /[1-9]/.test(digits) || (fraction !== undefined && /[1-9]/.test(fraction));
+
+      let value: number;
+      let decimals: number;
+      let validNotation = true;
+
+      if (hasExponent) {
+        if (whole.includes(",")) {
+          // Comma-grouped mantissa with exponent fails closed as unsupported notation.
+          validNotation = false;
+          value = Number.NaN;
+          decimals = 0;
+        } else {
+          const normalizedExpSign = expSign === "-" || expSign === "−" ? "-" : "+";
+          const expValue = Number(`${normalizedExpSign}${expDigits}`);
+          if (!Number.isFinite(expValue) || Math.abs(expValue) > 308) {
+            validNotation = false;
+            value = Number.NaN;
+            decimals = 0;
+          } else {
+            value = Number(`${mantissaExpr}e${normalizedExpSign}${expDigits}`);
+            if (!Number.isFinite(value) || (mantissaHasNonZero && value === 0)) {
+              validNotation = false;
+              value = Number.NaN;
+              decimals = 0;
+            } else {
+              const effectiveDecimals = fractionDecimals - expValue;
+              decimals = mantissaHasNonZero ? effectiveDecimals : Math.max(0, effectiveDecimals);
+            }
+          }
+        }
+      } else {
+        value = Number(mantissaExpr);
+        decimals = fractionDecimals;
+        if (!Number.isFinite(value)) {
+          validNotation = false;
+          value = Number.NaN;
+        }
+      }
 
       const unitDef = rawUnit !== undefined ? unitMap.get(rawUnit) : undefined;
       const unit: NumberTokenUnit = unitDef?.kind ?? "none";
       const scale = unit === "scaled" ? (unitDef?.scale ?? 1) : 1;
-      const integer = decimals === 0 && unit === "none";
+      const integer = validNotation && decimals === 0 && unit === "none" && !hasExponent;
       const signed = sign !== "";
-      const signedValue = sign === "-" || sign === "−" ? -value : value;
-      const rawText = text.slice(start, end).trim();
+      const signedValue = validNotation ? (sign === "-" || sign === "−" ? -value : value) : Number.NaN;
+      const rawText = text.slice(normToOrig[start]!, normToOrig[end]!).trim();
 
       // Standalone calendar years (`1900`-`2099`).
       if (integer && !signed && /^(19|20)\d{2}$/.test(digits)) continue;
@@ -301,7 +423,7 @@ export function createNumberComparator(config: NumberComparatorConfig = {}): Num
       // Generic calendar period counts in uncited text (titles, headings, labels).
       if (integer && !signed && !options.cited && GENERIC_PERIOD_AFTER.test(after)) continue;
 
-      if (config.isExempt || options.isExempt) {
+      if (validNotation && (config.isExempt || options.isExempt)) {
         const exemptionInput: NumberExemptionInput = {
           text: rawText,
           digits,
