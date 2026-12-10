@@ -213,7 +213,24 @@ jobs:
   s0-gates:
     name: ADR-068 S0 Gates
     needs: [host-node-bun-workerd, conformance, nsh-test]
+    if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: All ADR-068 D8 S0 gates passed
-        run: echo "All S0 gates passed on Node, Bun, workerd, A2UI conformance, and hardened nsh test."
+      - name: Require every S0 gate job to succeed
+        env:
+          HOST_RESULT: ${{ needs.host-node-bun-workerd.result }}
+          CONFORMANCE_RESULT: ${{ needs.conformance.result }}
+          NSH_TEST_RESULT: ${{ needs.nsh-test.result }}
+        run: |
+          for pair in \
+            "host-node-bun-workerd:${HOST_RESULT:-}" \
+            "conformance:${CONFORMANCE_RESULT:-}" \
+            "nsh-test:${NSH_TEST_RESULT:-}"; do
+            job="${pair%%:*}"
+            result="${pair#*:}"
+            if [ "$result" != "success" ]; then
+              echo "::error::S0 gate job '$job' ended with result '$result' (expected 'success')."
+              exit 1
+            fi
+          done
+          echo "All S0 gates passed on Node, Bun, workerd, A2UI conformance, and hardened nsh test."

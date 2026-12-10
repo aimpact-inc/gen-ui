@@ -807,6 +807,89 @@ try {
     assert.ok(s0Gates.needs.includes("nsh-test"), "ci.yml jobs.s0-gates.needs must include nsh-test");
   });
 
+  runCase("CI s0-gates aggregate runs with always() and fails when conformance fails", () => {
+    const ci = YAML.parse(readFileSync(resolve(REPO_ROOT, ".github/workflows/ci.yml"), "utf8"));
+    const s0Gates = ci?.jobs?.["s0-gates"];
+    assert.ok(s0Gates && Array.isArray(s0Gates.needs), "ci.yml must define jobs.s0-gates with needs");
+    assert.equal(
+      String(s0Gates.if ?? "").trim(),
+      "always()",
+      "jobs.s0-gates must set `if: always()` so failed dependencies fail the aggregate instead of skipping it",
+    );
+
+    const gateStep = (s0Gates.steps ?? []).find(
+      (step) => step && typeof step.run === "string" && step.env && typeof step.env === "object",
+    );
+    assert.ok(gateStep, "jobs.s0-gates must define a gate step wiring needs.<job>.result via env");
+
+    const envByJob = new Map();
+    const needsExprRe = /^\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}$/;
+    for (const [envVar, expr] of Object.entries(gateStep.env)) {
+      const m = needsExprRe.exec(String(expr).trim());
+      if (m) envByJob.set(m[1], envVar);
+    }
+    for (const neededJob of s0Gates.needs) {
+      assert.ok(
+        envByJob.has(neededJob),
+        `jobs.s0-gates gate step must bind needs.${neededJob}.result in env`,
+      );
+    }
+
+    const evaluateAggregate = (resultsByJob) => {
+      const stepEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
+      for (const [job, envVar] of envByJob.entries()) {
+        stepEnv[envVar] = resultsByJob[job] ?? "";
+      }
+      return spawnSync("bash", ["-euo", "pipefail", "-c", gateStep.run], {
+        env: stepEnv,
+        encoding: "utf8",
+      });
+    };
+
+    const failedConformance = evaluateAggregate({
+      "host-node-bun-workerd": "success",
+      conformance: "failure",
+      "nsh-test": "success",
+    });
+    assert.notEqual(
+      failedConformance.status,
+      0,
+      "s0-gates must fail non-zero when conformance fails and other S0 jobs pass",
+    );
+
+    const skippedConformance = evaluateAggregate({
+      "host-node-bun-workerd": "success",
+      conformance: "skipped",
+      "nsh-test": "success",
+    });
+    assert.notEqual(skippedConformance.status, 0, "s0-gates must fail non-zero when conformance is skipped");
+
+    const cancelledNsh = evaluateAggregate({
+      "host-node-bun-workerd": "success",
+      conformance: "success",
+      "nsh-test": "cancelled",
+    });
+    assert.notEqual(cancelledNsh.status, 0, "s0-gates must fail non-zero when any needed job is cancelled");
+
+    const failedHost = evaluateAggregate({
+      "host-node-bun-workerd": "failure",
+      conformance: "success",
+      "nsh-test": "success",
+    });
+    assert.notEqual(failedHost.status, 0, "s0-gates must fail non-zero when host-node-bun-workerd fails");
+
+    const allSuccess = evaluateAggregate({
+      "host-node-bun-workerd": "success",
+      conformance: "success",
+      "nsh-test": "success",
+    });
+    assert.equal(
+      allSuccess.status,
+      0,
+      `s0-gates must exit 0 when every needed job succeeds, got stderr=${allSuccess.stderr}`,
+    );
+  });
+
   console.log(`[conformance-tests] Total: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 } finally {
