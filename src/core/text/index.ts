@@ -65,14 +65,7 @@ export function parseModelText(text: string, format: TextFormat): ParsedText {
   }
   const scan: Scan = { source: text, rejected: null };
   const blocks = parseBlocks(splitLines(text), scan);
-  if (scan.rejected !== null) {
-    return {
-      ok: false,
-      code: "text_markup",
-      offset: scan.rejected,
-      message: "Raw HTML is outside the markdown subset and cannot be shown as literal text",
-    };
-  }
+  if (scan.rejected !== null) return { ok: false, code: "text_markup", ...scan.rejected };
   const document: TextDocument = { blocks };
   return { ok: true, document, plainText: projectPlainText(document) };
 }
@@ -200,7 +193,7 @@ function parseBlocks(lines: readonly Line[], scan: Scan): TextBlock[] {
     // Fences, thematic breaks and setext underlines are outside the subset: their lines stay literal text,
     // never code, a list or a heading.
     if (FENCE.test(line.text)) {
-      const end = fenceEnd(lines, i + 1, line.text);
+      const end = fenceEnd(lines, i);
       blocks.push(literalBlock(lines.slice(i, end).map((l) => lineSpan(l, 0, l.text.length)), scan));
       i = end;
       continue;
@@ -237,12 +230,12 @@ function isLiteralLine(line: Line): boolean {
   return FENCE.test(line.text) || BREAK_LINE.test(line.text);
 }
 
-/** Index after the closing line of the fence `opener` opens, searching from `from`; the end when never closed. */
-function fenceEnd(lines: readonly Line[], from: number, opener: string): number {
-  const open = FENCE.exec(opener)!;
+/** Index after the fence's closing line, or the end of the text when the fence is never closed. */
+function fenceEnd(lines: readonly Line[], from: number): number {
+  const open = FENCE.exec(lines[from]!.text)!;
   const marker = open[1] ?? open[2]!;
   const closing = new RegExp(`^ *${marker[0] === "`" ? "`" : "~"}{${marker.length},}[ \\t]*$`);
-  for (let i = from; i < lines.length; i += 1) {
+  for (let i = from + 1; i < lines.length; i += 1) {
     if (closing.test(lines[i]!.text)) return i + 1;
   }
   return lines.length;
@@ -282,18 +275,12 @@ function parseList(
     if (!marker || marker.ordered !== first.ordered || marker.delimiter !== first.delimiter) break;
     const contentIndent = baseIndent + marker.contentIndent;
     const children: TextBlock[] = [];
-    const head = lineSpan(line, contentIndent, line.text.length);
+    const textLines: LineSpan[] = [lineSpan(line, contentIndent, line.text.length)];
+    rejectItemFence(scan, textLines[0]!);
     i += 1;
-    // A fence opened by the item's content is literal and ends with its closing line, inside this item.
-    if (FENCE.test(head.text)) {
-      const end = fenceEnd(lines, i, head.text);
-      children.push(literalBlock([head, ...lines.slice(i, end).map((l) => lineSpan(l, 0, l.text.length))], scan));
-      i = end;
-      items.push({ children });
-      continue;
-    }
-    const textLines: LineSpan[] = [head];
-    while (i < lines.length && !isBlank(lines[i]!) && !isLiteralLine(lines[i]!) && indentOf(lines[i]!.text) >= contentIndent) {
+    while (i < lines.length && !isBlank(lines[i]!) && indentOf(lines[i]!.text) >= contentIndent) {
+      if (FENCE.test(lines[i]!.text)) rejectItemFence(scan, trimmedLine(lines[i]!));
+      else if (BREAK_LINE.test(lines[i]!.text)) break;
       const nested = depth < MAX_LIST_DEPTH ? listMarker(lines[i]!.text.slice(contentIndent)) : null;
       if (nested && nested.indent === 0) {
         if (textLines.length > 0) children.push(paragraphOf(textLines.splice(0), scan));
@@ -312,6 +299,14 @@ function parseList(
     ? { type: "list", ordered: true, start: first.start, items }
     : { type: "list", ordered: false, items };
   return { block, next: i };
+}
+
+/**
+ * A fence cannot stay literal inside a list item without breaking the item's continuation and numbering, so a
+ * fence-opening line in item content is rejected at its first fence character.
+ */
+function rejectItemFence(scan: Scan, content: Span): void {
+  if (FENCE.test(content.text)) reject(scan, content.at[indentOf(content.text)]!, ITEM_FENCE);
 }
 
 function paragraphOf(lines: readonly LineSpan[], scan: Scan): TextBlock {
@@ -528,10 +523,17 @@ function isPunctuation(ch: string | undefined): boolean {
 
 // --- raw HTML ---------------------------------------------------------------------------------------------
 
-/** The source being parsed and the offset of the first raw-HTML `<` found in it so far. */
+/** The source being parsed and the construct found at the lowest source offset that cannot stay literal. */
 interface Scan {
   readonly source: string;
-  rejected: number | null;
+  rejected: { readonly offset: number; readonly message: string } | null;
+}
+
+const RAW_HTML = "Raw HTML is outside the markdown subset and cannot be shown as literal text";
+const ITEM_FENCE = "A code fence inside a list item is outside the markdown subset and cannot be shown as literal text";
+
+function reject(scan: Scan, offset: number, message: string): void {
+  if (scan.rejected === null || offset < scan.rejected.offset) scan.rejected = { offset, message };
 }
 
 /** A character after `<` that opens raw HTML: a tag name, a closing tag, a comment or declaration, a processing instruction. */
@@ -546,9 +548,7 @@ function checkRun(scan: Scan, text: string, at: readonly number[]): void {
     if (text[i] !== "<") continue;
     const offset = at[i]!;
     const next = [text[i + 1], scan.source[offset + 1]];
-    if (next.some((ch) => ch !== undefined && TAG_OPEN.test(ch)) && (scan.rejected === null || offset < scan.rejected)) {
-      scan.rejected = offset;
-    }
+    if (next.some((ch) => ch !== undefined && TAG_OPEN.test(ch))) reject(scan, offset, RAW_HTML);
   }
 }
 

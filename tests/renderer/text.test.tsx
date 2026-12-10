@@ -95,18 +95,18 @@ describe("model-text parser (src/core/text)", () => {
     expect(md("~~~\n`<b>`\n~~~")).toEqual(rejectedAt(5));
   });
 
-  test("a fence opened in a list item stays literal in that item and ends at its closing line", () => {
-    expect(accepted("- ```\n sample\n ```\n- next").document.blocks).toEqual([
-      {
-        type: "list",
-        ordered: false,
-        items: [
-          { children: [{ type: "paragraph", content: [{ type: "text", text: "```\n sample\n ```" }] }] },
-          { children: [{ type: "paragraph", content: [{ type: "text", text: "next" }] }] },
-        ],
-      },
-    ]);
-    expect(md("- ```\n<b>\n```")).toEqual(rejectedAt(6));
+  test("a fence-opening line inside list item content is rejected at its first fence character", () => {
+    const itemFence = (offset: number) => ({
+      ok: false,
+      code: "text_markup",
+      offset,
+      message: "A code fence inside a list item is outside the markdown subset and cannot be shown as literal text",
+    });
+    expect(md("- ```\n sample\n ```\n- next")).toEqual(itemFence(2));
+    expect(md("3. ```\n sample\n ```\n continued\n1. next")).toEqual(itemFence(3));
+    expect(md("- a\n  ~~~\n  code\n  ~~~")).toEqual(itemFence(6));
+    // The first construct in the source wins, whichever kind it is.
+    expect(md("<b> x\n\n- ```")).toEqual(rejectedAt(0));
   });
 
   test("a thematic break after a list item, or after a nested item, ends the list and stays literal", () => {
