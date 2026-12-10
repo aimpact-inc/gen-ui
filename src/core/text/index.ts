@@ -149,8 +149,9 @@ function subSpan(span: Span, from: number, to: number): Span {
 // --- blocks ---------------------------------------------------------------------------------------------
 
 const HEADING = /^(#{2,4})( +)(.*?)(?: +#+ *)?$/;
-const BULLET = /^( {0,3})([-*+]) +(.*)$/;
-const ORDERED = /^( {0,3})(\d{1,9})([.)]) +(.*)$/;
+// A list item's content starts after its marker and one space; the rest of the line is content as written.
+const BULLET = /^( {0,3})([-*+]) (.*)$/;
+const ORDERED = /^( {0,3})(\d{1,9})([.)]) (.*)$/;
 const MAX_LIST_DEPTH = 2;
 
 interface ListMarker {
@@ -435,7 +436,7 @@ function blockText(block: TextBlock, indent: string): string {
       // Ordered markers are digits the reader sees, so they are part of the checked text.
       const marker = block.ordered ? `${(block.start ?? 1) + index}. ` : "";
       const [head, ...rest] = item.children;
-      const headText = head ? blockText(head, "").trimStart() : "";
+      const headText = head ? blockText(head, "") : "";
       const lines = [`${indent}${marker}${headText}`];
       for (const child of rest) lines.push(blockText(child, `${indent}  `));
       return lines.join("\n");

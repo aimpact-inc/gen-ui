@@ -97,6 +97,21 @@ describe("model-text parser (src/core/text)", () => {
     expect(parsed.plainText).toBe("a\n  b\n- c\n\n7. seven\n8. eight");
   });
 
+  test("a list item keeps its content after the marker and one space; the projection does not trim it", () => {
+    const parsed = accepted("- ` 42`\n-  b");
+    expect(parsed.document.blocks).toEqual([
+      {
+        type: "list",
+        ordered: false,
+        items: [
+          { children: [{ type: "paragraph", content: [{ type: "code", code: " 42" }] }] },
+          { children: [{ type: "paragraph", content: [{ type: "text", text: " b" }] }] },
+        ],
+      },
+    ]);
+    expect(parsed.plainText).toBe(" 42\n b");
+  });
+
   test("textFormatOf reads the catalog declaration and fails closed on an unknown format", () => {
     const def = (textFormat: unknown) => ({ metadata: { extensions: { com_aimpact_genui: { textFormat } } } });
     expect(textFormatOf({}, "text")).toBe("plain");
