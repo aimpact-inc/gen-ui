@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { arch, platform } from "node:os";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,16 +28,24 @@ const LEGACY_REJECTION_CASES = new Set([
   "core/adapter_conformance.yaml#validation_results_error_disables_warning_allows",
 ]);
 
+const DEFAULT_OUTPUT_DIR = resolve(REPO_ROOT, "node_modules/.gen-ui-conformance-record");
+const RUNNER_OWNED_FILES = new Set(["executed-case-record.json", "matrix.md", "summary.md"]);
+const RUNNER_OWNED_MANIFEST_RE = /^gen-ui-nsh-\d+\.jsonl$/;
+
 function parseArgs(argv) {
-  let outputDir = process.env.GEN_UI_CONFORMANCE_OUT_DIR
-    ? resolve(process.env.GEN_UI_CONFORMANCE_OUT_DIR)
-    : resolve(REPO_ROOT, "node_modules/.gen-ui-conformance-record");
+  let outputDir = DEFAULT_OUTPUT_DIR;
+  let isCallerSelected = false;
+  if (process.env.GEN_UI_CONFORMANCE_OUT_DIR) {
+    outputDir = resolve(process.env.GEN_UI_CONFORMANCE_OUT_DIR);
+    isCallerSelected = true;
+  }
   let allowedSkipsPath = resolve(HERE, "allowed_skips.yaml");
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = argv[i + 1];
     if (arg === "--output-dir" && next) {
       outputDir = resolve(next);
+      isCallerSelected = true;
       i += 1;
     } else if (arg === "--allowed-skips" && next) {
       allowedSkipsPath = resolve(next);
@@ -46,7 +54,97 @@ function parseArgs(argv) {
       throw new Error(`Unknown or incomplete argument: ${arg}`);
     }
   }
-  return { outputDir, allowedSkipsPath };
+  return { outputDir, isCallerSelected, allowedSkipsPath };
+}
+
+function lstatOrNull(targetPath) {
+  try {
+    return lstatSync(targetPath);
+  } catch (err) {
+    if (err && typeof err === "object" && err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/**
+ * Prepares the output directory without ever recursively deleting caller-selected paths.
+ * A caller-selected path (--output-dir or GEN_UI_CONFORMANCE_OUT_DIR) must either not
+ * exist yet or be an existing empty non-symlink directory; otherwise we exit before
+ * touching anything. For the default internal directory under node_modules/, only
+ * runner-owned artifact files are rotated after verifying no foreign entries exist.
+ */
+function prepareOutputDir(outputDir, isCallerSelected) {
+  const existing = lstatOrNull(outputDir);
+  if (existing === null) {
+    mkdirSync(outputDir, { recursive: true });
+    const manifestDir = resolve(outputDir, "manifest");
+    mkdirSync(manifestDir, { recursive: true });
+    return manifestDir;
+  }
+  if (existing.isSymbolicLink() || !existing.isDirectory()) {
+    console.error(`[conformance] OUTPUT_DIR_INVALID: refusing to write into non-directory or symlink ${outputDir}`);
+    process.exit(1);
+  }
+  const entries = readdirSync(outputDir);
+  if (isCallerSelected) {
+    if (entries.length > 0) {
+      console.error(
+        `[conformance] OUTPUT_DIR_NOT_EMPTY: refusing to write into existing non-empty output directory ${outputDir}`,
+      );
+      process.exit(1);
+    }
+    const manifestDir = resolve(outputDir, "manifest");
+    mkdirSync(manifestDir, { recursive: true });
+    return manifestDir;
+  }
+
+  for (const entry of entries) {
+    if (entry !== "manifest" && !RUNNER_OWNED_FILES.has(entry)) {
+      console.error(
+        `[conformance] OUTPUT_DIR_NOT_EMPTY: refusing to overwrite default output directory ${outputDir} containing foreign entry '${entry}'`,
+      );
+      process.exit(1);
+    }
+    const full = resolve(outputDir, entry);
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) {
+      console.error(`[conformance] OUTPUT_DIR_INVALID: refusing to modify symlink ${full}`);
+      process.exit(1);
+    }
+    if (entry === "manifest") {
+      if (!st.isDirectory()) {
+        console.error(`[conformance] OUTPUT_DIR_INVALID: expected directory at ${full}`);
+        process.exit(1);
+      }
+      for (const mEntry of readdirSync(full)) {
+        const mPath = resolve(full, mEntry);
+        const mStat = lstatSync(mPath);
+        if (!RUNNER_OWNED_MANIFEST_RE.test(mEntry) || mStat.isSymbolicLink() || !mStat.isFile()) {
+          console.error(
+            `[conformance] OUTPUT_DIR_NOT_EMPTY: refusing to remove unexpected manifest entry '${mEntry}' in ${full}`,
+          );
+          process.exit(1);
+        }
+      }
+    } else if (!st.isFile()) {
+      console.error(`[conformance] OUTPUT_DIR_INVALID: expected regular file at ${full}`);
+      process.exit(1);
+    }
+  }
+
+  for (const entry of entries) {
+    if (entry === "manifest") {
+      const mDir = resolve(outputDir, "manifest");
+      for (const mEntry of readdirSync(mDir)) {
+        unlinkSync(resolve(mDir, mEntry));
+      }
+    } else {
+      unlinkSync(resolve(outputDir, entry));
+    }
+  }
+  const manifestDir = resolve(outputDir, "manifest");
+  mkdirSync(manifestDir, { recursive: true });
+  return manifestDir;
 }
 
 function readToolVersion(bin, args) {
@@ -106,7 +204,8 @@ function renderSummaryMarkdown(record) {
 }
 
 function main() {
-  const { outputDir, allowedSkipsPath } = parseArgs(process.argv.slice(2));
+  const { outputDir, isCallerSelected, allowedSkipsPath } = parseArgs(process.argv.slice(2));
+  const manifestDir = prepareOutputDir(outputDir, isCallerSelected);
   const a2uiRoot = ensurePinnedA2ui();
   const conformanceRoot = resolve(a2uiRoot, "conformance");
   const basicCatalogDoc = JSON.parse(
@@ -204,7 +303,6 @@ function main() {
 
   // Staging bundle imported statically by conformance/conformance.test.tsx under nsh test.
   const buildDir = resolve(REPO_ROOT, "node_modules/.gen-ui-conformance-build");
-  rmSync(buildDir, { recursive: true, force: true });
   mkdirSync(buildDir, { recursive: true });
   const casesInputPath = resolve(buildDir, "cases-input.json");
   const outboundEnvelopesPath = resolve(buildDir, "outbound-envelopes.json");
@@ -220,10 +318,6 @@ function main() {
     "utf8",
   );
 
-  // Clean output directory for the executed-case record artifact.
-  rmSync(outputDir, { recursive: true, force: true });
-  const manifestDir = resolve(outputDir, "manifest");
-  mkdirSync(manifestDir, { recursive: true });
   const manifestPath = resolve(manifestDir, `${DEFAULT_HARNESS}-${process.pid}.jsonl`);
   const matrixPath = resolve(outputDir, "matrix.md");
   const recordPath = resolve(outputDir, "executed-case-record.json");

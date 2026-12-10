@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -370,6 +380,60 @@ try {
     const res = runVerifyCli({ manifestDir: mDir, allowedSkipsPath: validSkips, matrixOut, a2uiRoot });
     assert.equal(res.status, 0, `expected valid upstream skip to pass, got stderr=${res.stderr}`);
     assert.match(readFileSync(matrixOut, "utf8"), /\| `core\/adapter_conformance\.yaml` \| 21 \| 0 \| 1 \| 0 \| 22 \|/);
+  });
+
+  runCase("negative end-to-end: run-conformance.mjs refuses non-empty --output-dir and leaves it byte-identical", () => {
+    const sentinelText = Buffer.from("user file — must never be deleted\n", "utf8");
+    const sentinelBin = Buffer.from([0x00, 0x01, 0xfe, 0xff, 0x42]);
+    const checkRefusal = (label, argv, envPatch, cwdForDir = () => REPO_ROOT) => {
+      const targetDir = resolve(scratchRoot, `non-empty-${label}`);
+      mkdirSync(resolve(targetDir, "nested"), { recursive: true });
+      const fileA = resolve(targetDir, "keep.txt");
+      const fileB = resolve(targetDir, "nested", "data.bin");
+      writeFileSync(fileA, sentinelText);
+      writeFileSync(fileB, sentinelBin);
+
+      const res = spawnSync(process.execPath, [RUNNER_SCRIPT, ...argv(targetDir)], {
+        cwd: cwdForDir(targetDir),
+        env: { ...process.env, ...envPatch(targetDir) },
+        encoding: "utf8",
+      });
+      assert.notEqual(res.status, 0, `${label}: non-empty output dir must fail non-zero`);
+      assert.match(res.stderr, /OUTPUT_DIR_NOT_EMPTY/);
+      assert.deepEqual(readdirSync(targetDir).sort(), ["keep.txt", "nested"]);
+      assert.deepEqual(readdirSync(resolve(targetDir, "nested")).sort(), ["data.bin"]);
+      assert.deepEqual(readFileSync(fileA), sentinelText, `${label}: keep.txt must remain byte-identical`);
+      assert.deepEqual(readFileSync(fileB), sentinelBin, `${label}: nested/data.bin must remain byte-identical`);
+    };
+
+    checkRefusal("flag", (dir) => ["--output-dir", dir], () => ({}));
+    checkRefusal("dot", () => ["--output-dir", "."], () => ({}), (dir) => dir);
+    checkRefusal("env", () => [], (dir) => ({ GEN_UI_CONFORMANCE_OUT_DIR: dir }));
+
+    // Existing regular file at --output-dir must also fail without altering the file.
+    const fileTarget = resolve(scratchRoot, "output-is-a-file.txt");
+    writeFileSync(fileTarget, sentinelText);
+    const fileRes = spawnSync(process.execPath, [RUNNER_SCRIPT, "--output-dir", fileTarget], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    assert.notEqual(fileRes.status, 0, "file path as --output-dir must fail non-zero");
+    assert.match(fileRes.stderr, /OUTPUT_DIR_INVALID/);
+    assert.deepEqual(readFileSync(fileTarget), sentinelText, "existing file at --output-dir must stay byte-identical");
+
+    // Existing symlink at --output-dir must fail without touching the symlink or its target.
+    const realEmptyTarget = resolve(scratchRoot, "real-empty-target");
+    const linkTarget = resolve(scratchRoot, "output-is-a-symlink");
+    mkdirSync(realEmptyTarget, { recursive: true });
+    symlinkSync(realEmptyTarget, linkTarget);
+    const linkRes = spawnSync(process.execPath, [RUNNER_SCRIPT, "--output-dir", linkTarget], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    assert.notEqual(linkRes.status, 0, "symlink as --output-dir must fail non-zero");
+    assert.match(linkRes.stderr, /OUTPUT_DIR_INVALID/);
+    assert.ok(lstatSync(linkTarget).isSymbolicLink(), "symlink at --output-dir must remain intact");
+    assert.deepEqual(readdirSync(realEmptyTarget), [], "symlink target directory must remain untouched");
   });
 
   runCase("negative end-to-end: run-conformance.mjs fails non-zero and writes failure record when allowed_skips.yaml has a non-upstream reason", () => {

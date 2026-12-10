@@ -58,9 +58,10 @@ Prerequisites: Node 24, Bun 1.4.5, NSH CLI 0.9.0, and Python 3.12+ with `pyyaml`
 
 ```sh
 bun install
-node conformance/run-conformance.mjs --output-dir ./node_modules/.gen-ui-conformance-record
-node tests/conformance/run-conformance-tests.mjs --record-dir ./node_modules/.gen-ui-conformance-record
+npm run test:conformance
 ```
+
+`npm run test:conformance` writes the executed-case record to `node_modules/.gen-ui-conformance-record` and verifies it. To write a record to a custom path, pass `--output-dir <new-or-empty-dir>` to `node conformance/run-conformance.mjs` (existing non-empty directories are rejected without modification).
 
 ## Repository Layout
 
