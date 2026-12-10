@@ -8,6 +8,7 @@ import {
 import { validateValueAgainstSchema } from "./schema-interpreter.ts";
 import { validateSurfaceTopology, type TopologyEntry } from "./topology.ts";
 import {
+  describeUntrustedValue,
   isPlainObject,
   STRICT_VALIDATION_CONFIG,
   type A2uiMessageValidationError,
@@ -306,7 +307,7 @@ export function validateV1FunctionCall(
         surfaceId,
         pointer: Object.hasOwn(call, "catalogId") ? joinPointer(pointer, "catalogId") : pointer,
         message: Object.hasOwn(call, "catalogId")
-          ? `Catalog not found: '${String(targetCatalogId ?? "")}'`
+          ? `Catalog not found: ${describeUntrustedValue(targetCatalogId ?? "")}`
           : `Function call '${rawName}' names no catalogId and surface has no default catalogId`,
       }),
     );
@@ -523,7 +524,7 @@ export function validateV1Component(
           code: "schema_invalid",
           surfaceId,
           pointer: `${ptr}/@catalogId`,
-          message: `Component '${String(comp.id ?? "")}' has an invalid '@catalogId' (must be a non-empty string)`,
+          message: `Component ${describeUntrustedValue(comp.id)} has an invalid '@catalogId' (must be a non-empty string)`,
         }),
       );
       return { ok: false, errors };
@@ -690,7 +691,7 @@ interface SurfaceState {
 export class A2uiV1MessageValidator {
   readonly #catalogs: ReadonlyMap<string, RegisteredCatalog>;
   readonly #defaultConfig: ValidationConfig;
-  readonly #surfaces = new Map<string, SurfaceState>();
+  #surfaces = new Map<string, SurfaceState>();
 
   constructor(
     catalogs: ReadonlyMap<string, RegisteredCatalog>,
@@ -733,9 +734,9 @@ export class A2uiV1MessageValidator {
       };
     }
 
-    const saved = new Map<string, SurfaceState>();
+    const workingSurfaces = new Map<string, SurfaceState>();
     for (const [id, st] of this.#surfaces.entries()) {
-      saved.set(id, {
+      workingSurfaces.set(id, {
         defaultCatalogId: st.defaultCatalogId,
         components: new Map(st.components),
         deleted: st.deleted,
@@ -774,7 +775,7 @@ export class A2uiV1MessageValidator {
           makeError({
             code: "schema_invalid",
             pointer: `${msgPtr}/version`,
-            message: `Unsupported protocol version "${String(msg.version)}" (expected "1.0")`,
+            message: `Unsupported protocol version ${describeUntrustedValue(msg.version)} (expected "1.0")`,
           }),
         );
         continue;
@@ -817,13 +818,13 @@ export class A2uiV1MessageValidator {
       }
 
       if (op === "createSurface") {
-        this.#validateCreateSurface(body, opPtr, cfg, errors);
+        this.#validateCreateSurface(body, opPtr, cfg, workingSurfaces, errors);
       } else if (op === "updateComponents") {
-        this.#validateUpdateComponents(body, opPtr, cfg, errors);
+        this.#validateUpdateComponents(body, opPtr, cfg, workingSurfaces, errors);
       } else if (op === "updateDataModel") {
-        this.#validateUpdateDataModel(body, opPtr, errors);
+        this.#validateUpdateDataModel(body, opPtr, workingSurfaces, errors);
       } else if (op === "deleteSurface") {
-        this.#validateDeleteSurface(body, opPtr, errors);
+        this.#validateDeleteSurface(body, opPtr, workingSurfaces, errors);
       } else if (op === "callRendererFunction") {
         this.#validateCallRendererFunction(body, opPtr, cfg, errors);
       } else if (op === "agentFunctionResponse") {
@@ -838,10 +839,9 @@ export class A2uiV1MessageValidator {
     }
 
     if (errors.length > 0) {
-      this.#surfaces.clear();
-      for (const [id, st] of saved.entries()) this.#surfaces.set(id, st);
       return { ok: false, errors };
     }
+    this.#surfaces = workingSurfaces;
     return { ok: true };
   }
 
@@ -849,6 +849,7 @@ export class A2uiV1MessageValidator {
     body: unknown,
     opPtr: string,
     cfg: ValidationConfig,
+    surfaces: Map<string, SurfaceState>,
     errors: A2uiMessageValidationError[],
   ): void {
     if (!isPlainObject(body)) {
@@ -881,7 +882,7 @@ export class A2uiV1MessageValidator {
       return;
     }
     const surfaceId = body.surfaceId;
-    const existing = this.#surfaces.get(surfaceId);
+    const existing = surfaces.get(surfaceId);
     if (existing && !existing.deleted) {
       localErrors.push(
         makeError({
@@ -961,7 +962,7 @@ export class A2uiV1MessageValidator {
       return;
     }
 
-    this.#surfaces.set(surfaceId, {
+    surfaces.set(surfaceId, {
       defaultCatalogId,
       components: candidateComponents,
       deleted: false,
@@ -972,6 +973,7 @@ export class A2uiV1MessageValidator {
     body: unknown,
     opPtr: string,
     cfg: ValidationConfig,
+    surfaces: Map<string, SurfaceState>,
     errors: A2uiMessageValidationError[],
   ): void {
     if (!isPlainObject(body)) {
@@ -1008,7 +1010,7 @@ export class A2uiV1MessageValidator {
       return;
     }
     const surfaceId = body.surfaceId;
-    const surface = this.#surfaces.get(surfaceId);
+    const surface = surfaces.get(surfaceId);
     if (!surface || surface.deleted) {
       errors.push(
         makeError({
@@ -1119,6 +1121,7 @@ export class A2uiV1MessageValidator {
   #validateUpdateDataModel(
     body: unknown,
     opPtr: string,
+    surfaces: Map<string, SurfaceState>,
     errors: A2uiMessageValidationError[],
   ): void {
     if (!isPlainObject(body)) {
@@ -1173,12 +1176,12 @@ export class A2uiV1MessageValidator {
             code: "schema_invalid",
             surfaceId,
             pointer: `${opPtr}/path`,
-            message: `Invalid path syntax: '${String(body.path)}'`,
+            message: `Invalid path syntax: ${describeUntrustedValue(body.path)}`,
           }),
         );
       }
     }
-    const surface = this.#surfaces.get(surfaceId);
+    const surface = surfaces.get(surfaceId);
     if (!surface || surface.deleted) {
       errors.push(
         makeError({
@@ -1195,6 +1198,7 @@ export class A2uiV1MessageValidator {
   #validateDeleteSurface(
     body: unknown,
     opPtr: string,
+    surfaces: Map<string, SurfaceState>,
     errors: A2uiMessageValidationError[],
   ): void {
     if (!isPlainObject(body)) {
@@ -1228,7 +1232,7 @@ export class A2uiV1MessageValidator {
       );
       return;
     }
-    const existing = this.#surfaces.get(body.surfaceId);
+    const existing = surfaces.get(body.surfaceId);
     if (existing) {
       existing.deleted = true;
       existing.components.clear();

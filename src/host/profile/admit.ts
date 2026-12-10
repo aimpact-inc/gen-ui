@@ -5,6 +5,7 @@ import {
   type TopologyEntry,
 } from "../admission/topology.ts";
 import {
+  describeUntrustedValue,
   isPlainObject,
   type AdmissionError,
   type ComponentInstance,
@@ -125,7 +126,7 @@ export function admitModelSubmission(
       errors.push({
         code: "schema_invalid",
         pointer: `${ptr}/@catalogId`,
-        message: `Component "${String(comp.id ?? "")}" has an invalid "@catalogId" (must be a non-empty string)`,
+        message: `Component ${describeUntrustedValue(comp.id)} has an invalid "@catalogId" (must be a non-empty string)`,
       });
       continue;
     }

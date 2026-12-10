@@ -210,6 +210,24 @@ describe("hostless pre-mount A2UI v1.0 admission through the public renderer ent
     }
   });
 
+  test("keeps validator state clean when a batch fails on an uncoercible version object", () => {
+    const { runtime, hostless } = makeHostlessSession();
+    const res = hostless.process([
+      { version: "1.0", createSurface: { surfaceId: "hl_coerc", catalogId: BASIC_ID } },
+      { version: JSON.parse('{"toString":0}'), createSurface: { surfaceId: "hl_coerc_2", catalogId: BASIC_ID } },
+    ]);
+    expect(res.ok).toBe(false);
+    expect(hostless.admission.hasSurface("hl_coerc")).toBe(false);
+    expect(runtime.surface("hl_coerc")).toBeUndefined();
+
+    const retry = hostless.process([
+      { version: "1.0", createSurface: { surfaceId: "hl_coerc", catalogId: BASIC_ID } },
+    ]);
+    expect(retry.ok).toBe(true);
+    expect(hostless.admission.hasSurface("hl_coerc")).toBe(true);
+    expect(runtime.surface("hl_coerc")).toBeDefined();
+  });
+
   test("admits and mounts a canonical A2UI v1.0 batch", () => {
     const { runtime, hostless } = makeHostlessSession();
     const res = hostless.process([

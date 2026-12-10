@@ -307,6 +307,26 @@ export function runHostlessAndTestkitSuite(
     assert(threw, "HostlessAdmission must fail closed on non-1.0 catalog definition");
   });
 
+  runCase("hostless.pure_batch_rollback_on_uncoercible_version", () => {
+    const { wrapped, spy } = makeHostless();
+    // Valid createSurface followed by message with parsed JSON {"toString":0} as version:
+    // diagnostics must never coerce untrusted values, and validator state commits only on full success.
+    const badBatch = wrapped.process([
+      { version: "1.0", createSurface: { surfaceId: "s_coerc", catalogId: BASIC_ID } },
+      { version: JSON.parse('{"toString":0}'), createSurface: { surfaceId: "s_coerc_2", catalogId: BASIC_ID } },
+    ]);
+    assert(!badBatch.ok && !badBatch.admitted, "uncoercible version must return typed rejection without throwing");
+    assert(spy.calls.length === 0, "target.process must not be called after uncoercible version rejection");
+    assert(!wrapped.admission.hasSurface("s_coerc"), "uncoercible second message must not commit first surface");
+    const retry = wrapped.process([
+      { version: "1.0", createSurface: { surfaceId: "s_coerc", catalogId: BASIC_ID } },
+    ]);
+    assert(retry.ok && retry.admitted, "retrying first surface after rejected batch must succeed");
+    assert(spy.calls.length === 1, "retried valid batch must forward once");
+    assert(wrapped.admission.hasSurface("s_coerc"), "retried surface must now be committed");
+    parityLog.push(`hl:pure_batch_uncoercible_version=>${badBatch.errors[0]!.code}@${badBatch.errors[0]!.pointer}`);
+  });
+
   runCase("testkit.registration.accepts_valid_catalogs_and_rejects_broken_d31", () => {
     for (const [label, doc] of [
       ["standard", fixtures.standardCatalog],

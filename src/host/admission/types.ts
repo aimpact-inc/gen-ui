@@ -223,3 +223,28 @@ export function ownGet<T>(
   if (!obj || typeof obj !== "object") return undefined;
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
+
+/**
+ * Formats an untrusted input value for diagnostics without invoking `toString()`,
+ * `valueOf()`, or `JSON.stringify()` on objects or coercing symbols.
+ */
+export function describeUntrustedValue(value: unknown): string {
+  if (value === null) return "null";
+  switch (typeof value) {
+    case "string":
+      return JSON.stringify(value);
+    case "number":
+    case "boolean":
+    case "undefined":
+    case "bigint":
+      return String(value);
+    case "symbol":
+      return "<symbol>";
+    case "function":
+      return "<function>";
+    case "object":
+      return Array.isArray(value) ? "<array>" : "<object>";
+    default:
+      return "<unknown>";
+  }
+}

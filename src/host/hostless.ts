@@ -1,10 +1,11 @@
 import { registerV1Catalog } from "./admission/catalog-registry.ts";
-import type {
-  A2uiMessageValidationError,
-  AdmissionErrorCode,
-  CatalogDefinition,
-  RegisteredCatalog,
-  ValidationConfig,
+import {
+  describeUntrustedValue,
+  type A2uiMessageValidationError,
+  type AdmissionErrorCode,
+  type CatalogDefinition,
+  type RegisteredCatalog,
+  type ValidationConfig,
 } from "./admission/types.ts";
 import { A2uiV1MessageValidator } from "./admission/v1-validator.ts";
 
@@ -69,7 +70,7 @@ function normalizeCatalogMap(
     if (!reg.ok) {
       const first = reg.errors[0];
       throw new Error(
-        `HostlessAdmission failed to register catalog "${String((def as { catalogId?: unknown })?.catalogId)}": ` +
+        `HostlessAdmission failed to register catalog ${describeUntrustedValue((def as { catalogId?: unknown })?.catalogId)}: ` +
           `${first?.code ?? "schema_invalid"} at "${first?.pointer ?? ""}": ${first?.message ?? "invalid catalog"}`,
       );
     }

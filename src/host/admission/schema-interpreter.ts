@@ -5,6 +5,7 @@ import {
 } from "./common-types.ts";
 import { joinPointer } from "./pointer.ts";
 import {
+  describeUntrustedValue,
   isPlainObject,
   ownGet,
   type AdmissionError,
@@ -200,7 +201,7 @@ export function validateSupportedSchemaSubset(
       errors.push({
         code: "schema_invalid",
         pointer: joinPointer(pointer, "$ref"),
-        message: `Unsupported or unresolved $ref "${String(rawSchema.$ref)}"`,
+        message: `Unsupported or unresolved $ref ${describeUntrustedValue(rawSchema.$ref)}`,
       });
     }
   }
@@ -211,7 +212,7 @@ export function validateSupportedSchemaSubset(
       errors.push({
         code: "schema_invalid",
         pointer: joinPointer(pointer, "type"),
-        message: `Invalid JSON Schema type ${JSON.stringify(rawSchema.type)}`,
+        message: `Invalid JSON Schema type ${describeUntrustedValue(rawSchema.type)}`,
       });
     }
   }
@@ -221,7 +222,7 @@ export function validateSupportedSchemaSubset(
       errors.push({
         code: "schema_invalid",
         pointer: joinPointer(pointer, "pattern"),
-        message: `Invalid regular expression pattern "${String(rawSchema.pattern)}"`,
+        message: `Invalid regular expression pattern ${describeUntrustedValue(rawSchema.pattern)}`,
       });
     }
   }
@@ -231,7 +232,7 @@ export function validateSupportedSchemaSubset(
       errors.push({
         code: "schema_invalid",
         pointer: joinPointer(pointer, "format"),
-        message: `Unsupported JSON Schema format "${String(rawSchema.format)}" in gen-ui supported subset`,
+        message: `Unsupported JSON Schema format ${describeUntrustedValue(rawSchema.format)} in gen-ui supported subset`,
       });
     }
   }
@@ -751,7 +752,7 @@ function evalSchema(
     errors.push({
       code: "schema_invalid",
       pointer,
-      message: `Expected const ${JSON.stringify(schema.const)}`,
+      message: `Expected const ${describeUntrustedValue(schema.const)}`,
     });
   }
 
@@ -759,7 +760,7 @@ function evalSchema(
     errors.push({
       code: "schema_invalid",
       pointer,
-      message: `Expected one of ${JSON.stringify(schema.enum)}`,
+      message: `Expected one of (${schema.enum.length} allowed values)`,
     });
   }
 
@@ -1082,13 +1083,13 @@ export function validateCommonType(
   value: unknown,
   options: { readonly catalog?: CatalogDefinition; readonly pointer?: string } = {},
 ): AdmissionError[] {
-  const schema = ownGet(BUILTIN_COMMON_DEFS, String(definitionName));
+  const schema = typeof definitionName === "string" ? ownGet(BUILTIN_COMMON_DEFS, definitionName) : undefined;
   if (!schema) {
     return [
       {
         code: "schema_invalid",
         pointer: options.pointer ?? "",
-        message: `Unknown A2UI v1.0 common type definition "${String(definitionName)}"`,
+        message: `Unknown A2UI v1.0 common type definition ${describeUntrustedValue(definitionName)}`,
       },
     ];
   }

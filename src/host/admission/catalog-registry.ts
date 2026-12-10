@@ -3,6 +3,7 @@ import { joinPointer } from "./pointer.ts";
 import { collectEffectiveProperties, validateSupportedSchemaSubset } from "./schema-interpreter.ts";
 import { extractComponentChildRefs } from "./topology.ts";
 import {
+  describeUntrustedValue,
   isPlainObject,
   type AdmissionError,
   type CatalogDefinition,
@@ -137,7 +138,7 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
     errors.push({
       code: "schema_invalid",
       pointer: "/protocolVersion",
-      message: `Expected A2UI protocolVersion "1.0", got "${String(protocolVersion)}"`,
+      message: `Expected A2UI protocolVersion "1.0", got ${describeUntrustedValue(protocolVersion)}`,
     });
   }
 
