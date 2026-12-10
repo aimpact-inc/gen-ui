@@ -4,7 +4,10 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "description": "A2UI v1.0 generative UI renderer and Host admission spike (ADR-068 S0 gates)",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "description": "A2UI v1.0 generative UI renderer for NSH, with catalog registration, reader state and the surface lifecycle",
   "scripts": {
     "s0:setup": "node tests/s0/setup-upstream.mjs",
     "test:s0:node": "node tests/s0/host/run-host-tests.mjs",

@@ -1,0 +1,197 @@
+import {
+  MessageProcessor,
+  NodeResolver,
+  WritableBinding,
+  peekValue,
+  type ActionPayload,
+  type ComponentApi,
+  type ComponentNode,
+  type FunctionImplementation,
+  type OutboundMessageListener,
+  type ProcessableMessage,
+  type SurfaceModel,
+  type ValidationConfig,
+} from "@a2ui/web_core";
+import type { CatalogRegistry } from "../registry/index.ts";
+import type { ComponentInstance, DiagnosticsSink, WriteResult } from "./types.ts";
+
+export type A2uiSurface = SurfaceModel<ComponentApi, FunctionImplementation>;
+
+export interface SurfaceRuntimeOptions {
+  readonly registry: CatalogRegistry;
+  /** Host binding profile: with it on, `/bindings` and `/status` are read-only for everything but Host messages. */
+  readonly profile: boolean;
+  readonly diagnostics: DiagnosticsSink;
+  readonly onAction?: (action: ActionPayload) => void;
+  /** Outbound renderer messages (`callAgentFunction` and the like); without it they are not sent. */
+  readonly outboundListener?: OutboundMessageListener;
+  readonly validationConfig?: ValidationConfig;
+}
+
+interface MountedSurface {
+  readonly surface: A2uiSurface;
+  readonly resolver: NodeResolver<ComponentApi, FunctionImplementation>;
+  readonly subscriptions: readonly { unsubscribe(): void }[];
+}
+
+/**
+ * A2UI v1.0 surface state over the pinned `@a2ui/web_core` core modules (ADR-068 O2 (i)): one message processor,
+ * one node resolver per surface, the profile write guard and the diagnostics routing.
+ */
+export class SurfaceRuntime {
+  readonly processor: MessageProcessor<ComponentApi>;
+  readonly #options: SurfaceRuntimeOptions;
+  readonly #mounted = new Map<string, MountedSurface>();
+  readonly #listeners = new Set<() => void>();
+  #processing = false;
+  #blocked = false;
+
+  constructor(options: SurfaceRuntimeOptions) {
+    this.#options = options;
+    this.processor = new MessageProcessor<ComponentApi>(options.registry.a2uiCatalogs(), undefined, {
+      version: "v1.0",
+      reportErrorsOnly: true,
+      outboundListener: options.outboundListener,
+      validationConfig: options.validationConfig,
+    });
+    this.processor.model.onSurfaceCreated.subscribe((created) => this.#attach(created as A2uiSurface));
+    this.processor.model.onSurfaceDeleted.subscribe((surfaceId) => this.#detach(surfaceId));
+  }
+
+  /** Processes Host messages; each error also goes to the diagnostics sink. */
+  process(messages: readonly unknown[]): readonly Record<string, unknown>[] {
+    this.#processing = true;
+    let errors: readonly Record<string, unknown>[];
+    try {
+      errors = this.processor.processMessagesWithErrors(messages as ProcessableMessage[]) as unknown as Record<string, unknown>[];
+    } finally {
+      this.#processing = false;
+    }
+    for (const error of errors) {
+      this.#options.diagnostics({
+        kind: "a2ui_error",
+        surfaceId: typeof error.surfaceId === "string" ? error.surfaceId : undefined,
+        code: String(error.code ?? "UNKNOWN"),
+        message: String(error.message ?? ""),
+        ...(typeof error.path === "string" ? { path: error.path } : {}),
+      });
+    }
+    this.#notify();
+    return errors;
+  }
+
+  deleteSurface(surfaceId: string): void {
+    if (!this.processor.model.getSurface(surfaceId)) return;
+    this.process([{ version: "1.0", deleteSurface: { surfaceId } }]);
+  }
+
+  surface(surfaceId: string): A2uiSurface | undefined {
+    return this.#mounted.get(surfaceId)?.surface;
+  }
+
+  root(surfaceId: string): ComponentNode | undefined {
+    const mounted = this.#mounted.get(surfaceId);
+    return mounted ? peekValue(mounted.resolver.rootNode) : undefined;
+  }
+
+  /** Live resolver subscriptions of a surface (0 once it is gone). */
+  activeNodeCount(surfaceId: string): number {
+    const resolver = this.#mounted.get(surfaceId)?.resolver;
+    return resolver && !resolver.disposed ? resolver.activeNodeCount : 0;
+  }
+
+  /** A component of a surface as the Host sent it. */
+  instance(surfaceId: string, componentId: string): ComponentInstance | undefined {
+    const model = this.surface(surfaceId)?.componentsModel.get(componentId);
+    return model ? ({ id: model.id, component: model.type, ...model.properties } as ComponentInstance) : undefined;
+  }
+
+  instances(surfaceId: string): readonly ComponentInstance[] {
+    const components = this.surface(surfaceId)?.componentsModel;
+    if (!components) return [];
+    return Array.from(components.values, (model) => ({ id: model.id, component: model.type, ...model.properties }) as ComponentInstance);
+  }
+
+  /** Writes through a resolved two-way binding. */
+  write(surfaceId: string, binding: unknown, value: unknown): WriteResult {
+    if (!this.#mounted.has(surfaceId)) return { ok: false, reason: "no_surface" };
+    if (!(binding instanceof WritableBinding)) return { ok: false, reason: "not_writable" };
+    this.#blocked = false;
+    binding.set(value);
+    const blocked = this.#blocked;
+    this.#blocked = false;
+    this.#notify();
+    return blocked ? { ok: false, reason: "host_path_read_only" } : { ok: true };
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  #attach(surface: A2uiSurface): void {
+    const subscriptions: { unsubscribe(): void }[] = [];
+    subscriptions.push(
+      surface.onError.subscribe((error) => {
+        const rec = error as unknown as Record<string, unknown>;
+        this.#options.diagnostics({
+          kind: "a2ui_error",
+          surfaceId: typeof rec.surfaceId === "string" ? rec.surfaceId : surface.id,
+          code: String(rec.code ?? "UNKNOWN"),
+          message: String(rec.message ?? ""),
+          ...(typeof rec.path === "string" ? { path: rec.path } : {}),
+        });
+        this.#notify();
+      }),
+    );
+    if (this.#options.onAction) {
+      const onAction = this.#options.onAction;
+      subscriptions.push(
+        surface.onAction.subscribe((action) => {
+          onAction(action);
+          this.#notify();
+        }),
+      );
+    }
+    if (this.#options.profile) this.#guardHostPaths(surface);
+    const resolver = new NodeResolver<ComponentApi, FunctionImplementation>(surface);
+    this.#mounted.set(surface.id, { surface, resolver, subscriptions });
+  }
+
+  #detach(surfaceId: string): void {
+    const mounted = this.#mounted.get(surfaceId);
+    if (!mounted) return;
+    this.#mounted.delete(surfaceId);
+    mounted.resolver.dispose();
+    for (const sub of mounted.subscriptions) sub.unsubscribe();
+    this.#notify();
+  }
+
+  /**
+   * Every data-model write of a surface, two-way bindings and catalog functions alike, ends in
+   * `DataModel.set`, so the profile guard wraps that one method. Host messages pass while `process` runs.
+   */
+  #guardHostPaths(surface: A2uiSurface): void {
+    const dataModel = surface.dataModel;
+    const set = dataModel.set.bind(dataModel);
+    dataModel.set = ((path: string, value: unknown, preserveNull?: boolean) => {
+      if (!this.#processing && isHostOwnedPath(path)) {
+        this.#blocked = true;
+        this.#options.diagnostics({ kind: "write_blocked", surfaceId: surface.id, path });
+        return dataModel;
+      }
+      return set(path, value, preserveNull);
+    }) as typeof dataModel.set;
+  }
+
+  #notify(): void {
+    for (const listener of this.#listeners) listener();
+  }
+}
+
+/** `/`, `/bindings[/…]` and `/status[/…]`: what only the Host writes under the profile (ADR-068 D3.4). */
+export function isHostOwnedPath(path: string): boolean {
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  const head = normalized.split("/")[1] ?? "";
+  return head === "" || head === "bindings" || head === "status";
+}
