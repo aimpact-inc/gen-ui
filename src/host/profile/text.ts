@@ -266,7 +266,7 @@ export function checkTextPropsAreStrings(
 /**
  * D3.5 `checkText` pass: runs on every model-written string prop (including filter-hidden
  * `visibleWhen` branches) on create and every edit.
- * TODO(#2): parse `markdown-subset` props via `src/core/text/` once #2 merges.
+ * TODO(#16): parse `markdown-subset` props via `src/core/text/` once #16 merges.
  */
 export function runCheckTextForComponent(params: {
   readonly comp: ComponentInstance;
@@ -284,7 +284,7 @@ export function runCheckTextForComponent(params: {
   for (const field of fields) {
     if (typeof field.value !== "string") continue;
 
-    // TODO(#2): parse `markdown-subset` fields with `src/core/text/` and emit `text_markup` on failure.
+    // TODO(#16): parse `markdown-subset` fields with `src/core/text/` and emit `text_markup` on failure.
     const res = checkText({
       text: field.value,
       pointer: field.pointer,

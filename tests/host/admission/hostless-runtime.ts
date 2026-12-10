@@ -1,0 +1,240 @@
+import { createHostlessRuntime, type CatalogDefinition } from "../../../src/host/index.ts";
+import { CatalogRegistry } from "../../../src/registry/index.ts";
+import type { ComponentImplementation } from "../../../src/renderer/component.ts";
+import { SurfaceRuntime } from "../../../src/renderer/runtime.ts";
+import type { RendererDiagnostic } from "../../../src/renderer/types.ts";
+import type { SuiteReport, TestCaseResult } from "./admission-suite.ts";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+const STUB_IMPL: ComponentImplementation = { render: () => null as never };
+
+function buildRegistry(catalogs: readonly CatalogDefinition[]): CatalogRegistry {
+  const registry = new CatalogRegistry();
+  for (const def of catalogs) {
+    const components = Object.fromEntries(
+      Object.keys(def.components ?? {}).map((name) => [name, STUB_IMPL]),
+    );
+    registry.register({ definition: def as never, components });
+  }
+  return registry;
+}
+
+/**
+ * Integration suite exercising `src/host/hostless.ts` directly in front of the real
+ * `SurfaceRuntime` + `CatalogRegistry` on Node and Bun (one test per legacy form).
+ */
+export function runHostlessSurfaceRuntimeSuite(
+  runtimeLabel: string,
+  fixtures: {
+    readonly basicCatalog: CatalogDefinition;
+    readonly standardCatalog: CatalogDefinition;
+  },
+): SuiteReport {
+  const results: TestCaseResult[] = [];
+  const parityLog: string[] = [];
+
+  function runCase(name: string, fn: () => void): void {
+    try {
+      fn();
+      results.push({ name, passed: true });
+    } catch (err) {
+      results.push({
+        name,
+        passed: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  const BASIC_ID = fixtures.basicCatalog.catalogId;
+  const STD_ID = fixtures.standardCatalog.catalogId;
+
+  function makeSession() {
+    const diagnostics: RendererDiagnostic[] = [];
+    const registry = buildRegistry([fixtures.basicCatalog, fixtures.standardCatalog]);
+    const runtime = new SurfaceRuntime({
+      registry,
+      profile: false,
+      diagnostics: (d) => diagnostics.push(d),
+    });
+    const hostless = createHostlessRuntime(runtime, {
+      catalogs: [fixtures.basicCatalog, fixtures.standardCatalog],
+      diagnostics: (d) => diagnostics.push(d),
+    });
+    return { runtime, hostless, diagnostics };
+  }
+
+  const legacyForms: readonly {
+    readonly name: string;
+    readonly surfaceId: string;
+    readonly input: unknown;
+  }[] = [
+    {
+      name: "messages_wrapper",
+      surfaceId: "rt_wrap",
+      input: {
+        messages: [
+          {
+            version: "1.0",
+            createSurface: {
+              surfaceId: "rt_wrap",
+              catalogId: BASIC_ID,
+              components: [{ id: "root", component: "Text", text: "Wrapped" }],
+            },
+          },
+        ],
+      },
+    },
+    {
+      name: "nested_arrays",
+      surfaceId: "rt_nested",
+      input: [
+        [
+          {
+            version: "1.0",
+            createSurface: {
+              surfaceId: "rt_nested",
+              catalogId: BASIC_ID,
+              components: [{ id: "root", component: "Text", text: "Nested" }],
+            },
+          },
+        ],
+      ],
+    },
+    {
+      name: "non_1_0_version",
+      surfaceId: "rt_v09",
+      input: [
+        {
+          version: "v0.9",
+          createSurface: {
+            surfaceId: "rt_v09",
+            catalogId: BASIC_ID,
+            components: [{ id: "root", component: "Text", text: "Legacy v0.9" }],
+          },
+        },
+      ],
+    },
+    {
+      name: "bare_accessibility",
+      surfaceId: "rt_a11y",
+      input: [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "rt_a11y",
+            catalogId: BASIC_ID,
+            components: [{ id: "root", component: "Text", text: "Hi", accessibility: { label: "L" } }],
+          },
+        },
+      ],
+    },
+    {
+      name: "bare_checks",
+      surfaceId: "rt_checks",
+      input: [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "rt_checks",
+            catalogId: BASIC_ID,
+            components: [
+              {
+                id: "root",
+                component: "TextField",
+                label: "Name",
+                value: { "@path": "/name" },
+                checks: [{ condition: { "@call": "required", args: { value: { "@path": "/name" } } }, message: "Req" }],
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      name: "bare_catalogId",
+      surfaceId: "rt_cat",
+      input: [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "rt_cat",
+            catalogId: BASIC_ID,
+            components: [{ id: "root", component: "Text", text: "Hi", catalogId: STD_ID }],
+          },
+        },
+      ],
+    },
+    {
+      name: "bare_metadata",
+      surfaceId: "rt_meta",
+      input: [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "rt_meta",
+            catalogId: BASIC_ID,
+            components: [
+              { id: "root", component: "Text", text: "Hi", metadata: { extensions: { vendor_x: 1 } } },
+            ],
+          },
+        },
+      ],
+    },
+  ];
+
+  for (const form of legacyForms) {
+    runCase(`hostless.surface_runtime.rejects_${form.name}_before_mount`, () => {
+      const { runtime, hostless, diagnostics } = makeSession();
+      const res = hostless.process(form.input);
+      assert(!res.ok && !res.admitted, `${form.name}: expected rejection before mount`);
+      assert(runtime.surface(form.surfaceId) === undefined, `${form.name}: surface must not mount on SurfaceRuntime`);
+      assert(
+        diagnostics.some((d) => d.kind === "a2ui_error" && d.code === "schema_invalid"),
+        `${form.name}: expected schema_invalid diagnostic`,
+      );
+      parityLog.push(`hlrt:${form.name}=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+    });
+  }
+
+  runCase("hostless.surface_runtime.mounts_canonical_v1_0_surface", () => {
+    const { runtime, hostless } = makeSession();
+    const res = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "rt_ok",
+          catalogId: BASIC_ID,
+          components: [
+            { id: "root", component: "Column", children: ["t1"] },
+            {
+              id: "t1",
+              component: "Text",
+              "@catalogId": STD_ID,
+              text: "Hello hostless",
+              "@accessibility": { label: "Greeting" },
+              "@metadata": { extensions: { vendor_ok: true } },
+            },
+          ],
+        },
+      },
+    ]);
+    assert(res.ok && res.admitted, `canonical v1.0 failed: ${JSON.stringify(res)}`);
+    assert(res.runtimeErrors.length === 0, `unexpected runtimeErrors: ${JSON.stringify(res.runtimeErrors)}`);
+    assert(runtime.surface("rt_ok") !== undefined, "canonical v1.0 surface should mount on SurfaceRuntime");
+    parityLog.push("hlrt:canonical_mount=>ok");
+  });
+
+  const passed = results.filter((r) => r.passed).length;
+  const failed = results.length - passed;
+  return {
+    runtime: runtimeLabel,
+    passed,
+    failed,
+    results,
+    parityFingerprint: parityLog.join("|"),
+  };
+}

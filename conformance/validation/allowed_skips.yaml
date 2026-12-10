@@ -1,0 +1,23 @@
+# Allowed skips for the gen-ui UI-free Host validation conformance harness (ADR-068 O2 (c)).
+# Follows upstream a2ui-project/a2ui@5086aa3 conformance/allowed_skips.yaml schema.
+# Every v1.0 validation case in core/common_types.yaml, core/validator_v1_0.yaml (50/50) and
+# core/message_processor_v1_0.yaml (79/79) executes against src/host/admission/.
+gen-ui-host-validation:
+  - suites:
+      - core/common_types.yaml
+    protocolVersions: [v0.9, v0.9.1]
+    why: gen-ui implements A2UI v1.0 only (ADR-068 D3/D4); pre-1.0 protocol versions are out of scope.
+  - suites:
+      - core/common_types.yaml
+    cases:
+      - test_v10_common_types_schema_matches_specification
+    why: gen-ui interprets the A2UI v1.0 common_types definitions directly rather than generating common_types.json from model classes.
+  - suites:
+      - core/message_processor_v1_0.yaml
+    cases:
+      - test_v10_get_renderer_capabilities
+      - test_v10_get_renderer_capabilities_inline_catalogs
+      - test_v10_get_renderer_data_model_includes_surface_without_default
+      - test_v10_get_renderer_data_model_excludes_surface_without_default_from_v09
+      - test_v10_get_renderer_data_model_filters_by_surface_protocol_version
+    why: Renderer capability and data-model request serialization belong to the renderer runtime, not the UI-free Host validation entry.

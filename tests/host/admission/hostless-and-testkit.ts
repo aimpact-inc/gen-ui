@@ -1,0 +1,376 @@
+import {
+  createHostlessRuntime,
+  HostlessAdmission,
+  type CatalogDefinition,
+  type HostlessDiagnostic,
+  type HostlessRuntimeTarget,
+} from "../../../src/host/index.ts";
+import {
+  assertCatalogRegistration,
+  checkCatalogRegistration,
+} from "../../../testkit/registration.ts";
+import type { SuiteReport, TestCaseResult } from "./admission-suite.ts";
+
+export interface HostlessAndTestkitFixtures {
+  readonly basicCatalog: CatalogDefinition;
+  readonly standardCatalog: CatalogDefinition;
+  readonly finUiCatalog: CatalogDefinition;
+  readonly baziUiCatalog: CatalogDefinition;
+  readonly testkitValidCatalog: CatalogDefinition;
+}
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function createSpyTarget(): {
+  readonly target: HostlessRuntimeTarget;
+  readonly calls: unknown[][];
+} {
+  const calls: unknown[][] = [];
+  return {
+    calls,
+    target: {
+      process(messages: readonly unknown[]) {
+        calls.push([...messages]);
+        return [];
+      },
+    },
+  };
+}
+
+/**
+ * UI-free suite for `src/host/hostless.ts` and `testkit/registration.ts`.
+ * Runs identically across Node, Bun, and `workerd` (no `@a2ui/web_core`, NSH, or Node imports).
+ */
+export function runHostlessAndTestkitSuite(
+  runtime: string,
+  fixtures: HostlessAndTestkitFixtures,
+): SuiteReport {
+  const results: TestCaseResult[] = [];
+  const parityLog: string[] = [];
+
+  function runCase(name: string, fn: () => void): void {
+    try {
+      fn();
+      results.push({ name, passed: true });
+    } catch (err) {
+      results.push({
+        name,
+        passed: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  const BASIC_ID = fixtures.basicCatalog.catalogId;
+  const STD_ID = fixtures.standardCatalog.catalogId;
+
+  function makeHostless() {
+    const diagnostics: HostlessDiagnostic[] = [];
+    const spy = createSpyTarget();
+    const wrapped = createHostlessRuntime(spy.target, {
+      catalogs: [fixtures.basicCatalog, fixtures.standardCatalog],
+      diagnostics: (d) => diagnostics.push(d),
+    });
+    return { wrapped, spy, diagnostics };
+  }
+
+  runCase("hostless.rejects_messages_wrapper_before_mount", () => {
+    const { wrapped, spy, diagnostics } = makeHostless();
+    const res = wrapped.process({
+      messages: [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "s_wrap",
+            catalogId: BASIC_ID,
+            components: [{ id: "root", component: "Text", text: "Hello" }],
+          },
+        },
+      ],
+    });
+    assert(!res.ok && !res.admitted, "wrapper must be rejected");
+    assert(spy.calls.length === 0, "target.process must not be called on rejection");
+    assert(diagnostics.length > 0 && diagnostics[0]!.code === "schema_invalid", "expected schema_invalid diagnostic");
+    parityLog.push(`hl:wrapper=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+  });
+
+  runCase("hostless.rejects_nested_arrays_before_mount", () => {
+    const { wrapped, spy } = makeHostless();
+    const res = wrapped.process([
+      [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "s_nested",
+            catalogId: BASIC_ID,
+            components: [{ id: "root", component: "Text", text: "Hello" }],
+          },
+        },
+      ],
+    ]);
+    assert(!res.ok && !res.admitted, "nested array must be rejected");
+    assert(spy.calls.length === 0, "target.process must not be called on nested array");
+    parityLog.push(`hl:nested_array=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+  });
+
+  runCase("hostless.rejects_non_1_0_versions_before_mount", () => {
+    for (const badVer of ["v0.9", "v0.9.1", "0.8", undefined]) {
+      const { wrapped, spy } = makeHostless();
+      const msg: Record<string, unknown> = {
+        createSurface: {
+          surfaceId: "s_ver",
+          catalogId: BASIC_ID,
+          components: [{ id: "root", component: "Text", text: "Hello" }],
+        },
+      };
+      if (badVer !== undefined) msg.version = badVer;
+      const res = wrapped.process([msg]);
+      assert(!res.ok && !res.admitted, `version ${String(badVer)} must be rejected`);
+      assert(spy.calls.length === 0, `target.process must not be called for version ${String(badVer)}`);
+      parityLog.push(`hl:ver_${String(badVer)}=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+    }
+  });
+
+  runCase("hostless.rejects_bare_accessibility_before_mount", () => {
+    const { wrapped, spy } = makeHostless();
+    const res = wrapped.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_a11y",
+          catalogId: BASIC_ID,
+          components: [{ id: "root", component: "Text", text: "Hello", accessibility: { label: "Greeting" } }],
+        },
+      },
+    ]);
+    assert(!res.ok && !res.admitted, "bare accessibility must be rejected");
+    assert(spy.calls.length === 0, "target.process must not be called on bare accessibility");
+    parityLog.push(`hl:bare_a11y=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+  });
+
+  runCase("hostless.rejects_bare_checks_before_mount", () => {
+    const { wrapped, spy } = makeHostless();
+    const res = wrapped.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_checks",
+          catalogId: BASIC_ID,
+          components: [
+            {
+              id: "root",
+              component: "TextField",
+              label: "Name",
+              value: { "@path": "/name" },
+              checks: [{ condition: { "@call": "required", args: { value: { "@path": "/name" } } }, message: "Required" }],
+            },
+          ],
+        },
+      },
+    ]);
+    assert(!res.ok && !res.admitted, "bare checks must be rejected");
+    assert(spy.calls.length === 0, "target.process must not be called on bare checks");
+    parityLog.push(`hl:bare_checks=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+  });
+
+  runCase("hostless.rejects_bare_catalogId_before_mount", () => {
+    const { wrapped, spy } = makeHostless();
+    const res = wrapped.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_cat",
+          catalogId: BASIC_ID,
+          components: [{ id: "root", component: "Text", text: "Hello", catalogId: STD_ID }],
+        },
+      },
+    ]);
+    assert(!res.ok && !res.admitted, "bare catalogId must be rejected");
+    assert(spy.calls.length === 0, "target.process must not be called on bare catalogId");
+    parityLog.push(`hl:bare_catalogId=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+  });
+
+  runCase("hostless.rejects_bare_metadata_before_mount", () => {
+    const { wrapped, spy } = makeHostless();
+    const res = wrapped.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_meta",
+          catalogId: BASIC_ID,
+          components: [
+            { id: "root", component: "Text", text: "Hello", metadata: { extensions: { vendor_tag: "v1" } } },
+          ],
+        },
+      },
+    ]);
+    assert(!res.ok && !res.admitted, "bare metadata must be rejected");
+    assert(spy.calls.length === 0, "target.process must not be called on bare metadata");
+    parityLog.push(`hl:bare_metadata=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+  });
+
+  runCase("hostless.atomic_rollback_and_canonical_v1_mount", () => {
+    const { wrapped, spy } = makeHostless();
+    // Batch fails on message 1: validator must roll back message 0's createSurface too.
+    const failedBatch = wrapped.process([
+      { version: "1.0", createSurface: { surfaceId: "s_atomic", catalogId: BASIC_ID } },
+      {
+        version: "1.0",
+        updateComponents: {
+          surfaceId: "s_atomic",
+          components: [{ id: "root", component: "Text", text: "Bad", accessibility: { label: "Bad" } }],
+        },
+      },
+    ]);
+    assert(!failedBatch.ok && spy.calls.length === 0, "mixed valid+invalid batch must reject whole before mount");
+    assert(!wrapped.admission.hasSurface("s_atomic"), "failed batch must roll back surface creation");
+
+    // Subsequent canonical v1.0 batch for the same surfaceId succeeds cleanly.
+    const okBatch = wrapped.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "s_atomic",
+          catalogId: BASIC_ID,
+          components: [
+            { id: "root", component: "Column", children: ["t1", "tf1"] },
+            {
+              id: "t1",
+              component: "Text",
+              "@catalogId": STD_ID,
+              text: "Canonical v1.0",
+              "@accessibility": { label: "Greeting" },
+              "@metadata": { extensions: { vendor_ok: true } },
+            },
+            {
+              id: "tf1",
+              component: "TextField",
+              label: "Name",
+              value: { "@path": "/name" },
+              "@checks": [{ condition: { "@call": "required", args: { value: { "@path": "/name" } } }, message: "Required" }],
+            },
+          ],
+        },
+      },
+    ]);
+    assert(okBatch.ok && okBatch.admitted, `canonical v1.0 batch failed: ${JSON.stringify(okBatch)}`);
+    assert(spy.calls.length === 1, "canonical v1.0 batch must forward to target.process");
+    assert(wrapped.admission.hasSurface("s_atomic"), "admitted surface must be tracked");
+    parityLog.push("hl:atomic_and_canonical=>ok");
+
+    // HostlessAdmission constructor rejects non-v1.0 catalog definition fail-closed.
+    let threw = false;
+    try {
+      new HostlessAdmission({ catalogs: [{ catalogId: "bad/v09", protocolVersion: "0.9", components: {} }] });
+    } catch {
+      threw = true;
+    }
+    assert(threw, "HostlessAdmission must fail closed on non-1.0 catalog definition");
+  });
+
+  runCase("testkit.registration.accepts_valid_catalogs_and_rejects_broken_d31", () => {
+    for (const [label, doc] of [
+      ["standard", fixtures.standardCatalog],
+      ["testkit-valid", fixtures.testkitValidCatalog],
+      ["fin-ui", fixtures.finUiCatalog],
+      ["bazi-ui", fixtures.baziUiCatalog],
+    ] as const) {
+      const findings = checkCatalogRegistration(doc);
+      assert(findings.length === 0, `checkCatalogRegistration(${label}) failed: ${JSON.stringify(findings)}`);
+      const reg = assertCatalogRegistration(doc);
+      assert(reg.catalogId === doc.catalogId, `assertCatalogRegistration(${label}) returned wrong catalogId`);
+      parityLog.push(`tk:${label}=>ok`);
+    }
+
+    const brokenCases: readonly {
+      readonly label: string;
+      readonly expectedCode: string;
+      readonly catalog: unknown;
+    }[] = [
+      {
+        label: "numeric_prop",
+        expectedCode: "registration_numeric_prop",
+        catalog: {
+          catalogId: "example.org/broken-num/v1",
+          protocolVersion: "1.0",
+          components: {
+            Bad: {
+              type: "object",
+              metadata: { extensions: { com_aimpact_genui: { hostBound: true, dataProp: "snapshot", evidence: ["/v"], citable: true } } },
+              properties: { component: { const: "Bad" }, snapshot: { $ref: "common_types.json#/$defs/DataBinding" }, price: { type: "number" } },
+              required: ["component", "snapshot"],
+            },
+          },
+        },
+      },
+      {
+        label: "plain_textFormat",
+        expectedCode: "registration_declaration",
+        catalog: {
+          catalogId: "example.org/broken-plain/v1",
+          protocolVersion: "1.0",
+          components: {
+            Bad: {
+              type: "object",
+              metadata: { extensions: { com_aimpact_genui: { textFormat: { text: "plain" } } } },
+              properties: { component: { const: "Bad" }, text: { type: "string" } },
+              required: ["component", "text"],
+            },
+          },
+        },
+      },
+      {
+        label: "writer_function",
+        expectedCode: "data_model_write",
+        catalog: {
+          catalogId: "example.org/broken-writer/v1",
+          protocolVersion: "1.0",
+          components: {},
+          functions: {
+            updateDataModel: {
+              type: "object",
+              returnType: "void",
+              properties: { "@call": { const: "updateDataModel" } },
+              required: ["@call"],
+            },
+          },
+        },
+      },
+      {
+        label: "unsupported_format",
+        expectedCode: "schema_invalid",
+        catalog: {
+          catalogId: "example.org/broken-format/v1",
+          protocolVersion: "1.0",
+          components: {
+            Bad: {
+              type: "object",
+              properties: { component: { const: "Bad" }, id: { type: "string", format: "uuid" } },
+              required: ["component"],
+            },
+          },
+        },
+      },
+    ];
+
+    for (const c of brokenCases) {
+      const findings = checkCatalogRegistration(c.catalog);
+      assert(findings.length > 0, `checkCatalogRegistration(${c.label}) should fail`);
+      const hit = findings.find((f) => f.code === c.expectedCode && f.check === "registration");
+      assert(hit !== undefined, `checkCatalogRegistration(${c.label}) expected ${c.expectedCode}, got ${JSON.stringify(findings)}`);
+      parityLog.push(`tk:${c.label}=>${hit.code}@${hit.pointer}`);
+    }
+  });
+
+  const passed = results.filter((r) => r.passed).length;
+  const failed = results.length - passed;
+  return {
+    runtime,
+    passed,
+    failed,
+    results,
+    parityFingerprint: parityLog.join("|"),
+  };
+}

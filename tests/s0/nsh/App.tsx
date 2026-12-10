@@ -20,12 +20,12 @@ import {
   type BaziPaipanSelectionSnapshot,
 } from "../../../fixtures/catalogs/bazi-ui/snapshot.ts";
 import {
-  HostSurfaceItem,
   registerCatalog,
   type CatalogDefinition,
-  type DomainComponentAdapter,
   type RegisteredCatalog,
-} from "../../../spike/host/index.ts";
+} from "../../../src/host/index.ts";
+import { HostSurfaceItem } from "../../../spike/host/report.ts";
+import type { DomainComponentAdapter } from "../../../spike/host/types.ts";
 import {
   CatalogRegistry,
   GenUiItem,

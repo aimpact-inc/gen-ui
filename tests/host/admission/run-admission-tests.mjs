@@ -6,6 +6,8 @@ import { ensureAllUpstreams, REPO_ROOT } from "../../s0/setup-upstream.mjs";
 import { runAdmissionSuite } from "./admission-suite.ts";
 import { runUpstreamConformanceSuite } from "./upstream-conformance.ts";
 import { runDifferentialWebCoreSuite } from "./differential-webcore.ts";
+import { runHostlessAndTestkitSuite } from "./hostless-and-testkit.ts";
+import { runHostlessSurfaceRuntimeSuite } from "./hostless-runtime.ts";
 
 const runtime =
   typeof globalThis.Bun !== "undefined"
@@ -18,6 +20,8 @@ const loadYaml = (p) => YAML.parse(readFileSync(p, "utf8"));
 
 const comAimpactGenuiSchema = loadJson(resolve(REPO_ROOT, "schemas/com_aimpact_genui.json"));
 const standardCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/standard/catalog.json"));
+const publishedStandardCatalog = loadJson(resolve(REPO_ROOT, "catalogs/standard/catalog.json"));
+const testkitValidCatalog = loadJson(resolve(REPO_ROOT, "testkit/fixtures/valid.catalog.json"));
 const finUiCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/fin-ui/catalog.json"));
 const baziUiCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/bazi-ui/catalog.json"));
 const basicCatalog = loadJson(resolve(upstreams.a2ui, "catalogs/basic/v1/catalog.json"));
@@ -67,7 +71,26 @@ const differentialReport = runDifferentialWebCoreSuite(runtime, {
   baziUiCatalog,
 });
 
-const allReports = [admissionReport, conformanceReport, differentialReport];
+const hostlessTestkitReport = runHostlessAndTestkitSuite(runtime, {
+  basicCatalog,
+  standardCatalog: publishedStandardCatalog,
+  finUiCatalog,
+  baziUiCatalog,
+  testkitValidCatalog,
+});
+
+const hostlessRuntimeReport = runHostlessSurfaceRuntimeSuite(runtime, {
+  basicCatalog,
+  standardCatalog: publishedStandardCatalog,
+});
+
+const allReports = [
+  admissionReport,
+  conformanceReport,
+  differentialReport,
+  hostlessTestkitReport,
+  hostlessRuntimeReport,
+];
 let totalPassed = 0;
 let totalFailed = 0;
 
@@ -90,9 +113,15 @@ console.log(
 console.log(
   `[${runtime}] Differential vs @a2ui/web_core@0.17.0: ${differentialReport.passed} passed, ${differentialReport.failed} failed`,
 );
+console.log(
+  `[${runtime}] Hostless + Registration Testkit (UI-free): ${hostlessTestkitReport.passed} passed, ${hostlessTestkitReport.failed} failed`,
+);
+console.log(
+  `[${runtime}] Hostless + SurfaceRuntime Integration: ${hostlessRuntimeReport.passed} passed, ${hostlessRuntimeReport.failed} failed`,
+);
 console.log(`[${runtime}] Total: ${totalPassed} passed, ${totalFailed} failed`);
 console.log(
-  `[${runtime}] ParityFingerprint: ${admissionReport.parityFingerprint}||${conformanceReport.parityFingerprint}`,
+  `[${runtime}] ParityFingerprint: ${admissionReport.parityFingerprint}||${conformanceReport.parityFingerprint}||${hostlessTestkitReport.parityFingerprint}`,
 );
 
 if (totalFailed > 0) {

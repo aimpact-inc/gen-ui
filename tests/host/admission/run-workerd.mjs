@@ -6,6 +6,7 @@ import YAML from "yaml";
 import { ensureAllUpstreams, REPO_ROOT } from "../../s0/setup-upstream.mjs";
 import { runAdmissionSuite } from "./admission-suite.ts";
 import { runUpstreamConformanceSuite } from "./upstream-conformance.ts";
+import { runHostlessAndTestkitSuite } from "./hostless-and-testkit.ts";
 
 const upstreams = ensureAllUpstreams();
 const loadJson = (p) => JSON.parse(readFileSync(p, "utf8"));
@@ -13,6 +14,8 @@ const loadYaml = (p) => YAML.parse(readFileSync(p, "utf8"));
 
 const comAimpactGenuiSchema = loadJson(resolve(REPO_ROOT, "schemas/com_aimpact_genui.json"));
 const standardCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/standard/catalog.json"));
+const publishedStandardCatalog = loadJson(resolve(REPO_ROOT, "catalogs/standard/catalog.json"));
+const testkitValidCatalog = loadJson(resolve(REPO_ROOT, "testkit/fixtures/valid.catalog.json"));
 const finUiCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/fin-ui/catalog.json"));
 const baziUiCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/bazi-ui/catalog.json"));
 const basicCatalog = loadJson(resolve(upstreams.a2ui, "catalogs/basic/v1/catalog.json"));
@@ -100,6 +103,13 @@ writeFileSync(
       messageProcessorCases,
       catalogsByRelPath,
     },
+    hostlessTestkit: {
+      basicCatalog,
+      standardCatalog: publishedStandardCatalog,
+      finUiCatalog,
+      baziUiCatalog,
+      testkitValidCatalog,
+    },
   }),
 );
 
@@ -108,6 +118,7 @@ import fixtures from "./fixtures.json";
 import * as hostEntry from "./host-entry.mjs";
 import { runAdmissionSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/admission/admission-suite.ts"))};
 import { runUpstreamConformanceSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/admission/upstream-conformance.ts"))};
+import { runHostlessAndTestkitSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/admission/hostless-and-testkit.ts"))};
 
 export default {
   async test() {
@@ -119,25 +130,41 @@ export default {
       throw new Error("workerd runtime did not block dynamic code generation");
     }
 
-    if (typeof hostEntry.registerCatalog !== "function" || typeof hostEntry.admitModelSubmission !== "function") {
+    if (
+      typeof hostEntry.registerCatalog !== "function" ||
+      typeof hostEntry.admitModelSubmission !== "function" ||
+      typeof hostEntry.HostlessAdmission !== "function" ||
+      typeof hostEntry.createHostlessRuntime !== "function"
+    ) {
       throw new Error("Bundled host-entry.mjs missing expected public exports");
     }
 
     const admissionReport = await runAdmissionSuite("workerd", fixtures.admission);
     const conformanceReport = runUpstreamConformanceSuite("workerd", fixtures.conformance);
+    const hostlessTestkitReport = runHostlessAndTestkitSuite("workerd", fixtures.hostlessTestkit);
 
-    for (const r of [...admissionReport.results, ...conformanceReport.results]) {
+    for (const r of [...admissionReport.results, ...conformanceReport.results, ...hostlessTestkitReport.results]) {
       if (!r.passed) {
         console.log("[workerd] FAIL", r.name, r.error ?? "");
       }
     }
     console.log("[workerd] Admission:", admissionReport.passed, "passed,", admissionReport.failed, "failed");
     console.log("[workerd] Upstream Conformance:", conformanceReport.passed, "passed,", conformanceReport.failed, "failed");
-    console.log("WORKERD_PARITY:" + admissionReport.parityFingerprint + "||" + conformanceReport.parityFingerprint);
+    console.log("[workerd] Hostless + Testkit:", hostlessTestkitReport.passed, "passed,", hostlessTestkitReport.failed, "failed");
+    console.log(
+      "WORKERD_PARITY:" +
+        admissionReport.parityFingerprint +
+        "||" +
+        conformanceReport.parityFingerprint +
+        "||" +
+        hostlessTestkitReport.parityFingerprint
+    );
 
-    if (admissionReport.failed > 0 || conformanceReport.failed > 0) {
+    if (admissionReport.failed > 0 || conformanceReport.failed > 0 || hostlessTestkitReport.failed > 0) {
       throw new Error(
-        "workerd host admission suite had " + (admissionReport.failed + conformanceReport.failed) + " failures"
+        "workerd host admission suite had " +
+          (admissionReport.failed + conformanceReport.failed + hostlessTestkitReport.failed) +
+          " failures"
       );
     }
   }
@@ -201,7 +228,14 @@ const nodeConformance = runUpstreamConformanceSuite(`node@${process.version}`, {
   messageProcessorCases,
   catalogsByRelPath,
 });
-const nodeParity = `${nodeAdmission.parityFingerprint}||${nodeConformance.parityFingerprint}`;
+const nodeHostlessTestkit = runHostlessAndTestkitSuite(`node@${process.version}`, {
+  basicCatalog,
+  standardCatalog: publishedStandardCatalog,
+  finUiCatalog,
+  baziUiCatalog,
+  testkitValidCatalog,
+});
+const nodeParity = `${nodeAdmission.parityFingerprint}||${nodeConformance.parityFingerprint}||${nodeHostlessTestkit.parityFingerprint}`;
 
 const parityMatch = output.match(/^WORKERD_PARITY:(.*)$/m);
 if (!parityMatch) {
@@ -213,5 +247,5 @@ if (parityMatch[1] !== nodeParity) {
   );
 }
 console.log(
-  `[workerd] Cross-runtime parity with Node verified: ${nodeAdmission.passed + nodeConformance.passed} cases passed, 0 failed`,
+  `[workerd] Cross-runtime parity with Node verified: ${nodeAdmission.passed + nodeConformance.passed + nodeHostlessTestkit.passed} cases passed, 0 failed`,
 );

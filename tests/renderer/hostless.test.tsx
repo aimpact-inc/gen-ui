@@ -1,0 +1,199 @@
+import { describe, expect, test } from "nsh/test";
+import basicCatalogJson from "../../node_modules/.gen-ui-upstream/a2ui/catalogs/basic/v1/catalog.json";
+import standardCatalogJson from "../../catalogs/standard/catalog.json";
+import {
+  createHostlessRuntime,
+  type CatalogDefinition,
+} from "../../src/host/index.ts";
+import {
+  CatalogRegistry,
+  SurfaceRuntime,
+  type ComponentImplementation,
+  type RendererDiagnostic,
+} from "../../src/index.ts";
+
+const stub: ComponentImplementation = { render: () => null as never };
+
+function makeHostlessSession() {
+  const catalogs = [
+    basicCatalogJson as unknown as CatalogDefinition,
+    standardCatalogJson as unknown as CatalogDefinition,
+  ];
+  const registry = new CatalogRegistry();
+  for (const def of catalogs) {
+    const components = Object.fromEntries(
+      Object.keys(def.components ?? {}).map((name) => [name, stub]),
+    );
+    registry.register({ definition: def as never, components });
+  }
+  const diagnostics: RendererDiagnostic[] = [];
+  const runtime = new SurfaceRuntime({
+    registry,
+    profile: false,
+    diagnostics: (d) => diagnostics.push(d),
+  });
+  const hostless = createHostlessRuntime(runtime, {
+    catalogs,
+    diagnostics: (d) => diagnostics.push(d),
+  });
+  return { runtime, hostless, diagnostics };
+}
+
+const BASIC_ID = basicCatalogJson.catalogId;
+const STD_ID = standardCatalogJson.catalogId;
+
+describe("hostless pre-mount A2UI v1.0 admission through the public renderer entry", () => {
+  test("rejects a {messages} wrapper before mount", () => {
+    const { runtime, hostless, diagnostics } = makeHostlessSession();
+    const res = hostless.process({
+      messages: [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "hl_wrap",
+            catalogId: BASIC_ID,
+            components: [{ id: "root", component: "Text", text: "Wrapped" }],
+          },
+        },
+      ],
+    });
+    expect(res.ok).toBe(false);
+    expect(runtime.surface("hl_wrap")).toBeUndefined();
+    expect(diagnostics.some((d) => d.kind === "a2ui_error" && d.code === "schema_invalid")).toBe(true);
+  });
+
+  test("rejects nested message arrays before mount", () => {
+    const { runtime, hostless } = makeHostlessSession();
+    const res = hostless.process([
+      [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "hl_nested",
+            catalogId: BASIC_ID,
+            components: [{ id: "root", component: "Text", text: "Nested" }],
+          },
+        },
+      ],
+    ]);
+    expect(res.ok).toBe(false);
+    expect(runtime.surface("hl_nested")).toBeUndefined();
+  });
+
+  test("rejects non-1.0 protocol versions before mount", () => {
+    const { runtime, hostless } = makeHostlessSession();
+    const res = hostless.process([
+      {
+        version: "v0.9",
+        createSurface: {
+          surfaceId: "hl_v09",
+          catalogId: BASIC_ID,
+          components: [{ id: "root", component: "Text", text: "Legacy" }],
+        },
+      },
+    ]);
+    expect(res.ok).toBe(false);
+    expect(runtime.surface("hl_v09")).toBeUndefined();
+  });
+
+  test("rejects bare accessibility mixin before mount", () => {
+    const { runtime, hostless } = makeHostlessSession();
+    const res = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "hl_a11y",
+          catalogId: BASIC_ID,
+          components: [{ id: "root", component: "Text", text: "Hi", accessibility: { label: "Greeting" } }],
+        },
+      },
+    ]);
+    expect(res.ok).toBe(false);
+    expect(runtime.surface("hl_a11y")).toBeUndefined();
+  });
+
+  test("rejects bare checks mixin before mount", () => {
+    const { runtime, hostless } = makeHostlessSession();
+    const res = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "hl_checks",
+          catalogId: BASIC_ID,
+          components: [
+            {
+              id: "root",
+              component: "TextField",
+              label: "Name",
+              value: { "@path": "/name" },
+              checks: [{ condition: { "@call": "required", args: { value: { "@path": "/name" } } }, message: "Req" }],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(res.ok).toBe(false);
+    expect(runtime.surface("hl_checks")).toBeUndefined();
+  });
+
+  test("rejects bare catalogId mixin before mount", () => {
+    const { runtime, hostless } = makeHostlessSession();
+    const res = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "hl_cat",
+          catalogId: BASIC_ID,
+          components: [{ id: "root", component: "Text", text: "Hi", catalogId: STD_ID }],
+        },
+      },
+    ]);
+    expect(res.ok).toBe(false);
+    expect(runtime.surface("hl_cat")).toBeUndefined();
+  });
+
+  test("rejects bare metadata mixin before mount", () => {
+    const { runtime, hostless } = makeHostlessSession();
+    const res = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "hl_meta",
+          catalogId: BASIC_ID,
+          components: [
+            { id: "root", component: "Text", text: "Hi", metadata: { extensions: { vendor_tag: "v1" } } },
+          ],
+        },
+      },
+    ]);
+    expect(res.ok).toBe(false);
+    expect(runtime.surface("hl_meta")).toBeUndefined();
+  });
+
+  test("admits and mounts a canonical A2UI v1.0 batch", () => {
+    const { runtime, hostless } = makeHostlessSession();
+    const res = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "hl_ok",
+          catalogId: BASIC_ID,
+          components: [
+            { id: "root", component: "Column", children: ["t1"] },
+            {
+              id: "t1",
+              component: "Text",
+              "@catalogId": STD_ID,
+              text: "Canonical",
+              "@accessibility": { label: "Greeting" },
+              "@metadata": { extensions: { vendor_ok: true } },
+            },
+          ],
+        },
+      },
+    ]);
+    expect(res.ok).toBe(true);
+    expect(res.runtimeErrors).toEqual([]);
+    expect(runtime.surface("hl_ok")).toBeDefined();
+  });
+});

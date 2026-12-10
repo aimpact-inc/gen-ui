@@ -1,29 +1,12 @@
+import type { AdmissionErrorCode as HostAdmissionErrorCode } from "../../src/host/index.ts";
+
 export type AdmissionErrorCode =
-  | "registration_data_prop"
-  | "registration_numeric_prop"
-  | "registration_prop_type"
-  | "registration_declaration"
-  | "binding_shape"
-  | "binding_path"
-  | "binding_template"
-  | "binding_function"
-  | "text_not_string"
-  | "text_rejected"
-  | "accessibility_model_text"
-  | "member_not_allowed"
-  | "data_model_write"
-  | "input_path_outside_ui"
-  | "catalog_not_installed"
-  | "source_untrusted"
-  | "snapshot_invalid"
-  | "identity_immutable"
-  | "schema_invalid"
+  | HostAdmissionErrorCode
   | "presentation_disallowed"
   | "citation_invalid"
   | "evidence_unsupported"
   | "stale_base_rev"
   | "filter_empty_container"
-  | "binding_unavailable"
   | "attempt_limit"
   | "unknown_block"
   | "block_replaced";

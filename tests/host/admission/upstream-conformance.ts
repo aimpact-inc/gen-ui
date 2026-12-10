@@ -249,6 +249,20 @@ function assertExpectedError(
   }
 }
 
+export interface ExecutedCaseManifestRecord {
+  readonly harness: string;
+  readonly suite: string;
+  readonly case: string;
+  readonly status: "passed" | "failed" | "skipped";
+  readonly reason?: string;
+}
+
+export interface UpstreamConformanceReport extends SuiteReport {
+  readonly manifestRecords: readonly ExecutedCaseManifestRecord[];
+}
+
+export const VALIDATION_CONFORMANCE_HARNESS = "gen-ui-host-validation";
+
 /**
  * Executes upstream A2UI v1.0 conformance validation fixtures (`common_types.yaml`,
  * `validator_v1_0.yaml`, and strict v1.0 cases of `message_processor_v1_0.yaml`)
@@ -257,27 +271,60 @@ function assertExpectedError(
 export function runUpstreamConformanceSuite(
   runtime: string,
   fixtures: UpstreamConformanceFixtures,
-): SuiteReport {
+): UpstreamConformanceReport {
   const results: TestCaseResult[] = [];
+  const manifestRecords: ExecutedCaseManifestRecord[] = [];
   const parityLog: string[] = [];
 
-  function runCase(name: string, fn: () => void): void {
+  function runCase(suite: string, caseName: string, fn: () => void): void {
+    const label = `${suite.replace(/^core\//, "")}#${caseName}`;
     try {
       fn();
-      results.push({ name, passed: true });
+      results.push({ name: label, passed: true });
+      manifestRecords.push({
+        harness: VALIDATION_CONFORMANCE_HARNESS,
+        suite,
+        case: caseName,
+        status: "passed",
+      });
     } catch (err) {
       results.push({
-        name,
+        name: label,
         passed: false,
         error: err instanceof Error ? err.message : String(err),
+      });
+      manifestRecords.push({
+        harness: VALIDATION_CONFORMANCE_HARNESS,
+        suite,
+        case: caseName,
+        status: "failed",
       });
     }
   }
 
   // 1. core/common_types.yaml (all v1.0 validate_common_type cases)
   for (const tc of fixtures.commonTypesCases) {
-    if (tc.action !== "validate_common_type" || tc.protocolVersion !== "1.0") continue;
-    runCase(`common_types.yaml#${tc.name}`, () => {
+    if (tc.protocolVersion !== "1.0") {
+      manifestRecords.push({
+        harness: VALIDATION_CONFORMANCE_HARNESS,
+        suite: "core/common_types.yaml",
+        case: tc.name,
+        status: "skipped",
+        reason: `gen-ui implements A2UI v1.0 only (protocolVersion "${String(tc.protocolVersion)}" is out of scope)`,
+      });
+      continue;
+    }
+    if (tc.action !== "validate_common_type") {
+      manifestRecords.push({
+        harness: VALIDATION_CONFORMANCE_HARNESS,
+        suite: "core/common_types.yaml",
+        case: tc.name,
+        status: "skipped",
+        reason: "gen-ui interprets A2UI v1.0 common_types directly rather than generating common_types.json from model classes",
+      });
+      continue;
+    }
+    runCase("core/common_types.yaml", tc.name, () => {
       const defName = tc.definition as CommonTypeName;
       (tc.steps ?? []).forEach((step, idx) => {
         const errs = validateCommonType(defName, step.value);
@@ -303,7 +350,7 @@ export function runUpstreamConformanceSuite(
 
   // 2. core/validator_v1_0.yaml (all 50 cases)
   for (const tc of fixtures.validatorCases) {
-    runCase(`validator_v1_0.yaml#${tc.name}`, () => {
+    runCase("core/validator_v1_0.yaml", tc.name, () => {
       const { catalogs, basicCatalogId } = buildCatalogMap(tc, fixtures.catalogsByRelPath);
       const defaultCfg: ValidationConfig =
         tc.strictMode === false
@@ -339,8 +386,17 @@ export function runUpstreamConformanceSuite(
 
   // 3. core/message_processor_v1_0.yaml (all process_messages & validate cases)
   for (const tc of fixtures.messageProcessorCases) {
-    if (tc.action !== "process_messages" && tc.action !== "validate") continue;
-    runCase(`message_processor_v1_0.yaml#${tc.name}`, () => {
+    if (tc.action !== "process_messages" && tc.action !== "validate") {
+      manifestRecords.push({
+        harness: VALIDATION_CONFORMANCE_HARNESS,
+        suite: "core/message_processor_v1_0.yaml",
+        case: tc.name,
+        status: "skipped",
+        reason: `Renderer action "${tc.action}" belongs to the renderer runtime, not the UI-free Host validation entry`,
+      });
+      continue;
+    }
+    runCase("core/message_processor_v1_0.yaml", tc.name, () => {
       const { catalogs, basicCatalogId } = buildCatalogMap(tc, fixtures.catalogsByRelPath, true);
       const schemaLessInlineCatalogs =
         tc.strictMode === undefined &&
@@ -488,6 +544,7 @@ export function runUpstreamConformanceSuite(
     passed,
     failed,
     results,
+    manifestRecords,
     parityFingerprint: parityLog.join("|"),
   };
 }

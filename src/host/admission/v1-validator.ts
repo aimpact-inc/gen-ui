@@ -732,6 +732,15 @@ export class A2uiV1MessageValidator {
       };
     }
 
+    const saved = new Map<string, SurfaceState>();
+    for (const [id, st] of this.#surfaces.entries()) {
+      saved.set(id, {
+        defaultCatalogId: st.defaultCatalogId,
+        components: new Map(st.components),
+        deleted: st.deleted,
+      });
+    }
+
     const errors: A2uiMessageValidationError[] = [];
 
     for (let idx = 0; idx < messages.length; idx += 1) {
@@ -827,7 +836,12 @@ export class A2uiV1MessageValidator {
       }
     }
 
-    return errors.length > 0 ? { ok: false, errors } : { ok: true };
+    if (errors.length > 0) {
+      this.#surfaces.clear();
+      for (const [id, st] of saved.entries()) this.#surfaces.set(id, st);
+      return { ok: false, errors };
+    }
+    return { ok: true };
   }
 
   #validateCreateSurface(
