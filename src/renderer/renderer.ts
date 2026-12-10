@@ -27,7 +27,6 @@ export type LifecycleEvent =
   | { readonly type: "read"; readonly itemKey: string; readonly projectionRev: number }
   | { readonly type: "createSurface"; readonly itemKey: string; readonly surfaceId: string; readonly rev: number }
   | { readonly type: "deleteSurface"; readonly itemKey: string; readonly surfaceId: string }
-  | { readonly type: "sameRevSkipped"; readonly itemKey: string; readonly rev: number }
   | { readonly type: "staleDropped"; readonly itemKey: string; readonly rev?: number; readonly projectionRev: number }
   | { readonly type: "upgradeRequired"; readonly itemKey: string; readonly reason: string };
 
@@ -114,6 +113,8 @@ export class ItemController {
   #acceptedActions: readonly AcceptedAction[] = [];
   /** Highest projection revision whose read result was applied; reset on unmount. */
   #handledProjectionRev: number | null = null;
+  /** Highest projection revision observed; a completion for an older one is superseded. Reset on unmount. */
+  #latestProjectionRev: number | null = null;
   readonly #inFlight = new Set<number>();
   /** Bumped on unmount so a read that settles afterwards is ignored. */
   #generation = 0;
@@ -137,6 +138,11 @@ export class ItemController {
     return this.#acceptedActions;
   }
 
+  /** Projection revisions whose read has not settled yet. */
+  get readsInFlight(): readonly number[] {
+    return Array.from(this.#inFlight).sort((a, b) => a - b);
+  }
+
   subscribe(listener: () => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -152,6 +158,7 @@ export class ItemController {
       this.#notify();
     }
     const projectionRev = projection.rev;
+    if (this.#latestProjectionRev === null || projectionRev > this.#latestProjectionRev) this.#latestProjectionRev = projectionRev;
     if (this.#mounted && this.#mounted.rev >= projectionRev) return;
     if (this.#handledProjectionRev !== null && this.#handledProjectionRev >= projectionRev) return;
     for (const rev of this.#inFlight) if (rev >= projectionRev) return;
@@ -182,6 +189,7 @@ export class ItemController {
     this.#generation += 1;
     this.#inFlight.clear();
     this.#handledProjectionRev = null;
+    this.#latestProjectionRev = null;
     this.#upgradeRequired = null;
     const mounted = this.#mounted;
     this.#mounted = null;
@@ -195,8 +203,9 @@ export class ItemController {
 
   #apply(result: ReadResult, projectionRev: number): void {
     this.#inFlight.delete(projectionRev);
-    // A completion for a projection older than one already handled is superseded, whatever order reads settle in.
-    if (this.#handledProjectionRev !== null && projectionRev < this.#handledProjectionRev) {
+    // A completion for a projection older than the latest one observed is superseded, whatever order reads settle
+    // in: the read for the latest projection is pending or already applied.
+    if (this.#latestProjectionRev !== null && projectionRev < this.#latestProjectionRev) {
       this.#hooks.emit({ type: "staleDropped", itemKey: this.itemKey, rev: result.kind === "surface" ? result.rev : undefined, projectionRev });
       return;
     }
@@ -208,13 +217,11 @@ export class ItemController {
       this.#notify();
       return;
     }
-    // Older than the projection: dropped without a retry; the next projection advance reads again.
-    if (result.rev < projectionRev || (this.#mounted && result.rev < this.#mounted.rev)) {
+    // Older than the projection (a lagging Host, the mounted rev included): dropped without a retry; the next
+    // projection advance reads again. A read is only issued for a projection newer than the mounted rev, so a
+    // result that passes this check is always newer than the mounted one.
+    if (result.rev < projectionRev) {
       this.#hooks.emit({ type: "staleDropped", itemKey: this.itemKey, rev: result.rev, projectionRev });
-      return;
-    }
-    if (this.#mounted && result.rev === this.#mounted.rev) {
-      this.#hooks.emit({ type: "sameRevSkipped", itemKey: this.itemKey, rev: result.rev });
       return;
     }
 
