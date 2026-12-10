@@ -92,6 +92,17 @@ describe("standard catalog in nsh test (light and dark)", () => {
     expect(app.accessibility("id:a2ui-cat-mt-value")?.value).toBe("125.5");
   });
 
+  test("Row lays its children out in a row, with justify applied", async () => {
+    const app = await openScene("catalog", "light");
+    const row = app.layout("id:a2ui-cat-row")!;
+    const left = app.layout("id:a2ui-cat-row_a")!;
+    const right = app.layout("id:a2ui-cat-row_b")!;
+    expect(right.y).toBe(left.y);
+    expect(left.x).toBe(row.x);
+    // spaceBetween puts the last child at the row's end.
+    expect(right.x + right.width).toBe(row.x + row.width);
+  });
+
   test("visibleWhen follows the FilterBar through the selector", async () => {
     const app = await openScene("catalog", "light");
     expect(app.shows("text:Annual revenue rose 12%.")).toBe(true);

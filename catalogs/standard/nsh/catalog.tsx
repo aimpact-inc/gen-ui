@@ -82,8 +82,7 @@ function stack(direction: "flex-col" | "flex-row"): ComponentImplementation {
     render: (ctx) => {
       const p = () => ctx.props();
       const cls = () => `${direction} gap-2 ${JUSTIFY[text(p().justify) ?? "start"] ?? ""} ${ALIGN[text(p().align) ?? "stretch"] ?? ""}`;
-      void cls;
-      return <Box ctx={ctx} class="flex-col gap-2">{ctx.children(() => nodesIn(p().children))}</Box>;
+      return <Box ctx={ctx} class={cls()}>{ctx.children(() => nodesIn(p().children))}</Box>;
     },
   };
 }
