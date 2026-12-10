@@ -42,6 +42,7 @@ interface AppStateSnapshot {
   outbound: Array<Record<string, unknown>>;
   activeSubscriptions: number;
   surfaceRemoved: boolean;
+  surfaceIds: string[];
   themeAbsent: boolean;
   disposed: Record<string, boolean>;
 }
@@ -378,6 +379,61 @@ async function performNativeUserInput(
   }
 }
 
+interface LegacyRejectionCase {
+  suite: ConformanceCaseReport["suite"];
+  name: string;
+  catalogs: NonNullable<AdapterTestCase["catalogs"]>;
+  strictMode?: boolean;
+  steps: Array<{
+    op: string;
+    messages: Array<Record<string, unknown>>;
+    expectViewTree?: ExpectedViewNode;
+    expectAccessibilityTree?: Record<string, ExpectedAccessibilityNode>;
+  }>;
+}
+
+/** Component mixins whose only v1.0 schema form is `@<key>`, in the order rejection paths are reported. */
+const LEGACY_BARE_MIXINS = ["accessibility", "checks", "catalogId", "metadata"] as const;
+
+function componentsOf(msg: Record<string, unknown>): { op: string; components: Array<Record<string, unknown>> } | null {
+  for (const op of ["createSurface", "updateComponents"]) {
+    const body = msg[op] as { components?: unknown } | undefined;
+    if (body && Array.isArray(body.components)) {
+      return { op, components: body.components as Array<Record<string, unknown>> };
+    }
+  }
+  return null;
+}
+
+function legacyMixinPointers(messages: Array<Record<string, unknown>>): string[] {
+  const pointers: string[] = [];
+  messages.forEach((msg, idx) => {
+    const found = componentsOf(msg);
+    found?.components.forEach((comp, compIdx) => {
+      for (const key of LEGACY_BARE_MIXINS) {
+        if (Object.hasOwn(comp, key)) pointers.push(`/${idx}/${found.op}/components/${compIdx}/${key}`);
+      }
+    });
+  });
+  return pointers;
+}
+
+/** Test oracle only: the canonical v1.0 twin of a legacy fixture, with each bare mixin written as `@<key>`. */
+function canonicalMixinTwin(messages: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return messages.map((msg) => {
+    const found = componentsOf(msg);
+    if (!found) return msg;
+    const components = found.components.map((comp) => {
+      const twin: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(comp)) {
+        twin[(LEGACY_BARE_MIXINS as readonly string[]).includes(key) ? `@${key}` : key] = value;
+      }
+      return twin;
+    });
+    return { ...msg, [found.op]: { ...(msg[found.op] as Record<string, unknown>), components } };
+  });
+}
+
 function emitCaseReport(report: ConformanceCaseReport): void {
   console.log(`CONFORMANCE_CASE_JSON:${JSON.stringify(report)}`);
 }
@@ -386,6 +442,7 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
   const basicCatalogDoc = casesBundle.basicCatalogDoc as Record<string, unknown>;
   const adapterCases = casesBundle.adapterCases as AdapterTestCase[];
   const accessibilityCases = casesBundle.accessibilityCases as AccessibilityTestCase[];
+  const legacyRejectionCases = casesBundle.legacyRejectionCases as LegacyRejectionCase[];
 
   for (const tc of adapterCases) {
     test(`core/adapter_conformance.yaml#${tc.name}`, async () => {
@@ -740,6 +797,122 @@ describe("A2UI v1.0 Native NSH Adapter Conformance", () => {
         emitCaseReport({
           harness: "gen-ui-nsh",
           suite: "core/accessibility.yaml",
+          case: tc.name,
+          status: "failed",
+          error: msg,
+          assertions,
+          unsupportedChecks,
+        });
+        throw err;
+      }
+    });
+  }
+  for (const tc of legacyRejectionCases) {
+    test(`${tc.suite}#${tc.name} (legacy bare mixin rejected)`, async () => {
+      const assertions: AssertionOutcome[] = [];
+      const unsupportedChecks: UnsupportedCheckReport[] = [];
+      try {
+        const app = await open("./App.tsx", {
+          ...VIEWPORT,
+          host: {
+            params: { basicCatalogDoc, extraCatalogs: tc.catalogs, strictMode: tc.strictMode },
+            handlers: { state: () => null },
+          },
+        });
+
+        for (let idx = 0; idx < tc.steps.length; idx += 1) {
+          const step = tc.steps[idx]!;
+          const where = `${tc.name}.step[${idx}]`;
+          if (step.op !== "process_messages") throw new Error(`${where}: unsupported op ${step.op}`);
+          const pointers = legacyMixinPointers(step.messages);
+          if (pointers.length === 0) {
+            throw new Error(`${where}: fixture carries no legacy bare mixin key`);
+          }
+          const fixtureComponentIds = step.messages.flatMap((msg) =>
+            (componentsOf(msg)?.components ?? []).map((comp) => String(comp.id)),
+          );
+
+          // Negative: the legacy batch, flat or in a {messages} wrapper or a nested list, never reaches the processor.
+          const forms: Array<[string, unknown]> = [
+            ["flat", step.messages],
+            ["wrapped", { messages: step.messages }],
+            ["nested", [step.messages]],
+          ];
+          for (const [form, batch] of forms) {
+            await app.host.send("process_messages", batch);
+            await app.wait(0);
+            const state = await fetchState(app);
+            if (state.errors.length === 0 || state.errors.some((e) => e.code !== "VALIDATION_FAILED")) {
+              throw new Error(`${where}.${form}: expected VALIDATION_FAILED rejection, got ${JSON.stringify(state.errors)}`);
+            }
+            if (form === "flat") {
+              const paths = state.errors.map((e) => e.path);
+              if (!deepEqual(paths, pointers)) {
+                throw new Error(`${where}.flat: rejection paths ${JSON.stringify(paths)}, expected ${JSON.stringify(pointers)}`);
+              }
+            }
+            if (state.surfaceIds.length > 0 || state.viewTree !== null || Object.keys(state.mountedNodes).length > 0) {
+              throw new Error(
+                `${where}.${form}: rejected batch reached the processor (surfaces=${JSON.stringify(state.surfaceIds)}, mounted=${Object.keys(state.mountedNodes).length})`,
+              );
+            }
+            for (const compId of fixtureComponentIds) {
+              if (app.layout(`id:a2ui-conf-${compId}`) !== null) {
+                throw new Error(`${where}.${form}: "${compId}" mounted in NSH layout from a rejected batch`);
+              }
+            }
+            assertions.push({
+              kind: `step[${idx}].legacyRejected.${form}`,
+              status: "passed",
+              detail: form === "flat" ? pointers.join(",") : `errors=${state.errors.length}`,
+            });
+          }
+
+          // Positive: the canonical `@` twin mounts and renders the upstream view and accessibility trees natively.
+          await app.host.send("process_messages", canonicalMixinTwin(step.messages));
+          await app.wait(0);
+          const state = await fetchState(app);
+          if (state.errors.length > 0 || state.surfaceIds.length === 0) {
+            throw new Error(`${where}.canonical: expected a mounted surface with no errors, got ${JSON.stringify(state.errors)}`);
+          }
+          if (!step.expectViewTree && !step.expectAccessibilityTree) {
+            throw new Error(`${where}: fixture has no view or accessibility tree to check the canonical twin against`);
+          }
+          if (step.expectViewTree) {
+            assertViewTreeOnNativeApp(app, state.viewTree, step.expectViewTree, "root");
+            assertions.push({ kind: `step[${idx}].canonicalTwin.viewTree`, status: "passed" });
+          }
+          if (step.expectAccessibilityTree) {
+            const checkedAttrs = assertAccessibilityTreeOnNativeApp(
+              app,
+              state,
+              step.expectAccessibilityTree,
+              `${where}.canonical`,
+              idx,
+              unsupportedChecks,
+            );
+            assertions.push({
+              kind: `step[${idx}].canonicalTwin.accessibilityTree`,
+              status: "passed",
+              detail: checkedAttrs.join(","),
+            });
+          }
+        }
+
+        emitCaseReport({
+          harness: "gen-ui-nsh",
+          suite: tc.suite,
+          case: tc.name,
+          status: "passed",
+          assertions,
+          unsupportedChecks,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        assertions.push({ kind: "failure", status: "failed", detail: msg });
+        emitCaseReport({
+          harness: "gen-ui-nsh",
+          suite: tc.suite,
           case: tc.name,
           status: "failed",
           error: msg,

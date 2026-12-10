@@ -140,6 +140,57 @@ describe("ADR-068 D8 S0 NSH Gates (hardened QuickJS)", () => {
     expect(app.texts()).toContain("142.8M");
   });
 
+  test("Gate 4 (Upgrade projection revision): superseded completion is ignored; handled revision not re-read; advanced revision read once", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("check_upgrade_projection_order");
+    // Both completion orders leave projection 2's upgrade state, issue no read for handled projection 2,
+    // and exactly one read when the projection advances to 3.
+    await app.waitFor(
+      "text:UPGRADE_ORDER:" +
+        "reverse:missing=example/projection-2/v1:reads=1,2:advanced=1,2,3|" +
+        "forward:missing=example/projection-2/v1:reads=1,2:advanced=1,2,3",
+    );
+  });
+
+  test("Gate 4 (Keyed siblings): inserting a sibling before a focused input keeps its render key and native focus; repeated references keep distinct keys", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "siblings");
+    await app.waitFor("id:a2ui-sib1-sib_in");
+    await app.type("id:a2ui-sib1-sib_in", "abc");
+    expect(app.value("id:a2ui-sib1-sib_in")).toBe("abc");
+
+    type KeyEntry = { componentId: string; renderKey?: string; viewId: number | null };
+    const readKeys = async (): Promise<KeyEntry[]> => {
+      await app.host.send("report_sibling_keys");
+      const line = app.texts().find((t) => t.startsWith("SIBKEYS:"));
+      expect(line).toBeDefined();
+      const entries = JSON.parse(line!.slice("SIBKEYS:".length)) as KeyEntry[];
+      return entries.sort((a, b) => String(a.renderKey).localeCompare(String(b.renderKey)));
+    };
+
+    const before = await readKeys();
+    expect(before).toHaveLength(3);
+    for (const entry of before) {
+      expect(typeof entry.renderKey === "string" && entry.renderKey.length > 0).toBe(true);
+      expect(typeof entry.viewId).toBe("number");
+    }
+    const tagKeys = before.filter((e) => e.componentId === "tag").map((e) => e.renderKey);
+    expect(tagKeys).toHaveLength(2);
+    expect(tagKeys[0]).not.toBe(tagKeys[1]);
+
+    // Revision 2 inserts a sibling before both tag references and the focused input, without stealing focus.
+    await app.host.send("swap_siblings_rev2");
+    await app.waitFor("text:Inserted banner");
+
+    // Every surviving instance keeps its render key and native view; positions shifted by one.
+    expect(await readKeys()).toEqual(before);
+
+    // Keyboard focus stayed on the input: typing goes straight into it and it never blurred.
+    await app.keyboard.press("x");
+    expect(app.value("id:a2ui-sib1-sib_in")).toBe("abcx");
+    expect(app.shows("text:SIB_REV:2:blurs=0")).toBe(true);
+  });
+
   test("Gate 5 (Upgrade): unknown single domain block renders UpgradeRequired in place while fin-ui sibling renders", async () => {
     const app = await open("./App.tsx", DESKTOP);
     await app.host.send("scene", "upgrade");

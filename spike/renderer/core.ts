@@ -164,8 +164,9 @@ export class SurfaceLifecycleController {
   #surface: SurfaceModel<ComponentApi, FunctionImplementation> | null = null;
   #components: readonly ComponentInstance[] = [];
   #upgradeRequired: Extract<RendererReadEnvelope, { kind: "upgrade_required" }> | null = null;
-  #staleDroppedProjectionRev: number | null = null;
-  #inFlightProjectionRev: number | null = null;
+  // Highest projection revision whose read completion was applied; never decreases while mounted.
+  #handledProjectionRev: number | null = null;
+  readonly #inFlightProjectionRevs = new Set<number>();
 
   constructor(options: SurfaceControllerOptions) {
     this.botId = options.botId;
@@ -208,30 +209,45 @@ export class SurfaceLifecycleController {
   }
 
   /**
-   * Decides whether the renderer should issue a `read()` for `projectionRev`.
-   * Prevents re-read loops when a prior `read()` returned a result older than `projectionRev` (ADR-068 D2).
+   * Decides whether the renderer should issue a `read()` for `projectionRev`: only for a projection newer than
+   * every handled or in-flight one, so a handled revision (mounted, stale-dropped or upgrade_required) is never
+   * re-read and an advanced revision is read once (ADR-068 D2).
    */
   shouldReadForProjection(projectionRev: number): boolean {
     if (this.#mountedRev !== null && this.#mountedRev >= projectionRev) return false;
-    if (this.#staleDroppedProjectionRev === projectionRev) return false;
-    if (this.#inFlightProjectionRev === projectionRev) return false;
+    if (this.#handledProjectionRev !== null && this.#handledProjectionRev >= projectionRev) return false;
+    for (const inFlight of this.#inFlightProjectionRevs) {
+      if (inFlight >= projectionRev) return false;
+    }
     return true;
   }
 
   markReadRequested(projectionRev: number): void {
-    this.#inFlightProjectionRev = projectionRev;
+    this.#inFlightProjectionRevs.add(projectionRev);
   }
 
   get inFlightProjectionRev(): number | null {
-    return this.#inFlightProjectionRev;
+    return this.#inFlightProjectionRevs.size > 0 ? Math.max(...this.#inFlightProjectionRevs) : null;
+  }
+
+  get handledProjectionRev(): number | null {
+    return this.#handledProjectionRev;
   }
 
   applyReadEnvelope(envelope: RendererReadEnvelope, projectionRev: number): boolean {
-    // The read for `projectionRev` has settled; clear the in-flight marker so subsequent polls
-    // rely on `#mountedRev` or `#staleDroppedProjectionRev`, never on a sticky request marker.
-    if (this.#inFlightProjectionRev === projectionRev) {
-      this.#inFlightProjectionRev = null;
+    this.#inFlightProjectionRevs.delete(projectionRev);
+
+    // A completion for a projection older than one already handled is superseded: it must not touch
+    // upgrade state or the mounted surface, whatever order the reads settle in.
+    if (this.#handledProjectionRev !== null && projectionRev < this.#handledProjectionRev) {
+      this.events.push({
+        type: "staleDropped",
+        rev: envelope.kind === "surface" ? envelope.rev : undefined,
+        detail: `superseded projection ${projectionRev} < handled ${this.#handledProjectionRev}`,
+      });
+      return false;
     }
+    this.#handledProjectionRev = projectionRev;
 
     if (envelope.kind === "upgrade_required") {
       this.#upgradeRequired = envelope;
@@ -241,7 +257,6 @@ export class SurfaceLifecycleController {
 
     // Drop results older than the item projection without triggering an immediate re-read loop.
     if (envelope.rev < projectionRev) {
-      this.#staleDroppedProjectionRev = projectionRev;
       this.events.push({
         type: "staleDropped",
         rev: envelope.rev,
@@ -267,7 +282,6 @@ export class SurfaceLifecycleController {
     }
 
     this.#upgradeRequired = null;
-    this.#staleDroppedProjectionRev = null;
 
     const createMsg: A2uiCreateSurfaceMessage = envelope.createSurface;
     const nextSurfaceId = createMsg.createSurface.surfaceId;
@@ -320,8 +334,8 @@ export class SurfaceLifecycleController {
       this.#mountedSurfaceId = null;
       this.#mountedRev = null;
       this.#surface = null;
-      this.#inFlightProjectionRev = null;
-      this.#staleDroppedProjectionRev = null;
+      this.#inFlightProjectionRevs.clear();
+      this.#handledProjectionRev = null;
       const errors = this.processor.processMessagesWithErrors([
         { version: "1.0", deleteSurface: { surfaceId: prevId } } as unknown as ProcessableMessage,
       ]);
