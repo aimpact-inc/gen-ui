@@ -119,6 +119,10 @@ function trimmedLine(line: Line): LineSpan {
   return lineSpan(line, indentOf(line.text), line.text.trimEnd().length);
 }
 
+function appendRange(target: number[], source: readonly number[], from: number, to: number): void {
+  for (let i = from; i < to; i += 1) target.push(source[i]!);
+}
+
 function joinLines(parts: readonly LineSpan[]): Span {
   let text = "";
   const at: number[] = [];
@@ -128,7 +132,7 @@ function joinLines(parts: readonly LineSpan[]): Span {
       at.push(parts[k - 1]!.eol);
     }
     text += part.text;
-    for (const offset of part.at) at.push(offset);
+    appendRange(at, part.at, 0, part.at.length);
   });
   return { text, at };
 }
@@ -234,11 +238,22 @@ function isLiteralLine(line: Line): boolean {
 function fenceEnd(lines: readonly Line[], from: number): number {
   const open = FENCE.exec(lines[from]!.text)!;
   const marker = open[1] ?? open[2]!;
-  const closing = new RegExp(`^ *${marker[0] === "`" ? "`" : "~"}{${marker.length},}[ \\t]*$`);
+  const ch = marker[0]!;
   for (let i = from + 1; i < lines.length; i += 1) {
-    if (closing.test(lines[i]!.text)) return i + 1;
+    if (isClosingFence(lines[i]!.text, ch, marker.length)) return i + 1;
   }
   return lines.length;
+}
+
+function isClosingFence(line: string, ch: string, minLength: number): boolean {
+  let i = 0;
+  while (line[i] === " ") i += 1;
+  const run = runLength(line, i, ch);
+  if (run < minLength) return false;
+  for (let j = i + run; j < line.length; j += 1) {
+    if (line[j] !== " " && line[j] !== "\t") return false;
+  }
+  return true;
 }
 
 /** Lines shown exactly as written in one text node; raw HTML in them is rejected, as no code span exempts it. */
@@ -319,18 +334,22 @@ function indentOf(line: string): number {
 
 // --- inline ---------------------------------------------------------------------------------------------
 
+const MAX_INLINE_DEPTH = 16;
+
 /** An inline node while emphasis is resolved; text and delimiter characters keep their source offsets. */
 type InlineNode =
   | { readonly kind: "text"; readonly text: string; readonly at: readonly number[] }
   | { readonly kind: "code"; readonly code: string }
-  | { readonly kind: "elem"; readonly type: "strong" | "emphasis"; readonly children: InlineNode[] }
+  | { readonly kind: "elem"; readonly type: "strong" | "emphasis"; readonly children: InlineNode[]; readonly depth: number }
   | Delimiter;
 
-/** A `*` or `_` run; `at` holds the offsets of its characters not yet used by a match. */
+/** A `*` or `_` run; `at[start..end)` holds the offsets of its characters not yet used by a match. */
 interface Delimiter {
   readonly kind: "delim";
   readonly ch: "*" | "_";
-  readonly at: number[];
+  readonly at: readonly number[];
+  start: number;
+  end: number;
   /** Length of the run as written, for the rule of three. */
   readonly length: number;
   readonly canOpen: boolean;
@@ -346,9 +365,9 @@ interface Delimiter {
  */
 function parseInline(span: Span, scan: Scan): TextInline[] {
   const nodes = tokenize(span);
-  resolveEmphasis(nodes);
+  resolveEmphasis(nodes, scan);
   checkProjection(scan, nodes);
-  return toTextInlines(nodes);
+  return scan.rejected !== null ? [] : toTextInlines(nodes);
 }
 
 function tokenize(span: Span): InlineNode[] {
@@ -375,14 +394,14 @@ function tokenize(span: Span): InlineNode[] {
         continue;
       }
       text += input.slice(i, i + run);
-      at.push(...span.at.slice(i, i + run));
+      appendRange(at, span.at, i, i + run);
       i += run;
       continue;
     }
     if (ch === "*" || ch === "_") {
       const run = runLength(input, i, ch);
       flush();
-      nodes.push({ kind: "delim", ch, at: span.at.slice(i, i + run), length: run, ...flanking(input, i, run, ch), seq, inert: false });
+      nodes.push({ kind: "delim", ch, at: span.at, start: i, end: i + run, length: run, ...flanking(input, i, run, ch), seq, inert: false });
       seq += 1;
       i += run;
       continue;
@@ -404,7 +423,7 @@ function flanking(input: string, at: number, run: number, ch: "*" | "_"): { canO
   return { canOpen: left && (!right || isPunctuation(before)), canClose: right && (!left || isPunctuation(after)) };
 }
 
-function resolveEmphasis(nodes: InlineNode[]): void {
+function resolveEmphasis(nodes: InlineNode[], scan: Scan): void {
   // Per closer kind, the delimiter `seq` at or below which no opener can match it any more.
   const bottoms = new Map<string, number>();
   let i = 0;
@@ -433,17 +452,37 @@ function resolveEmphasis(nodes: InlineNode[]): void {
       continue;
     }
     const opener = nodes[o] as Delimiter;
-    const use = opener.at.length >= 2 && closer.at.length >= 2 ? 2 : 1;
-    opener.at.splice(opener.at.length - use, use);
-    closer.at.splice(0, use);
-    nodes.splice(o + 1, i - o - 1, { kind: "elem", type: use === 2 ? "strong" : "emphasis", children: nodes.slice(o + 1, i) });
+    const use = opener.end - opener.start >= 2 && closer.end - closer.start >= 2 ? 2 : 1;
+    const depth = maxElemDepth(nodes, o + 1, i) + 1;
+    // Reject before constructing an over-deep elem so every subsequent walk stays bounded by MAX_INLINE_DEPTH.
+    if (depth > MAX_INLINE_DEPTH) {
+      reject(scan, opener.at[opener.end - use]!, INLINE_DEPTH);
+      return;
+    }
+    opener.end -= use;
+    closer.start += use;
+    nodes.splice(o + 1, i - o - 1, {
+      kind: "elem",
+      type: use === 2 ? "strong" : "emphasis",
+      children: nodes.slice(o + 1, i),
+      depth,
+    });
     i = o + 2;
-    if (opener.at.length === 0) {
+    if (opener.start === opener.end) {
       nodes.splice(o, 1);
       i -= 1;
     }
-    if (closer.at.length === 0) nodes.splice(i, 1);
+    if (closer.start === closer.end) nodes.splice(i, 1);
   }
+}
+
+function maxElemDepth(nodes: readonly InlineNode[], from: number, to: number): number {
+  let max = 0;
+  for (let i = from; i < to; i += 1) {
+    const node = nodes[i]!;
+    if (node.kind === "elem" && node.depth > max) max = node.depth;
+  }
+  return max;
 }
 
 function breaksRuleOfThree(opener: Delimiter, closer: Delimiter): boolean {
@@ -463,7 +502,7 @@ function toTextInlines(nodes: readonly InlineNode[]): TextInline[] {
   };
   for (const node of nodes) {
     if (node.kind === "text") text += node.text;
-    else if (node.kind === "delim") text += node.ch.repeat(node.at.length);
+    else if (node.kind === "delim") text += node.ch.repeat(node.end - node.start);
     else {
       flush();
       out.push(node.kind === "code" ? { type: "code", code: node.code } : { type: node.type, content: toTextInlines(node.children) });
@@ -531,6 +570,7 @@ interface Scan {
 
 const RAW_HTML = "Raw HTML is outside the markdown subset and cannot be shown as literal text";
 const ITEM_FENCE = "A code fence inside a list item is outside the markdown subset and cannot be shown as literal text";
+const INLINE_DEPTH = `Inline strong and emphasis nesting deeper than ${MAX_INLINE_DEPTH} is outside the markdown subset and cannot be shown as literal text`;
 
 function reject(scan: Scan, offset: number, message: string): void {
   if (scan.rejected === null || offset < scan.rejected.offset) scan.rejected = { offset, message };
@@ -564,9 +604,12 @@ function checkProjection(scan: Scan, nodes: readonly InlineNode[]): void {
         checkRun(scan, text, at);
         text = "";
         at = [];
+      } else if (node.kind === "text") {
+        text += node.text;
+        appendRange(at, node.at, 0, node.at.length);
       } else {
-        text += node.kind === "text" ? node.text : node.ch.repeat(node.at.length);
-        for (const offset of node.at) at.push(offset);
+        text += node.ch.repeat(node.end - node.start);
+        appendRange(at, node.at, node.start, node.end);
       }
     }
   };
