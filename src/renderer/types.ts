@@ -81,6 +81,8 @@ export type RendererDiagnostic =
   | { readonly kind: "unknown_component"; readonly surfaceId: string; readonly componentId: string; readonly type: string }
   /** A reader write to a Host-owned path while the profile is on; nothing was written. */
   | { readonly kind: "write_blocked"; readonly surfaceId: string; readonly path: string }
+  /** Model text that the text parser rejected at source `offset` of the prop's value; the prop renders nothing. */
+  | { readonly kind: "text_markup"; readonly surfaceId: string; readonly componentId: string; readonly prop: string; readonly offset: number; readonly message: string }
   /** A source call failed. */
   | { readonly kind: "source_error"; readonly operation: "read" | "act" | "retryBlock"; readonly itemKey: string; readonly message: string };
 

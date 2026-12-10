@@ -1,0 +1,107 @@
+import { describe, expect, test } from "nsh/test";
+import { parseModelText, projectPlainText, textFormatOf, type TextFormat } from "../../src/core/text/index.ts";
+
+/** Parses `text`, requires acceptance, and checks that the plain text is the projection of the shown document. */
+function accepted(text: string, format: TextFormat = "markdown-subset") {
+  const parsed = parseModelText(text, format);
+  if (!parsed.ok) throw new Error(`rejected at ${parsed.offset}: ${JSON.stringify(text)}`);
+  expect(projectPlainText(parsed.document)).toBe(parsed.plainText);
+  return parsed;
+}
+
+const rejectedAt = (offset: number) => ({
+  ok: false,
+  code: "text_markup",
+  offset,
+  message: "Raw HTML is outside the markdown subset and cannot be shown as literal text",
+});
+
+const md = (text: string) => parseModelText(text, "markdown-subset");
+
+describe("model-text parser (src/core/text)", () => {
+  test("plain text is one paragraph holding the string unchanged", () => {
+    const parsed = accepted("Net **profit** <b>9</b>", "plain");
+    expect(parsed).toEqual({
+      ok: true,
+      document: { blocks: [{ type: "paragraph", content: [{ type: "text", text: "Net **profit** <b>9</b>" }] }] },
+      plainText: "Net **profit** <b>9</b>",
+    });
+  });
+
+  test("the subset: headings 2-4, strong, emphasis and inline code", () => {
+    const parsed = accepted("## Outlook\n\nRevenue **grew 12%** in *Q3*, see `HK.0700`.");
+    expect(parsed.document.blocks).toEqual([
+      { type: "heading", level: 2, content: [{ type: "text", text: "Outlook" }] },
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Revenue " },
+          { type: "strong", content: [{ type: "text", text: "grew 12%" }] },
+          { type: "text", text: " in " },
+          { type: "emphasis", content: [{ type: "text", text: "Q3" }] },
+          { type: "text", text: ", see " },
+          { type: "code", code: "HK.0700" },
+          { type: "text", text: "." },
+        ],
+      },
+    ]);
+    expect(parsed.plainText).toBe("Outlook\n\nRevenue grew 12% in Q3, see HK.0700.");
+  });
+
+  test("markup outside the subset stays literal text, never dropped", () => {
+    const source = "# H1 [x](http://9.9) ![i](y) <https://a.b> ~~s~~ $9$ [^1] snake_case_name";
+    const parsed = accepted(source);
+    expect(parsed.plainText).toBe(source);
+    expect(parsed.document.blocks).toEqual([{ type: "paragraph", content: [{ type: "text", text: source }] }]);
+  });
+
+  test("raw HTML is rejected with text_markup at its source offset", () => {
+    expect(md("ok <span>9</span>")).toEqual(rejectedAt(3));
+    // A backtick cannot open a code span across paragraphs, so the tag between them is raw HTML.
+    expect(md("Start `\n\n<b>9</b>\n\nend `")).toEqual(rejectedAt(9));
+    expect(md('See <img alt="<3" src="x">')).toEqual(rejectedAt(4));
+    // Emphasis would close at the `*` inside the attribute; the tag is matched against the source, not the slice.
+    expect(md('*<img alt="x* y" src="x">')).toEqual(rejectedAt(1));
+    expect(md('a <img\n\nsrc="x">')).toEqual(rejectedAt(2));
+    // The first identical tag is inside a code span; the offset is the second one's own.
+    expect(md("code `<b>` then <b>")).toEqual(rejectedAt(16));
+  });
+
+  test("rejection offsets map through headings, line breaks, indentation and list markers", () => {
+    expect(md("## <b>9</b>")).toEqual(rejectedAt(3));
+    expect(md("x\r\n  <b>9</b>")).toEqual(rejectedAt(5));
+    expect(md("- a\n  <b>9</b>")).toEqual(rejectedAt(6));
+    expect(md("- a\n  - **<i>9</i>**")).toEqual(rejectedAt(10));
+  });
+
+  test("a less-than sign that is no tag, and a tag inside a code span, stay literal", () => {
+    expect(accepted("a < b and 3 > 2").plainText).toBe("a < b and 3 > 2");
+    expect(accepted("code `<b>` stays").plainText).toBe("code <b> stays");
+    expect(accepted("x <3 y").plainText).toBe("x <3 y");
+  });
+
+  test("lists nest two deep; a deeper marker stays literal; ordered markers are part of the checked text", () => {
+    const parsed = accepted("- a\n  - b\n    - c\n\n7. seven\n8. eight");
+    expect(parsed.document.blocks[0]).toEqual({
+      type: "list",
+      ordered: false,
+      items: [
+        {
+          children: [
+            { type: "paragraph", content: [{ type: "text", text: "a" }] },
+            { type: "list", ordered: false, items: [{ children: [{ type: "paragraph", content: [{ type: "text", text: "b\n- c" }] }] }] },
+          ],
+        },
+      ],
+    });
+    expect(parsed.plainText).toBe("a\n  b\n- c\n\n7. seven\n8. eight");
+  });
+
+  test("textFormatOf reads the catalog declaration and fails closed on an unknown format", () => {
+    const def = (textFormat: unknown) => ({ metadata: { extensions: { com_aimpact_genui: { textFormat } } } });
+    expect(textFormatOf({}, "text")).toBe("plain");
+    expect(textFormatOf(def({ text: "markdown-subset" }), "text")).toBe("markdown-subset");
+    expect(textFormatOf(def({ text: "markdown-subset" }), "title")).toBe("plain");
+    expect(() => textFormatOf(def({ text: "html" }), "text")).toThrow();
+  });
+});

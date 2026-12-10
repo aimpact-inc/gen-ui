@@ -1,5 +1,6 @@
 import { cleanup, signal, View, type JSX } from "nsh";
 import { ResolvedBinding, isComponentNode, peekValue, type ComponentNode } from "@a2ui/web_core";
+import { textFormatOf } from "../../core/text/index.ts";
 import type { CatalogRegistry, VisibilityScope } from "../../registry/index.ts";
 import type { ReaderStateStore } from "../../reader-state/index.ts";
 import type { ComponentContext, NativeAccessibility } from "../component.ts";
@@ -240,6 +241,7 @@ function NodeView(props: { env: Env; node: () => ComponentNode; identity: string
     },
     accessibility: () => canonicalAccessibility(rawProps()),
     ref,
+    textFormat: (prop) => textFormatOf(registered.definition, prop),
     blockStatus: () => {
       env.tick();
       const status = env.runtime.surface(surfaceId())?.dataModel.get(`/status/${componentId}`);
