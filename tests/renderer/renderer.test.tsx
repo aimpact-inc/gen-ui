@@ -4,7 +4,7 @@ const DESKTOP = {
   platform: "macos" as const,
   width: 1100,
   height: 900,
-  host: { handlers: { keys: null, profile: null, o2: null } },
+  host: { handlers: { keys: null, profile: null, o2: null, text_markup: null } },
 };
 
 async function post<T>(app: App, event: string, reply: string, payload?: unknown): Promise<T> {
@@ -169,6 +169,16 @@ describe("A2UI v1.0 NSH renderer: revisions and surface lifecycle (ADR-068 D2)",
     expect(state.blocked).toContain("/status/kpi_blk");
     expect(state.blocked).toContain("/bindings/kpi_main/currency");
     expect(app.texts()).toContain("125.5M");
+  });
+
+  test("model text in a markdown-subset prop renders through TextView; raw HTML renders nothing and is reported", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "rich");
+    await app.waitFor("id:rich-body");
+    expect(app.texts()).toContain("Revenue grew 12% in Q3");
+    expect(app.texts().some((t) => t.includes("99"))).toBe(false);
+    const reported = await post<Array<{ componentId: string; prop: string }>>(app, "text_markup", "text_markup");
+    expect(reported.map((d) => `${d.componentId}.${d.prop}`)).toContain("html.text");
   });
 
   test("O2: rev swap of a 50-component report surface inside the List (20 runs)", async () => {

@@ -15,6 +15,8 @@
     "test:s0:workerd": "node tests/s0/workerd/run-workerd.mjs",
     "test:s0:nsh": "node tests/s0/nsh/run-nsh.mjs",
     "test:s0:conformance": "node tests/s0/conformance/run-conformance.mjs",
+    "test:renderer": "node tests/renderer/run-renderer.mjs",
+    "o2:bundle": "node tests/renderer/o2-bundle.mjs",
     "test:s0": "npm run s0:setup && npm run test:s0:node && npm run test:s0:bun && npm run test:s0:workerd && npm run test:s0:conformance && npm run test:s0:nsh"
   },
   "dependencies": {

@@ -24,7 +24,7 @@ if (manifestFinUiRev !== expectedFinUiRev) {
 }
 
 const nshBin = process.env.NSH_BIN || "nsh";
-execFileSync(nshBin, ["test", "renderer.test.tsx"], {
+execFileSync(nshBin, ["test"], {
   cwd: HERE,
   stdio: "inherit",
 });

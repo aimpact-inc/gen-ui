@@ -100,7 +100,7 @@ jobs:
         run: npm run test:s0:conformance
 
   nsh-test:
-    name: Hardened nsh test (fin-ui + bazi-ui + List/Filter/Lifecycle/Upgrade)
+    name: Hardened nsh test (S0 gates, renderer revisions and lifecycle, O2)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -133,14 +133,22 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             tests/s0/nsh/target
-          key: nsh-s0-linux-v0.9.0-${{ hashFiles('tests/s0/nsh/nsh.json', 'package.json') }}
-          restore-keys: nsh-s0-linux-v0.9.0-
+            tests/renderer/target
+          key: nsh-linux-v0.9.0-${{ hashFiles('tests/s0/nsh/nsh.json', 'tests/renderer/nsh.json', 'package.json') }}
+          restore-keys: nsh-linux-v0.9.0-
       - name: Install dependencies
         run: bun install
       - name: Fetch pinned upstreams (a2ui@5086aa3, bazi@063e941)
         run: npm run s0:setup
       - name: Run hardened nsh test S0 gates
         run: npm run test:s0:nsh
+      - name: Type check the renderer and its tests (nsh check)
+        working-directory: tests/renderer
+        run: nsh check
+      - name: Run renderer revision and lifecycle tests (prints the O2 rev-swap timing)
+        run: npm run test:renderer
+      - name: Measure the O2 release bundle (nsh build --release)
+        run: npm run o2:bundle
 
   s0-gates:
     name: ADR-068 S0 Gates

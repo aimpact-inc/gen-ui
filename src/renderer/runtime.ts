@@ -31,7 +31,7 @@ export interface SurfaceRuntimeOptions {
 interface MountedSurface {
   readonly surface: A2uiSurface;
   resolver: NodeResolver<ComponentApi, FunctionImplementation> | null;
-  readonly subscriptions: readonly { unsubscribe(): void }[];
+  readonly subscriptions: { unsubscribe(): void }[];
 }
 
 /**
@@ -150,16 +150,12 @@ export class SurfaceRuntime {
           message: String(rec.message),
           ...(typeof rec.path === "string" ? { path: rec.path } : {}),
         });
-        this.#notify();
       }),
     );
     if (this.#options.onAction) {
       const onAction = this.#options.onAction;
       subscriptions.push(
-        surface.onAction.subscribe((action) => {
-          onAction(action);
-          this.#notify();
-        }),
+        surface.onAction.subscribe((action) => onAction(action)),
       );
     }
     if (this.#options.profile) this.#guardHostPaths(surface);
@@ -192,8 +188,16 @@ export class SurfaceRuntime {
     }) as typeof dataModel.set;
   }
 
+  /**
+   * The resolver emits surface errors while it is constructed; nothing here may notify views then,
+   * or a view reading `root()` would build a second resolver.
+   */
   #resolverOf(mounted: MountedSurface): NodeResolver<ComponentApi, FunctionImplementation> {
-    mounted.resolver ??= new NodeResolver<ComponentApi, FunctionImplementation>(mounted.surface);
+    if (!mounted.resolver) {
+      mounted.resolver = new NodeResolver<ComponentApi, FunctionImplementation>(mounted.surface);
+      // Data-model writes from functions and agent replies change resolved props too; views re-read on notify.
+      mounted.subscriptions.push(mounted.surface.dataModel.subscribe("/", () => this.#notify()));
+    }
     return mounted.resolver;
   }
 

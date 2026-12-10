@@ -485,7 +485,11 @@ export function standardFixtureComponents(options: TestCatalogOptions): Impls {
   };
 }
 
-/** Wraps an NSH component that takes its data from one prop. */
+/** Wraps an NSH component that takes its data from the resolved props. */
 export function propComponent(render: (props: () => Readonly<Record<string, unknown>>) => JSX.Element): ComponentImplementation {
-  return { render: (ctx) => <Box ctx={ctx}>{render(ctx.props)}</Box> };
+  return propComponentWithContext((ctx) => render(ctx.props));
+}
+
+export function propComponentWithContext(render: (ctx: ComponentContext) => JSX.Element): ComponentImplementation {
+  return { render: (ctx) => <Box ctx={ctx}>{render(ctx)}</Box> };
 }
