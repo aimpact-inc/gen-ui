@@ -9,6 +9,13 @@ import {
   type PropPlan,
 } from "./types.ts";
 
+const COMMON_REF_PREFIX = "common_types.json#/$defs/";
+const COMMON_TYPES = new Set([
+  "ComponentId", "Child", "ChildList", "DynamicString", "DynamicNumber", "DynamicBoolean",
+  "DynamicStringList", "DynamicValue", "AccessibilityAttributes", "CheckRule", "Checkable",
+  "Action", "DataBinding", "FunctionCall",
+]);
+
 /**
  * Compiles an A2UI v1.0 catalog definition once at registration time into O(1) lookup tables
  * for component child references, action props, boolean coercion targets, and functions.
@@ -17,6 +24,7 @@ export function compileCatalog(
   definition: CatalogDefinition,
   functions: readonly FunctionImplementation[],
 ): CompiledCatalog {
+  validateReferences(definition);
   const defs = isPlainObject(definition.$defs) ? definition.$defs : {};
   const components = new Map<string, CompiledComponent>();
 
@@ -180,8 +188,22 @@ function buildPropPlan(
   return undefined;
 }
 
+function validateReferences(node: unknown): void {
+  if (Array.isArray(node)) {
+    for (const item of node) validateReferences(item);
+    return;
+  }
+  if (!isPlainObject(node)) return;
+  const ref = node.$ref;
+  if (typeof ref === "string" && !ref.startsWith("#") && !ref.startsWith("catalog.json#") &&
+    !(ref.startsWith(COMMON_REF_PREFIX) && COMMON_TYPES.has(ref.slice(COMMON_REF_PREFIX.length)))) {
+    throw new Error(`Unsupported external $ref '${ref}': A2UI v1.0 catalogs may reference their own definitions and standard common types.`);
+  }
+  for (const value of Object.values(node)) validateReferences(value);
+}
+
 function isCommonRef(ref: string, defName: string): boolean {
-  return ref.endsWith(`#/$defs/${defName}`) && (ref.includes("common_types.json") || ref.startsWith("#/"));
+  return ref === `${COMMON_REF_PREFIX}${defName}`;
 }
 
 function resolveLocalRef(
@@ -189,11 +211,11 @@ function resolveLocalRef(
   defs: Record<string, unknown>,
   seen: Set<string>,
 ): unknown {
-  if (!ref.startsWith("#/$defs/")) return undefined;
-  const defKey = ref.slice("#/$defs/".length);
+  const localRef = ref.startsWith("catalog.json#") ? ref.slice("catalog.json".length) : ref;
+  if (!localRef.startsWith("#/$defs/")) return undefined;
+  const defKey = localRef.slice("#/$defs/".length).replaceAll("~1", "/").replaceAll("~0", "~");
   if (seen.has(defKey)) return undefined;
   if (!Object.hasOwn(defs, defKey)) return undefined;
-  const nextSeen = new Set(seen);
-  nextSeen.add(defKey);
+  seen.add(defKey);
   return defs[defKey];
 }
