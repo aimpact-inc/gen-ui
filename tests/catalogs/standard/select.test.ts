@@ -66,8 +66,22 @@ test("enumerateSelections yields every combination, and one empty selection with
   assert.deepEqual(enumerateSelections([]), [{}]);
 });
 
+/** A selection has no prototype, so a filter id never collides with an Object.prototype key. */
+const bare = (entries: Record<string, string>) => Object.assign(Object.create(null), entries);
+
 test("selectionOf keeps a stored value that is still an option and falls back to the default otherwise", () => {
   const stored: Record<string, unknown> = { period: "quarter", region: "emea" };
-  assert.deepEqual(selectionOf(components, (id) => stored[id]), { period: "quarter", region: "all" });
-  assert.deepEqual(selectionOf(components, () => undefined), { period: "year", region: "all" });
+  assert.deepEqual(selectionOf(components, (id) => stored[id]), bare({ period: "quarter", region: "all" }));
+  assert.deepEqual(selectionOf(components, () => undefined), bare({ period: "year", region: "all" }));
+});
+
+test("a literal __proto__ filter id selects and shows its branch like any other id", () => {
+  const surface: SelectComponent[] = [
+    { id: "root", component: "Column", children: ["bar", "t"] },
+    { id: "bar", component: "FilterBar", filterId: "__proto__", label: "P", defaultValue: "annual", options: [{ label: "A", value: "annual" }] },
+    { id: "t", component: "Text", text: "T", visibleWhen: { filter: "__proto__", in: ["annual"] } },
+  ];
+  const selection = selectionOf(surface, () => undefined);
+  assert.equal(isVisible({ filter: "__proto__", in: ["annual"] }, selection), true);
+  assert.equal(isVisible({ filter: "constructor", in: ["annual"] }, selection), false);
 });

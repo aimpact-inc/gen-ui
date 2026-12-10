@@ -33,7 +33,7 @@ export interface SelectComponent {
  */
 export function isVisible(visibleWhen: VisibleWhen | undefined, selection: FilterSelection): boolean {
   if (visibleWhen === undefined) return true;
-  const selected = selection[visibleWhen.filter];
+  const selected = Object.hasOwn(selection, visibleWhen.filter) ? selection[visibleWhen.filter] : undefined;
   return selected !== undefined && visibleWhen.in.includes(selected);
 }
 
@@ -91,7 +91,8 @@ export function filterValueOf(bar: SelectComponent, stored: unknown): string {
 
 /** The current selection of a surface: each FilterBar's value, `stored` giving the reader's choice by component id. */
 export function selectionOf(components: readonly SelectComponent[], stored: (componentId: string) => unknown): FilterSelection {
-  const selection: Record<string, string> = {};
+  // Filter ids are model-written literals: with no prototype, `__proto__` is an ordinary key.
+  const selection: Record<string, string> = Object.create(null);
   for (const component of components) {
     if (component.component !== "FilterBar") continue;
     selection[(component as unknown as { readonly filterId: string }).filterId] = filterValueOf(component, stored(component.id));
