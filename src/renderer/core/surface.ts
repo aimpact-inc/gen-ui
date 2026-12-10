@@ -17,7 +17,7 @@ export interface AgentCallHandle {
 }
 
 export type AgentCallInvoker = (
-  surfaceId: string,
+  surface: ManagedSurface,
   call: { readonly "@call": string; readonly catalogId?: string; readonly args?: Readonly<Record<string, unknown>> },
 ) => AgentCallHandle;
 
@@ -34,8 +34,9 @@ export class ManagedSurface implements A2uiSurface {
   readonly #catalogs: ReadonlyMap<string, CompiledCatalog>;
   readonly #components = new Map<string, StoredComponent>();
   readonly #callAgent: AgentCallInvoker | undefined;
+  readonly #nextVersion: () => number;
   readonly #onVersionBump: (() => void) | undefined;
-  #version = 1;
+  #version: number;
   #disposed = false;
 
   constructor(options: {
@@ -45,6 +46,7 @@ export class ManagedSurface implements A2uiSurface {
     readonly sendDataModel: boolean;
     readonly initialDataModel?: Readonly<Record<string, unknown>>;
     readonly callAgent?: AgentCallInvoker;
+    readonly nextVersion: () => number;
     readonly onVersionBump?: () => void;
   }) {
     this.id = options.id;
@@ -53,6 +55,8 @@ export class ManagedSurface implements A2uiSurface {
     this.#catalogs = options.catalogs;
     this.sendDataModel = options.sendDataModel;
     this.#callAgent = options.callAgent;
+    this.#nextVersion = options.nextVersion;
+    this.#version = this.#nextVersion();
     this.#onVersionBump = options.onVersionBump;
     this.dataModel = new SurfaceDataModel(options.initialDataModel, () => this.bumpVersion());
   }
@@ -66,7 +70,7 @@ export class ManagedSurface implements A2uiSurface {
   }
 
   bumpVersion(): void {
-    this.#version += 1;
+    this.#version = this.#nextVersion();
     this.#onVersionBump?.();
   }
 
@@ -140,10 +144,10 @@ export class ManagedSurface implements A2uiSurface {
     readonly catalogId?: string;
     readonly args?: Readonly<Record<string, unknown>>;
   }): AgentCallHandle {
-    if (!this.#callAgent) {
-      throw new Error(`No agent RPC handler configured for '${call["@call"]}'`);
+    if (this.#disposed || !this.#callAgent) {
+      throw new Error(`No live agent RPC handler for '${call["@call"]}'`);
     }
-    return this.#callAgent(this.id, call);
+    return this.#callAgent(this, call);
   }
 
   dispose(): void {

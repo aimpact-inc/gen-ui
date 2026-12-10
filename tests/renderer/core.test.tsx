@@ -335,6 +335,37 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(runtime.root("s_checks")?.props.validationErrors).toEqual(["failed check", "fallback"]);
   });
 
+  test("deleting a surface invalidates its revision and settles pending actions", async () => {
+    const outbound: OutboundMessage[] = [];
+    const definition = {
+      catalogId: "test/remote/v1", protocolVersion: "1.0",
+      functions: { remote: { type: "object" } },
+    };
+    const { runtime } = makeBasicRuntime({ extraCatalogs: [{ definition }], outboundListener: (m) => outbound.push(m) });
+    const create = (label: string) => ({ version: "1.0", createSurface: {
+      surfaceId: "s_recreate", catalogId: BASIC_ID,
+      components: [
+        { id: "root", component: "Button", child: "label", action: {
+          functionCall: { "@call": "remote", catalogId: definition.catalogId },
+        } },
+        { id: "label", component: "Text", text: label },
+      ],
+    } });
+    runtime.process([create("first")]);
+    const oldRoot = runtime.root("s_recreate")!;
+    const oldVersion = runtime.surfaceVersion("s_recreate");
+    const pending = runtime.invokeAction("s_recreate", "root");
+    expect(outbound).toHaveLength(1);
+    runtime.process([{ version: "1.0", deleteSurface: { surfaceId: "s_recreate" } }, create("second")]);
+    expect(runtime.surfaceVersion("s_recreate")).toBeGreaterThan(oldVersion);
+    expect(oldRoot.disposed).toBe(true);
+    const settled = await Promise.race([
+      Promise.resolve(pending).then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 10)),
+    ]);
+    expect(settled).toBe(true);
+  });
+
   test("RPC handles callRendererFunction guards and callAgentFunction success/error correlation", () => {
     const outbound: OutboundMessage[] = [];
     const actions: ActionPayload[] = [];

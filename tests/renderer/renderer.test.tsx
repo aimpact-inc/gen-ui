@@ -22,6 +22,14 @@ async function keysOf(app: App, itemKey: string, ids: readonly string[]): Promis
 }
 
 describe("A2UI v1.0 NSH renderer: revisions and surface lifecycle (ADR-068 D2)", () => {
+  test("a surface recreated in one batch refreshes its mounted view", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "catalog");
+    await app.waitFor("text:A:hello");
+    await app.host.send("recreate_catalog_surface");
+    await app.waitFor("text:A:recreated");
+  });
+
   test("a rev swap inside a real NSH List keeps the next row's Y, the active tab and keyboard focus", async () => {
     const app = await open("./App.tsx", DESKTOP);
     await app.waitFor("id:row-card");

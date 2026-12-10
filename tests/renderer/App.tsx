@@ -579,6 +579,16 @@ host.on("report_keys", (itemKey: unknown) => {
 
 host.on("swap_kline_rev2", () => advance(klineProjection, 2));
 host.on("swap_catalog_rev2", () => advance(catalogProjection, 2));
+host.on("recreate_catalog_surface", () => {
+  const { createSurface } = catalogSurface(1).createSurface;
+  renderer.runtime.process([
+    { version: "1.0", deleteSurface: { surfaceId: createSurface.surfaceId } },
+    { version: "1.0", createSurface: {
+      ...createSurface,
+      components: [{ id: "root", component: "Label", "@catalogId": "test/label-a/v1", text: "recreated" }],
+    } },
+  ]);
+});
 
 host.on("diagnostics", (kind: unknown) => host.post("diagnostics", diagnostics.filter((d) => d.kind === kind)));
 

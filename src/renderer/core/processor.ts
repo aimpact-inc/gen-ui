@@ -13,7 +13,7 @@ import {
 
 interface PendingAgentCall {
   readonly functionCallId: string;
-  readonly surfaceId: string;
+  readonly surface: ManagedSurface;
   readonly resolve: (value: unknown) => void;
   readonly reject: (err: { readonly code: string; readonly message: string; readonly functionCallId: string }) => void;
   readonly onResolveList: Array<(value: unknown) => void>;
@@ -35,6 +35,8 @@ export class MessageEngine {
   readonly #outboundListener: OutboundMessageListener | undefined;
   readonly #onSurfaceMutation: (() => void) | undefined;
   #nextCallId = 1;
+  #surfaceVersion = 0;
+  readonly #nextSurfaceVersion = () => ++this.#surfaceVersion;
 
   constructor(options: {
     readonly catalogs: readonly CompiledCatalog[];
@@ -121,7 +123,8 @@ export class MessageEngine {
       catalogs: this.#catalogs,
       sendDataModel: raw.sendDataModel === true,
       initialDataModel,
-      callAgent: (sid, call) => this.#dispatchAgentCall(sid, call),
+      callAgent: (owner, call) => this.#dispatchAgentCall(owner, call),
+      nextVersion: this.#nextSurfaceVersion,
       onVersionBump: this.#onSurfaceMutation,
     });
 
@@ -195,11 +198,12 @@ export class MessageEngine {
       return;
     }
     this.#surfaces.delete(raw.surfaceId);
-    // Cancel pending agent calls bound to the deleted surface.
-    for (const [callId, pending] of this.#pendingCalls) {
-      if (pending.surfaceId === raw.surfaceId) this.#pendingCalls.delete(callId);
-    }
     surface.dispose();
+    for (const [functionCallId, pending] of this.#pendingCalls) {
+      if (pending.surface !== surface) continue;
+      this.#pendingCalls.delete(functionCallId);
+      pending.reject({ code: "CANCELLED", message: `Surface '${surface.id}' was deleted.`, functionCallId });
+    }
     this.onSurfaceDeleted.emit(raw.surfaceId);
   }
 
@@ -310,7 +314,6 @@ export class MessageEngine {
         message: typeof raw.error.message === "string" ? raw.error.message : "Agent function failed.",
         functionCallId: raw.functionCallId,
       };
-      for (const fn of pending.onRejectList) fn(err);
       pending.reject(err);
       return;
     }
@@ -321,7 +324,7 @@ export class MessageEngine {
   }
 
   #dispatchAgentCall(
-    surfaceId: string,
+    surface: ManagedSurface,
     call: { readonly "@call": string; readonly catalogId?: string; readonly args?: Readonly<Record<string, unknown>> },
   ): AgentCallHandle {
     const functionCallId = `call-${this.#nextCallId++}`;
@@ -336,9 +339,12 @@ export class MessageEngine {
 
     const pending: PendingAgentCall = {
       functionCallId,
-      surfaceId,
+      surface,
       resolve,
-      reject,
+      reject(err) {
+        reject(err);
+        for (const fn of pending.onRejectList) fn(err);
+      },
       onResolveList: [],
       onRejectList: [],
     };
@@ -347,7 +353,7 @@ export class MessageEngine {
     this.#outboundListener?.({
       version: "1.0",
       callAgentFunction: {
-        surfaceId,
+        surfaceId: surface.id,
         functionCallId,
         callFunction: call,
       },
