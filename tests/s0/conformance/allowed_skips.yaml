@@ -2,6 +2,6 @@
 # Follows upstream a2ui-project/a2ui@5086aa3 conformance/allowed_skips.yaml schema.
 # Native `accessibilityTree` assertions run through the real mounted NSH adapter on every active case;
 # DOM-only `axeCore` rules and NSH-unobservable accessibility fields are reported per case as unsupported.
-# The two upstream cases with legacy bare `accessibility` run as negative cases (see run-conformance.mjs),
-# so no case is skipped.
+# The four upstream cases with a legacy bare component mixin (`accessibility`, `checks`, `catalogId`)
+# run as negative cases (see run-conformance.mjs), so no case is skipped.
 gen-ui-nsh: []

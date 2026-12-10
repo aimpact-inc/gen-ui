@@ -20,12 +20,15 @@ const allAccessibilityCases = YAML.parse(
   readFileSync(resolve(conformanceRoot, "core/accessibility.yaml"), "utf8"),
 );
 
-// Upstream cases whose fixtures carry the legacy bare `accessibility` key. Strict A2UI v1.0 (ADR-068 D3/D4)
-// rejects that form, so the harness runs them as negative cases: the legacy batch must be rejected before the
-// pinned processor sees it, and its canonical `@accessibility` twin must render the expected accessibility tree.
+// Upstream cases whose fixtures carry a legacy bare component mixin (`accessibility`, `checks`, `catalogId`).
+// The pinned v1.0 schema only accepts the `@` forms (ADR-068 D3/D4), so the harness runs them as negative
+// cases: the legacy batch must be rejected before the pinned processor sees it, and its canonical `@` twin
+// must render the expected view and accessibility trees.
 const LEGACY_REJECTION_CASES = new Set([
   "core/accessibility.yaml#test_accessibility_v1_0_legacy_bare_accessibility_dual_read",
   "core/adapter_conformance.yaml#accessibility_attributes_and_implicit_label_override",
+  "core/adapter_conformance.yaml#multi_catalog_mixed_surface_rendering",
+  "core/adapter_conformance.yaml#validation_results_error_disables_warning_allows",
 ]);
 
 const activeAdapterCases = [];
@@ -42,7 +45,14 @@ for (const [suite, cases, active] of [
       legacyRejectionCases.push({
         suite,
         name: tc.name,
-        steps: steps.map((st) => ({ messages: st.messages, expectAccessibilityTree: st.expectAccessibilityTree })),
+        catalogs: tc.catalogs ?? [],
+        strictMode: tc.strictMode,
+        steps: steps.map((st) => ({
+          op: st.op ?? "process_messages",
+          messages: st.messages,
+          expectViewTree: st.expectViewTree,
+          expectAccessibilityTree: st.expectAccessibilityTree,
+        })),
       });
     } else {
       active.push(tc);

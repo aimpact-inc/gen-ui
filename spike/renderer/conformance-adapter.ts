@@ -143,13 +143,17 @@ const V1_0_OPERATION_KEYS = new Set([
   "agentFunctionResponse",
 ]);
 
+/** Component mixins whose only v1.0 schema form is `@<key>`; checked on top-level component keys only. */
+export const LEGACY_BARE_MIXIN_KEYS = ["accessibility", "checks", "catalogId", "metadata"] as const;
+
 /**
  * Accepts only a flat list of A2UI v1.0 agent-to-renderer messages, each `{version: "1.0", <one operation>}`,
- * whose components carry no legacy bare `accessibility` key.
+ * whose components carry no legacy bare mixin key (`LEGACY_BARE_MIXIN_KEYS`).
  *
  * The pinned `@a2ui/web_core@0.17.0` processor also accepts nested arrays, `{messages}` wrappers and
- * pre-1.0 versions, and rewrites a bare `accessibility` into canonical `@accessibility`; any input it would
- * have to normalize is rejected here, whole, before the processor sees any of it (ADR-068 D3/D4).
+ * pre-1.0 versions, and rewrites bare mixins into their canonical `@` forms; any input it would have to
+ * normalize is rejected here, whole, before the processor sees any of it (ADR-068 D3/D4). Like Host
+ * admission, the bare keys are rejected even where a catalog could declare one as its own property.
  */
 export function validateAgentToRendererBatch(
   input: unknown,
@@ -185,11 +189,13 @@ export function validateAgentToRendererBatch(
     const components = isRecord(body) ? body.components : undefined;
     if (!Array.isArray(components)) return;
     components.forEach((comp, compIdx) => {
-      if (isRecord(comp) && Object.hasOwn(comp, "accessibility")) {
+      if (!isRecord(comp)) return;
+      for (const key of LEGACY_BARE_MIXIN_KEYS) {
+        if (!Object.hasOwn(comp, key)) continue;
         errors.push({
           code: "VALIDATION_FAILED",
-          path: `/${idx}/${op}/components/${compIdx}/accessibility`,
-          message: 'Legacy bare "accessibility" is not supported; use "@accessibility"',
+          path: `/${idx}/${op}/components/${compIdx}/${key}`,
+          message: `Legacy bare "${key}" is not supported; use "@${key}"`,
         });
       }
     });

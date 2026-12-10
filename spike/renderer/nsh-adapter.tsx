@@ -139,9 +139,11 @@ function resolveNodeAtPath(
 }
 
 /**
- * Render keys for one parent's resolved children, from stable identity only: component id and type, plus an
- * occurrence index among siblings with the same id and type so repeated references stay distinct. The
- * positional path is never part of a key; it is used only to look a node up.
+ * Render keys for one parent's resolved children: component id and type, plus an occurrence index among
+ * siblings with the same id and type so repeated references stay distinct. Static siblings are therefore
+ * keyed by identity; the positional path is used only for lookup and diagnostics.
+ * TODO(#9): template instances share one component id, so their occurrence index is the row index and they
+ * keep the spec's positional identity until A2UI gives template rows a data identity (a2ui#1745).
  */
 export function siblingRenderKeys(kids: readonly ComponentNode<ComponentApi>[]): string[] {
   const seen = new Map<string, number>();
