@@ -63,6 +63,58 @@ jobs:
       - name: Run S0 Host gates on workerd (no runtime code generation)
         run: npm run test:s0:workerd
 
+  conformance:
+    name: A2UI v1.0 Conformance (a2ui@5086aa3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Install Python conformance verifier dependencies
+        run: python3 -m pip install --quiet pyyaml jsonschema
+      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+        run: |
+          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          mkdir -p "$NSH_DIR"
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
+          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
+          NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
+          test -x "$NSH_BIN"
+          "$NSH_BIN" --version
+          echo "NSH_BIN=$NSH_BIN" >> "$GITHUB_ENV"
+          echo "$(dirname "$NSH_BIN")" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: bun install
+      - name: Run A2UI v1.0 conformance harness and check_executed_cases.py
+        run: node conformance/run-conformance.mjs --output-dir "$RUNNER_TEMP/a2ui-conformance-record"
+      - name: Publish conformance summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/a2ui-conformance-record/summary.md" ]; then
+            cat "$RUNNER_TEMP/a2ui-conformance-record/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload executed-case record artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a2ui-conformance-record
+          path: ${{ runner.temp }}/a2ui-conformance-record
+          if-no-files-found: error
+      - name: Type check conformance harness (nsh check)
+        working-directory: conformance
+        run: nsh check
+      - name: Run conformance harness and negative skip-reason checks
+        run: node tests/conformance/run-conformance-tests.mjs --record-dir "$RUNNER_TEMP/a2ui-conformance-record"
+
   nsh-test:
     name: Hardened nsh test (S0 gates, renderer revisions and lifecycle, O2)
     runs-on: ubuntu-latest
@@ -160,8 +212,8 @@ jobs:
 
   s0-gates:
     name: ADR-068 S0 Gates
-    needs: [host-node-bun-workerd, nsh-test]
+    needs: [host-node-bun-workerd, conformance, nsh-test]
     runs-on: ubuntu-latest
     steps:
       - name: All ADR-068 D8 S0 gates passed
-        run: echo "All S0 gates passed on Node, Bun, workerd, and hardened nsh test (A2UI conformance runs in conformance.yml)."
+        run: echo "All S0 gates passed on Node, Bun, workerd, A2UI conformance, and hardened nsh test."

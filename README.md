@@ -10,7 +10,7 @@ The installation and quickstart guide lands before `v0.1.0` is tagged, alongside
 
 ## A2UI v1.0 Conformance Scope
 
-**`gen-ui` does not claim full A2UI conformance.** Its declared conformance scope is limited strictly to the executed-case record produced by `conformance/run-conformance.mjs` and verified on every CI run by `.github/workflows/conformance.yml` (published as the `a2ui-conformance-record` artifact).
+**`gen-ui` does not claim full A2UI conformance.** Its declared conformance scope is limited strictly to the executed-case record produced by `conformance/run-conformance.mjs` and verified on every CI run by the `conformance` job in `.github/workflows/ci.yml` (gated under `ADR-068 S0 Gates` and published as the `a2ui-conformance-record` artifact).
 
 - **Upstream pin:** [`a2ui-project/a2ui@5086aa3`](https://github.com/a2ui-project/a2ui/tree/5086aa3822426e875ad2951a2c8e1a272e01f581) (`5086aa3822426e875ad2951a2c8e1a272e01f581`)
 - **Harness:** `gen-ui-nsh` (native `nsh test` mounting `SurfaceRuntime` + `SurfaceView`)

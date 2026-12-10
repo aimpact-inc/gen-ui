@@ -498,6 +498,54 @@ try {
     );
   });
 
+  runCase("CI workflow keeps single conformance job with record artifact upload inside s0-gates aggregate", () => {
+    const workflowsDir = resolve(REPO_ROOT, ".github/workflows");
+    const separateWorkflow = resolve(workflowsDir, "conformance.yml");
+    assert.equal(
+      existsSync(separateWorkflow),
+      false,
+      ".github/workflows/conformance.yml must not exist as a separate workflow outside ci.yml",
+    );
+
+    const ciWorkflowPath = resolve(workflowsDir, "ci.yml");
+    const ci = YAML.parse(readFileSync(ciWorkflowPath, "utf8"));
+    assert.ok(ci && typeof ci === "object" && ci.jobs, "ci.yml must define jobs");
+
+    const conformanceJob = ci.jobs.conformance;
+    assert.ok(conformanceJob && Array.isArray(conformanceJob.steps), "ci.yml must define jobs.conformance");
+
+    const hasRunnerStep = conformanceJob.steps.some(
+      (step) => typeof step.run === "string" && step.run.includes("conformance/run-conformance.mjs"),
+    );
+    assert.ok(hasRunnerStep, "ci.yml jobs.conformance must invoke conformance/run-conformance.mjs");
+
+    const uploadStep = conformanceJob.steps.find(
+      (step) => typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@"),
+    );
+    assert.ok(uploadStep, "ci.yml jobs.conformance must upload the executed-case record artifact");
+    assert.equal(uploadStep.if, "always()", "record artifact upload must run with if: always()");
+    assert.equal(uploadStep.with?.name, "a2ui-conformance-record");
+
+    const hasTypecheckStep = conformanceJob.steps.some(
+      (step) => step["working-directory"] === "conformance" && typeof step.run === "string" && step.run.includes("nsh check"),
+    );
+    assert.ok(hasTypecheckStep, "ci.yml jobs.conformance must run nsh check in conformance/");
+
+    const hasNegativeChecksStep = conformanceJob.steps.some(
+      (step) => typeof step.run === "string" && step.run.includes("tests/conformance/run-conformance-tests.mjs"),
+    );
+    assert.ok(hasNegativeChecksStep, "ci.yml jobs.conformance must run tests/conformance/run-conformance-tests.mjs");
+
+    const s0Gates = ci.jobs["s0-gates"];
+    assert.ok(s0Gates && Array.isArray(s0Gates.needs), "ci.yml must define jobs.s0-gates with needs");
+    assert.ok(
+      s0Gates.needs.includes("conformance"),
+      "ci.yml jobs.s0-gates.needs must include conformance so ADR-068 S0 Gates fails when conformance fails",
+    );
+    assert.ok(s0Gates.needs.includes("host-node-bun-workerd"), "ci.yml jobs.s0-gates.needs must include host-node-bun-workerd");
+    assert.ok(s0Gates.needs.includes("nsh-test"), "ci.yml jobs.s0-gates.needs must include nsh-test");
+  });
+
   console.log(`[conformance-tests] Total: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 } finally {

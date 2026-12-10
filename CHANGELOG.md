@@ -39,7 +39,7 @@ subpath exports and clean-checkout consumer packaging land in `#19` before the
     missing values with `"no value"` accessibility value, `DataAsOf`, muted
     `failed`/`degraded` block states), authoring rules in `docs/authoring.md`, and
     the reusable domain-catalog test kit in `testkit/`.
-- **A2UI v1.0 executed-case conformance harness (`conformance/`, `tests/conformance/`, `.github/workflows/conformance.yml`):**
+- **A2UI v1.0 executed-case conformance harness (`conformance/`, `tests/conformance/`, `.github/workflows/ci.yml` `conformance` job):**
   - Pinned `a2ui-project/a2ui@5086aa3` (`5086aa3822426e875ad2951a2c8e1a272e01f581`)
     harness running all 22 `render_surface` cases (`core/adapter_conformance.yaml`)
     and all 7 `accessibility_check` cases (`core/accessibility.yaml`) natively
