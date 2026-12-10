@@ -25,10 +25,7 @@ export function joinPointer(base: string, segment: string | number): string {
 }
 
 export function normalizePath(path: string): string {
-  if (path === "" || path === "/") return "/";
-  let norm = path.startsWith("/") ? path : `/${path}`;
-  if (norm.length > 1 && norm.endsWith("/")) norm = norm.slice(0, -1);
-  return norm;
+  return path.startsWith("/") ? path : `/${path}`;
 }
 
 /** Resolves an absolute, relative, empty (`""`), or dot (`.`) A2UI path against `contextPath`. */
@@ -36,8 +33,7 @@ export function resolveDataPath(path: string, contextPath = "/"): string {
   if (path === "" || path === ".") return normalizePath(contextPath);
   if (path.startsWith("/")) return normalizePath(path);
   const base = normalizePath(contextPath);
-  const rel = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
-  return base === "/" ? `/${rel}` : `${base}/${rel}`;
+  return base === "/" ? `/${path}` : `${base}/${path}`;
 }
 
 /** Parses an RFC 6901 JSON Pointer into decoded segments, rejecting invalid escapes and prototype segments. */
@@ -73,7 +69,7 @@ interface PathSubscriber {
  * auto-vivification, `null` key deletion (preserving array slots), and path-scoped subscriptions.
  */
 export class SurfaceDataModel implements DataModel {
-  #root: Record<string, unknown>;
+  #root: unknown;
   readonly #subscribers = new Set<PathSubscriber>();
   readonly #onMutate: (() => void) | undefined;
 
@@ -108,13 +104,7 @@ export class SurfaceDataModel implements DataModel {
     const writtenPath = normalizePath(path);
 
     if (segments.length === 0) {
-      if (value === null || value === undefined) {
-        this.#root = {};
-      } else if (isPlainObject(value)) {
-        this.#root = { ...value };
-      } else {
-        throw new DataModelError(`Cannot set root path '/' to non-object value`);
-      }
+      this.#root = value === null || value === undefined ? {} : copyValue(value);
       this.#onMutate?.();
       this.#notify(writtenPath);
       return this;
@@ -122,9 +112,13 @@ export class SurfaceDataModel implements DataModel {
 
     const oldValue = this.get(writtenPath);
     const deleting = (value === null && !preserveNull) || value === undefined;
+    if (deleting && oldValue === undefined) return this;
 
     // Copy-on-write along the modified path so caller snapshots stay untouched without deep-cloning untouched branches.
-    const nextRoot: Record<string, unknown> = { ...this.#root };
+    const nextRoot = copyValue(this.#root);
+    if (!Array.isArray(nextRoot) && !isPlainObject(nextRoot)) {
+      throw new DataModelError(`Cannot set path '${path}' through a primitive root value`);
+    }
     let parent: Record<string, unknown> | unknown[] = nextRoot;
 
     for (let i = 0; i < segments.length - 1; i += 1) {
@@ -145,8 +139,7 @@ export class SurfaceDataModel implements DataModel {
       }
 
       let nextContainer: Record<string, unknown> | unknown[];
-      if (existing === undefined) {
-        if (deleting) return this;
+      if (existing === undefined || existing === null) {
         nextContainer = ARRAY_INDEX_RE.test(nextSeg) ? [] : {};
       } else if (Array.isArray(existing)) {
         nextContainer = existing.slice();
@@ -166,11 +159,8 @@ export class SurfaceDataModel implements DataModel {
       if (!ARRAY_INDEX_RE.test(lastSeg)) {
         throw new DataModelError(`Cannot set path '${path}': non-numeric segment '${lastSeg}' on array`);
       }
-      const idx = Number(lastSeg);
-      if (value === undefined) delete parent[idx];
-      else parent[idx] = value;
+      parent[Number(lastSeg)] = deleting ? undefined : value;
     } else if (deleting) {
-      if (!Object.hasOwn(parent, lastSeg)) return this;
       delete parent[lastSeg];
     } else {
       parent[lastSeg] = value;
@@ -214,6 +204,12 @@ export class SurfaceDataModel implements DataModel {
       if (!samePrimitive) sub.listener(next);
     }
   }
+}
+
+function copyValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.slice();
+  if (isPlainObject(value)) return { ...value };
+  return value;
 }
 
 function pathsOverlap(a: string, b: string): boolean {

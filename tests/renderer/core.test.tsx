@@ -69,12 +69,12 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(model.get("/a~1b/c~0d")).toBe("escaped");
     expect([model.get("/m~00"), model.get("/m~11"), model.get("/m~01"), model.get("/m~10")]).toEqual(["u0", "u1", "u2", "u3"]);
 
-    // Trailing slash normalization and no-op primitive write suppression.
+    // Empty pointer tokens stay distinct; identical primitive writes do not notify.
     let notified = 0;
-    model.subscribe("/foo", () => { notified += 1; });
+    model.subscribe("/foo/", () => { notified += 1; });
     model.set("/foo/", "bar");
-    model.set("/foo", "bar");
-    expect(model.get("/foo")).toBe("bar");
+    model.set("/foo/", "bar");
+    expect(model.get("/foo")).toEqual({ "": "bar" });
     expect(notified).toBe(1);
 
     // Auto-vivification picks list vs object based on next segment.
@@ -88,7 +88,7 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     model.set("/missing/deep/key", null);
     expect(model.get("/missing")).toBeUndefined();
     model.set("/items/1", null);
-    expect(model.get("/items")).toEqual(["a", null, "c"]);
+    expect(model.get("/items")).toEqual(["a", undefined, "c"]);
 
     // Leading zeros, non-numeric array indices, write through primitive and prototype segments fail.
     expect(() => model.set("/items/01", "x")).toThrow();
@@ -109,11 +109,38 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(model.get("/")).toEqual({});
   });
 
+  test("updates the whole JSON data model and leaves absent array slots untouched", () => {
+    const { runtime } = makeBasicRuntime();
+    runtime.process([{ version: "1.0", createSurface: {
+      surfaceId: "s_model", catalogId: BASIC_ID,
+      dataModel: { items: ["A"], parent: null },
+      components: [
+        { id: "root", component: "List", children: { componentId: "item", path: "/items" } },
+        { id: "item", component: "Text", text: { "@path": "." } },
+      ],
+    } }]);
+    const update = (value: unknown, path?: string) => runtime.process([{
+      version: "1.0", updateDataModel: { surfaceId: "s_model", path, value },
+    }]);
+    const model = runtime.surface("s_model")!.dataModel;
+    update(null, "/items/3");
+    expect(runtime.root("s_model")?.props.children).toHaveLength(1);
+    update(null, "/items/0");
+    expect(model.get("/items")).toHaveLength(1);
+    expect(model.get("/items/0")).toBeUndefined();
+    expect(update("empty key", "/parent/")).toEqual([]);
+    expect(model.get("/parent")).toEqual({ "": "empty key" });
+    expect(update(["new root"])).toEqual([]);
+    expect(model.get("/0")).toBe("new root");
+    expect(update(false, "/")).toEqual([]);
+    expect(model.get("/")).toBe(false);
+  });
+
   test("path resolution resolves relative, dot, empty and trailing-slash contexts", () => {
     expect(resolveDataPath("name", "/user")).toBe("/user/name");
-    expect(resolveDataPath("address/city", "/user/")).toBe("/user/address/city");
+    expect(resolveDataPath("address/city", "/user/")).toBe("/user//address/city");
     expect(resolveDataPath("/list/0", "/user")).toBe("/list/0");
-    expect(resolveDataPath("", "/user/")).toBe("/user");
+    expect(resolveDataPath("", "/user/")).toBe("/user/");
     expect(resolveDataPath(".", "/user")).toBe("/user");
     expect(resolveDataPath(".", "/")).toBe("/");
   });
