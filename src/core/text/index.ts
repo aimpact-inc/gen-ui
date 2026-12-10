@@ -28,6 +28,7 @@ export interface TextDocument {
 
 export type ParsedText =
   | { readonly ok: true; readonly document: TextDocument; readonly plainText: string }
+  /** `offset` is where the rejected construct first occurs in the source text. */
   | { readonly ok: false; readonly code: "text_markup"; readonly offset: number; readonly message: string };
 
 /** Key of the gen-ui extension in `ComponentDefinition.metadata.extensions` (ADR-068 D1). */
@@ -61,16 +62,18 @@ export function parseModelText(text: string, format: TextFormat): ParsedText {
       plainText: text,
     };
   }
-  const html = findRawHtml(text);
-  if (html !== null) {
+  let blocks: TextBlock[];
+  try {
+    blocks = parseBlocks(text.split(/\r\n|\r|\n/));
+  } catch (error) {
+    if (!(error instanceof RawHtml)) throw error;
     return {
       ok: false,
       code: "text_markup",
-      offset: html,
+      offset: Math.max(0, text.indexOf(error.tag)),
       message: "Raw HTML is outside the markdown subset and cannot be shown as literal text",
     };
   }
-  const blocks = parseBlocks(text.split(/\r\n|\r|\n/));
   const document: TextDocument = { blocks };
   return { ok: true, document, plainText: projectPlainText(document) };
 }
@@ -216,7 +219,11 @@ function indentOf(line: string): number {
 
 // --- inline ---------------------------------------------------------------------------------------------
 
-/** Strong (`**`, `__`), emphasis (`*`, `_`) and code spans; any other character, unmatched ones included, is text. */
+/**
+ * Strong (`**`, `__`), emphasis (`*`, `_`) and code spans; any other character, unmatched ones included, is text.
+ * Raw HTML is looked for here, in text positions only, so it is found on exactly the block and code-span
+ * boundaries this parser draws.
+ */
 function parseInline(source: string): TextInline[] {
   const out: TextInline[] = [];
   let text = "";
@@ -256,6 +263,10 @@ function parseInline(source: string): TextInline[] {
       text += source.slice(i, i + run);
       i += run;
       continue;
+    }
+    if (ch === "<") {
+      const tag = HTML_TAG.exec(source.slice(i));
+      if (tag) throw new RawHtml(tag[0]);
     }
     text += ch;
     i += 1;
@@ -330,25 +341,16 @@ function findDelimiterClose(source: string, from: number, delim: string, ch: str
 
 // --- raw HTML ---------------------------------------------------------------------------------------------
 
-const HTML_TAG = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>|<!--|<![A-Za-z]|<\?/;
+/** An opening tag (attribute values may be quoted and hold `<` or `>`), a closing tag, a comment, CDATA, a declaration or a processing instruction. */
+const HTML_TAG =
+  /^(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>|<!--|<!\[CDATA\[|<![A-Za-z]|<\?)/;
 
-/** Offset of raw HTML outside code spans, or null. An autolink (`<https://…>`) is not a tag and stays text. */
-function findRawHtml(text: string): number | null {
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === "`") {
-      const run = runLength(text, i, "`");
-      const close = findCodeClose(text, i + run, run);
-      i = close >= 0 ? close + run : i + run;
-      continue;
-    }
-    if (text[i] === "<") {
-      const match = HTML_TAG.exec(text.slice(i));
-      if (match && match.index === 0) return i;
-    }
-    i += 1;
+class RawHtml extends Error {
+  readonly tag: string;
+  constructor(tag: string) {
+    super("raw HTML");
+    this.tag = tag;
   }
-  return null;
 }
 
 // --- plain-text projection ---------------------------------------------------------------------------------

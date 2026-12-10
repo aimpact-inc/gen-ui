@@ -50,6 +50,13 @@ describe("model-text parser (src/core/text)", () => {
     expect(md("code `<b>` stays").ok).toBe(true);
   });
 
+  test("raw HTML is found on the same block and inline boundaries as code spans, quoted attributes included", () => {
+    // A backtick cannot open a code span across paragraphs, so the tag between them is raw HTML.
+    expect(md("Start `\n\n<b>9</b>\n\nend `").ok).toBe(false);
+    expect(md('See <img alt="<3" src="x">').ok).toBe(false);
+    expect(md("a < b and 3 > 2").ok).toBe(true);
+  });
+
   test("lists nest two deep; a deeper marker stays literal; ordered markers are part of the checked text", () => {
     const parsed = md("- a\n  - b\n    - c\n\n7. seven\n8. eight");
     expect(parsed.ok && parsed.document.blocks[0]).toEqual({
