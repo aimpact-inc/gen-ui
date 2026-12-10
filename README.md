@@ -61,7 +61,7 @@ bun install
 npm run test:conformance
 ```
 
-`npm run test:conformance` writes the executed-case record to `node_modules/.gen-ui-conformance-record` and verifies it. To write a record to a custom path, pass `--output-dir <new-or-empty-dir>` to `node conformance/run-conformance.mjs` (existing non-empty directories are rejected without modification).
+`npm run test:conformance` runs `conformance/run-conformance.mjs` into a fresh temporary directory under `os.tmpdir()` (printed as `CONFORMANCE_RECORD_DIR=<path>`) and verifies the executed-case record. To write a record to a specific path, pass `--output-dir <new-dir>` to `node conformance/run-conformance.mjs` (the target path must not exist beforehand).
 
 ## Repository Layout
 

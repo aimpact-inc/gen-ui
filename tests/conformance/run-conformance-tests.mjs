@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { assertKnownAccessibilityCase, assertKnownAdapterCase } from "../../conformance/harness.ts";
@@ -92,23 +95,72 @@ function runCase(name, fn) {
   }
 }
 
+function parseRecordDirFromOutput(stdout) {
+  const match = /^CONFORMANCE_RECORD_DIR=(.+)$/m.exec(stdout ?? "");
+  return match ? match[1].trim() : null;
+}
+
+function createDisposableCheckout(checkoutDir) {
+  mkdirSync(checkoutDir, { recursive: true });
+  const confDest = resolve(checkoutDir, "conformance");
+  mkdirSync(confDest, { recursive: true });
+  for (const entry of readdirSync(CONFORMANCE_DIR, { withFileTypes: true })) {
+    if (entry.name === ".nsh" || !entry.isFile()) continue;
+    copyFileSync(resolve(CONFORMANCE_DIR, entry.name), resolve(confDest, entry.name));
+  }
+  copyFileSync(resolve(REPO_ROOT, "package.json"), resolve(checkoutDir, "package.json"));
+  symlinkSync(resolve(REPO_ROOT, "src"), resolve(checkoutDir, "src"));
+  symlinkSync(resolve(REPO_ROOT, "tests"), resolve(checkoutDir, "tests"));
+
+  const nmSrc = resolve(REPO_ROOT, "node_modules");
+  const nmDest = resolve(checkoutDir, "node_modules");
+  mkdirSync(nmDest, { recursive: true });
+  for (const entry of readdirSync(nmSrc)) {
+    if (entry === ".gen-ui-conformance-record" || entry === ".gen-ui-conformance-build") continue;
+    symlinkSync(resolve(nmSrc, entry), resolve(nmDest, entry));
+  }
+  return checkoutDir;
+}
+
 const { recordDir: cliRecordDir } = parseArgs(process.argv.slice(2));
 const a2uiRoot = ensurePinnedA2ui();
+const realTmpRoot = realpathSync(tmpdir());
 const scratchRoot = mkdtempSync(resolve(tmpdir(), "gen-ui-conformance-tests-"));
+const spawnedTempRecordDirs = [];
+
+function trackSpawnedRecordDir(dir) {
+  if (!dir || !existsSync(dir)) return;
+  const realDir = realpathSync(dir);
+  if (dirname(realDir) === realTmpRoot && basename(realDir).startsWith("gen-ui-conformance-")) {
+    spawnedTempRecordDirs.push(realDir);
+  }
+}
 
 try {
   let recordDir = cliRecordDir;
   if (!recordDir) {
-    recordDir = resolve(scratchRoot, "live-record");
-    const runRes = spawnSync(process.execPath, [RUNNER_SCRIPT, "--output-dir", recordDir], {
+    const runRes = spawnSync(process.execPath, [RUNNER_SCRIPT], {
       cwd: REPO_ROOT,
       encoding: "utf8",
     });
+    const parsedDir = parseRecordDirFromOutput(runRes.stdout);
+    trackSpawnedRecordDir(parsedDir);
     if (runRes.status !== 0) {
       console.error(runRes.stdout);
       console.error(runRes.stderr);
       throw new Error(`Live conformance run failed with exit code ${String(runRes.status)}`);
     }
+    assert.ok(parsedDir, "Default conformance run must print CONFORMANCE_RECORD_DIR=<path>");
+    assert.equal(
+      dirname(realpathSync(parsedDir)),
+      realTmpRoot,
+      `Default record dir must be created in os.tmpdir(), got ${parsedDir}`,
+    );
+    assert.ok(
+      basename(parsedDir).startsWith("gen-ui-conformance-"),
+      `Default record dir must use gen-ui-conformance- prefix, got ${parsedDir}`,
+    );
+    recordDir = parsedDir;
   }
 
   const recordPath = resolve(recordDir, "executed-case-record.json");
@@ -457,7 +509,7 @@ try {
     assert.match(readFileSync(matrixOut, "utf8"), /\| `core\/adapter_conformance\.yaml` \| 21 \| 0 \| 1 \| 0 \| 22 \|/);
   });
 
-  runCase("negative end-to-end: run-conformance.mjs refuses non-empty --output-dir and leaves it byte-identical", () => {
+  runCase("negative end-to-end: run-conformance.mjs refuses any existing --output-dir (non-empty, empty, file, symlink) and leaves it byte-identical", () => {
     const sentinelText = Buffer.from("user file — must never be deleted\n", "utf8");
     const sentinelBin = Buffer.from([0x00, 0x01, 0xfe, 0xff, 0x42]);
     const checkRefusal = (label, argv, envPatch, cwdForDir = () => REPO_ROOT) => {
@@ -474,7 +526,7 @@ try {
         encoding: "utf8",
       });
       assert.notEqual(res.status, 0, `${label}: non-empty output dir must fail non-zero`);
-      assert.match(res.stderr, /OUTPUT_DIR_NOT_EMPTY/);
+      assert.match(res.stderr, /OUTPUT_DIR_EXISTS/);
       assert.deepEqual(readdirSync(targetDir).sort(), ["keep.txt", "nested"]);
       assert.deepEqual(readdirSync(resolve(targetDir, "nested")).sort(), ["data.bin"]);
       assert.deepEqual(readFileSync(fileA), sentinelText, `${label}: keep.txt must remain byte-identical`);
@@ -485,6 +537,17 @@ try {
     checkRefusal("dot", () => ["--output-dir", "."], () => ({}), (dir) => dir);
     checkRefusal("env", () => [], (dir) => ({ GEN_UI_CONFORMANCE_OUT_DIR: dir }));
 
+    // Existing empty directory must also fail because --output-dir must not exist.
+    const emptyTarget = resolve(scratchRoot, "output-is-empty-dir");
+    mkdirSync(emptyTarget);
+    const emptyRes = spawnSync(process.execPath, [RUNNER_SCRIPT, "--output-dir", emptyTarget], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    assert.notEqual(emptyRes.status, 0, "existing empty dir as --output-dir must fail non-zero");
+    assert.match(emptyRes.stderr, /OUTPUT_DIR_EXISTS/);
+    assert.deepEqual(readdirSync(emptyTarget), [], "existing empty dir must remain untouched");
+
     // Existing regular file at --output-dir must also fail without altering the file.
     const fileTarget = resolve(scratchRoot, "output-is-a-file.txt");
     writeFileSync(fileTarget, sentinelText);
@@ -493,22 +556,70 @@ try {
       encoding: "utf8",
     });
     assert.notEqual(fileRes.status, 0, "file path as --output-dir must fail non-zero");
-    assert.match(fileRes.stderr, /OUTPUT_DIR_INVALID/);
+    assert.match(fileRes.stderr, /OUTPUT_DIR_EXISTS/);
     assert.deepEqual(readFileSync(fileTarget), sentinelText, "existing file at --output-dir must stay byte-identical");
 
-    // Existing symlink at --output-dir must fail without touching the symlink or its target.
+    // Existing symlink (valid target and dangling) at --output-dir must fail without touching link or target.
     const realEmptyTarget = resolve(scratchRoot, "real-empty-target");
     const linkTarget = resolve(scratchRoot, "output-is-a-symlink");
-    mkdirSync(realEmptyTarget, { recursive: true });
+    mkdirSync(realEmptyTarget);
     symlinkSync(realEmptyTarget, linkTarget);
     const linkRes = spawnSync(process.execPath, [RUNNER_SCRIPT, "--output-dir", linkTarget], {
       cwd: REPO_ROOT,
       encoding: "utf8",
     });
     assert.notEqual(linkRes.status, 0, "symlink as --output-dir must fail non-zero");
-    assert.match(linkRes.stderr, /OUTPUT_DIR_INVALID/);
+    assert.match(linkRes.stderr, /OUTPUT_DIR_EXISTS/);
     assert.ok(lstatSync(linkTarget).isSymbolicLink(), "symlink at --output-dir must remain intact");
+    assert.equal(readlinkSync(linkTarget), realEmptyTarget);
     assert.deepEqual(readdirSync(realEmptyTarget), [], "symlink target directory must remain untouched");
+
+    const danglingDest = resolve(scratchRoot, "does-not-exist-target");
+    const danglingLink = resolve(scratchRoot, "output-is-dangling-symlink");
+    symlinkSync(danglingDest, danglingLink);
+    const danglingRes = spawnSync(process.execPath, [RUNNER_SCRIPT, "--output-dir", danglingLink], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    assert.notEqual(danglingRes.status, 0, "dangling symlink as --output-dir must fail non-zero");
+    assert.match(danglingRes.stderr, /OUTPUT_DIR_EXISTS/);
+    assert.ok(lstatSync(danglingLink).isSymbolicLink(), "dangling symlink must remain intact");
+    assert.equal(existsSync(danglingDest), false, "dangling symlink target must not be created");
+  });
+
+  runCase("default run allocates mkdtemp record dir and leaves pre-existing files at former default record path byte-identical", () => {
+    const checkout = createDisposableCheckout(resolve(scratchRoot, "disposable-former-record"));
+    const formerRecordDir = resolve(checkout, "node_modules/.gen-ui-conformance-record");
+    const formerManifestDir = resolve(formerRecordDir, "manifest");
+    mkdirSync(formerManifestDir, { recursive: true });
+
+    const sentinels = [
+      [resolve(formerRecordDir, "summary.md"), Buffer.from("# user-authored summary\n", "utf8")],
+      [resolve(formerRecordDir, "matrix.md"), Buffer.from("| user | matrix |\n", "utf8")],
+      [resolve(formerRecordDir, "executed-case-record.json"), Buffer.from('{"user":"artifact"}\n', "utf8")],
+      [resolve(formerManifestDir, "gen-ui-nsh-1.jsonl"), Buffer.from('{"user":"manifest"}\n', "utf8")],
+    ];
+    for (const [filePath, bytes] of sentinels) {
+      writeFileSync(filePath, bytes);
+    }
+
+    const res = spawnSync(process.execPath, [resolve(checkout, "conformance/run-conformance.mjs")], {
+      cwd: checkout,
+      encoding: "utf8",
+    });
+    const createdDir = parseRecordDirFromOutput(res.stdout);
+    trackSpawnedRecordDir(createdDir);
+
+    for (const [filePath, bytes] of sentinels) {
+      assert.ok(existsSync(filePath), `former default record file was deleted: ${filePath}`);
+      assert.deepEqual(readFileSync(filePath), bytes, `former default record file was modified: ${filePath}`);
+    }
+
+    assert.equal(res.status, 0, `default run in disposable checkout failed: ${res.stderr}`);
+    assert.ok(createdDir, "default run must print CONFORMANCE_RECORD_DIR=<path>");
+    assert.equal(dirname(realpathSync(createdDir)), realTmpRoot, "default record dir must live under os.tmpdir()");
+    assert.ok(basename(createdDir).startsWith("gen-ui-conformance-"), "default record dir must use mkdtemp prefix");
+    assert.ok(existsSync(resolve(createdDir, "executed-case-record.json")));
   });
 
   runCase("negative end-to-end: run-conformance.mjs fails non-zero and writes failure record when allowed_skips.yaml has a non-upstream reason", () => {
@@ -590,9 +701,14 @@ try {
     assert.ok(conformanceJob && Array.isArray(conformanceJob.steps), "ci.yml must define jobs.conformance");
 
     const hasRunnerStep = conformanceJob.steps.some(
-      (step) => typeof step.run === "string" && step.run.includes("conformance/run-conformance.mjs"),
+      (step) =>
+        typeof step.run === "string" &&
+        step.run.includes('conformance/run-conformance.mjs --output-dir "$RUNNER_TEMP/conformance-record"'),
     );
-    assert.ok(hasRunnerStep, "ci.yml jobs.conformance must invoke conformance/run-conformance.mjs");
+    assert.ok(
+      hasRunnerStep,
+      'ci.yml jobs.conformance must invoke conformance/run-conformance.mjs --output-dir "$RUNNER_TEMP/conformance-record"',
+    );
 
     const uploadStep = conformanceJob.steps.find(
       (step) => typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@"),
@@ -600,6 +716,7 @@ try {
     assert.ok(uploadStep, "ci.yml jobs.conformance must upload the executed-case record artifact");
     assert.equal(uploadStep.if, "always()", "record artifact upload must run with if: always()");
     assert.equal(uploadStep.with?.name, "a2ui-conformance-record");
+    assert.equal(uploadStep.with?.path, "${{ runner.temp }}/conformance-record");
 
     const hasTypecheckStep = conformanceJob.steps.some(
       (step) => step["working-directory"] === "conformance" && typeof step.run === "string" && step.run.includes("nsh check"),
@@ -624,5 +741,8 @@ try {
   console.log(`[conformance-tests] Total: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 } finally {
+  for (const dir of spawnedTempRecordDirs) {
+    rmSync(dir, { recursive: true, force: true });
+  }
   rmSync(scratchRoot, { recursive: true, force: true });
 }

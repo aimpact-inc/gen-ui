@@ -95,25 +95,25 @@ jobs:
       - name: Install dependencies
         run: bun install
       - name: Run A2UI v1.0 conformance harness and check_executed_cases.py
-        run: node conformance/run-conformance.mjs --output-dir "$RUNNER_TEMP/a2ui-conformance-record"
+        run: node conformance/run-conformance.mjs --output-dir "$RUNNER_TEMP/conformance-record"
       - name: Publish conformance summary
         if: always()
         run: |
-          if [ -f "$RUNNER_TEMP/a2ui-conformance-record/summary.md" ]; then
-            cat "$RUNNER_TEMP/a2ui-conformance-record/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUNNER_TEMP/conformance-record/summary.md" ]; then
+            cat "$RUNNER_TEMP/conformance-record/summary.md" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Upload executed-case record artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: a2ui-conformance-record
-          path: ${{ runner.temp }}/a2ui-conformance-record
+          path: ${{ runner.temp }}/conformance-record
           if-no-files-found: error
       - name: Type check conformance harness (nsh check)
         working-directory: conformance
         run: nsh check
       - name: Run conformance harness and negative skip-reason checks
-        run: node tests/conformance/run-conformance-tests.mjs --record-dir "$RUNNER_TEMP/a2ui-conformance-record"
+        run: node tests/conformance/run-conformance-tests.mjs --record-dir "$RUNNER_TEMP/conformance-record"
 
   nsh-test:
     name: Hardened nsh test (S0 gates, renderer revisions and lifecycle, O2)
