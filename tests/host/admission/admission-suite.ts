@@ -669,6 +669,43 @@ export async function runAdmissionSuite(
       assertHasErrorCode(reg, c.expectedCode, c.label, parityLog);
     }
 
+    // Host-bound component schemas must reject boolean (`true` or `false`) property and subschema nodes.
+    for (const [label, extraProps, extraRoot, expectedPtr] of [
+      ["d31_hb_boolean_true_property", { score: true }, {}, "/components/Bound/properties/score"],
+      ["d31_hb_boolean_false_property", { score: false }, {}, "/components/Bound/properties/score"],
+      [
+        "d31_hb_boolean_true_items",
+        { tags: { type: "array", items: true } },
+        {},
+        "/components/Bound/properties/tags/items",
+      ],
+      ["d31_hb_boolean_true_allof", {}, { allOf: [true] }, "/components/Bound/allOf/0"],
+    ] as const) {
+      const reg = registerCatalog({
+        catalogId: `test/${label}/v1`,
+        protocolVersion: "1.0",
+        components: {
+          Bound: {
+            type: "object",
+            additionalProperties: false,
+            metadata: {
+              extensions: {
+                com_aimpact_genui: { hostBound: true, dataProp: "snapshot", evidence: ["/a"], citable: true },
+              },
+            },
+            properties: {
+              component: { const: "Bound" },
+              snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+              ...extraProps,
+            },
+            required: ["component", "snapshot"],
+            ...extraRoot,
+          } as unknown as JsonSchema,
+        },
+      });
+      assertHasErrorCode(reg, "registration_prop_type", label, parityLog, expectedPtr);
+    }
+
     // Bad D3.4: catalog function writing literals to data model (e.g. MCP updateDataModel).
     const badWriterFn = registerCatalog({
       catalogId: "test/bad-writer-fn/v1",

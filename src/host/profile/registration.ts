@@ -465,52 +465,46 @@ function validateHostBoundClosedSchema(
   }
   if (schema.properties) {
     for (const [k, child] of Object.entries(schema.properties)) {
-      if (isPlainObject(child)) {
-        validateHostBoundClosedSchema(
-          child,
-          catalog,
-          joinPointer(joinPointer(pointer, "properties"), k),
-          errors,
-          false,
-          seen,
-        );
+      const childPtr = joinPointer(joinPointer(pointer, "properties"), k);
+      if (!isPlainObject(child)) {
+        errors.push({
+          code: "registration_prop_type",
+          pointer: childPtr,
+          message: `Host-bound component property "${k}" schema must be an object schema (boolean schemas are forbidden)`,
+        });
+        continue;
       }
+      validateHostBoundClosedSchema(child, catalog, childPtr, errors, false, seen);
     }
   }
-  if (isPlainObject(schema.items)) {
-    validateHostBoundClosedSchema(
-      schema.items,
-      catalog,
-      joinPointer(pointer, "items"),
-      errors,
-      false,
-      seen,
-    );
+  for (const singleSlot of ["items", "not", "contains", "propertyNames"] as const) {
+    if (!Object.hasOwn(raw, singleSlot) || raw[singleSlot] === undefined) continue;
+    const slotVal = raw[singleSlot];
+    const slotPtr = joinPointer(pointer, singleSlot);
+    if (!isPlainObject(slotVal)) {
+      errors.push({
+        code: "registration_prop_type",
+        pointer: slotPtr,
+        message: `Host-bound component "${singleSlot}" schema must be an object schema (boolean schemas are forbidden)`,
+      });
+      continue;
+    }
+    validateHostBoundClosedSchema(slotVal as unknown as JsonSchema, catalog, slotPtr, errors, false, seen);
   }
   if (Array.isArray(schema.allOf)) {
     for (let i = 0; i < schema.allOf.length; i += 1) {
       const b = schema.allOf[i];
-      if (isPlainObject(b)) {
-        validateHostBoundClosedSchema(
-          b,
-          catalog,
-          joinPointer(joinPointer(pointer, "allOf"), i),
-          errors,
-          false,
-          seen,
-        );
+      const branchPtr = joinPointer(joinPointer(pointer, "allOf"), i);
+      if (!isPlainObject(b)) {
+        errors.push({
+          code: "registration_prop_type",
+          pointer: branchPtr,
+          message: 'Host-bound component "allOf" branch must be an object schema (boolean schemas are forbidden)',
+        });
+        continue;
       }
+      validateHostBoundClosedSchema(b, catalog, branchPtr, errors, false, seen);
     }
-  }
-  if (isPlainObject(schema.not)) {
-    validateHostBoundClosedSchema(
-      schema.not,
-      catalog,
-      joinPointer(pointer, "not"),
-      errors,
-      false,
-      seen,
-    );
   }
 }
 
