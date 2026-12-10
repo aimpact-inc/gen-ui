@@ -21,6 +21,7 @@ import {
 import {
   CatalogRegistry,
   GenUiItem,
+  ModelText,
   GenUiRenderer,
   type ComponentInstance,
   type ItemAppearance,
@@ -219,6 +220,19 @@ const reportSurface = (rev: number) =>
     { bindings: {}, status: {}, ui: {} },
   );
 
+/** Model text in a prop the catalog declares `markdown-subset`, and one carrying raw HTML. */
+const richSurface = (rev: number) =>
+  surface(
+    "rich1",
+    rev,
+    [
+      { id: "root", component: "Column", children: ["body", "html"] },
+      { id: "body", component: "Rich", "@catalogId": "test/rich/v1", text: "Revenue **grew 12%** in *Q3*" },
+      { id: "html", component: "Rich", "@catalogId": "test/rich/v1", text: "Hidden <b>99</b>" },
+    ],
+    { bindings: {}, status: {}, ui: {} },
+  );
+
 /** A submit button, a component listing its accepted actions, and a component no catalog implements. */
 const miscSurface = (rev: number) =>
   surface(
@@ -260,6 +274,7 @@ const catalogSurface = (rev: number) =>
 
 const synthetic = new Map<string, (rev: number) => SurfaceRead>([
   ["cat1", catalogSurface],
+  ["rich1", richSurface],
   ["misc1", miscSurface],
   ["blk1", blockSurface],
   ["kline1", klineSurface],
@@ -299,6 +314,22 @@ registry.register({
       <KLine data={props().bars as never} class="h-64" accessibilityLabel="K-line chart" crosshairClass="stroke-muted-foreground" labelClass="text-xs text-muted-foreground" />
     )),
   },
+});
+
+registry.register({
+  definition: {
+    catalogId: "test/rich/v1",
+    protocolVersion: "1.0",
+    components: {
+      Rich: {
+        type: "object",
+        metadata: { extensions: { com_aimpact_genui: { textFormat: { text: "markdown-subset" } } } },
+        properties: { component: { const: "Rich" }, text: { type: "string" } },
+        required: ["component", "text"],
+      },
+    },
+  },
+  components: { Rich: propComponentWithContext((ctx) => <ModelText ctx={ctx} prop="text" testID={`rich-${ctx.componentId}`} />) },
 });
 
 registry.register({
@@ -376,6 +407,7 @@ const lifeProjection = projection("life1", 1);
 const klineProjection = projection("kline1", 1);
 const profProjection = projection("prof1", 1);
 const reportProjection = projection("o2report", 1);
+const richProjection = projection("rich1", 1);
 const catalogProjection = projection("cat1", 1);
 const miscProjection = projection("misc1", 1);
 const blockProjection = projection("blk1", 1);
@@ -386,7 +418,7 @@ const controllers = new Map<string, ItemController>();
 const inspections = new Map<string, () => SurfaceInspection>();
 
 // --- Scenes ---------------------------------------------------------------------------------------------------------
-type Scene = "list" | "filter" | "lifecycle" | "siblings" | "kline" | "profile" | "o2" | "misc" | "block" | "upgrade" | "catalog";
+type Scene = "list" | "filter" | "lifecycle" | "siblings" | "kline" | "profile" | "o2" | "rich" | "misc" | "block" | "upgrade" | "catalog";
 const scene = signal<Scene>("list");
 const lifeMounted = signal(true);
 const statusLine = signal("ready");
@@ -698,6 +730,9 @@ function App() {
       </If>
       <If when={scene() === "upgrade"}>
         <Item itemKey="upg1" projection={upgradeProjection} />
+      </If>
+      <If when={scene() === "rich"}>
+        <Item itemKey="rich1" projection={richProjection} />
       </If>
       <If when={scene() === "o2"}>
         <ListScene itemKey="o2report" projection={reportProjection} height="h-96" />

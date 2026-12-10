@@ -42,10 +42,10 @@ const CATALOG_COMPONENTS: ComponentInstance[] = [
     children: ["flt", "nar_ann", "nar_qtr", "txt", "cal", "tbl", "kv", "mt", "mt_missing", "badge", "st_failed", "st_ready", "prog", "lnk_ok", "lnk_blocked", "choice", "form", "confirm", "upg", "img", "vid", "aud", "tabs", "card", "row", "lst"],
   },
   { id: "flt", component: "FilterBar", filterId: "period", label: "Period", defaultValue: "annual", options: [{ label: "Annual", value: "annual" }, { label: "Quarterly", value: "quarterly" }, { label: "2026", value: "y2026" }] },
-  { id: "nar_ann", component: "Narrative", title: "Outlook", text: "Annual revenue rose 12%.", visibleWhen: { filter: "period", in: ["annual"] } },
+  { id: "nar_ann", component: "Narrative", title: "Outlook", text: "Annual revenue rose **12%**.", visibleWhen: { filter: "period", in: ["annual"] } },
   { id: "nar_qtr", component: "Narrative", text: "Quarterly revenue rose 3%.", visibleWhen: { filter: "period", in: ["quarterly"] } },
-  { id: "txt", component: "Text", text: "Margin was 41.5% in the period." },
-  { id: "cal", component: "Callout", tone: "warning", text: "Costs grew 9%." },
+  { id: "txt", component: "Text", text: "Margin was `41.5%` in the period." },
+  { id: "cal", component: "Callout", tone: "warning", text: "Costs grew *9%*." },
   {
     id: "tbl",
     component: "Table",
