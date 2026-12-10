@@ -1006,6 +1006,75 @@ export async function runAdmissionSuite(
       parityLog,
     );
 
+    // Narrowing cut 2: Child/ChildList/ComponentId under anyOf/oneOf/allOf/not/if/then/else is a registration error.
+    assertHasErrorCode(
+      registerCatalog({
+        catalogId: "test/childlist-under-anyof/v1",
+        protocolVersion: "1.0",
+        components: {
+          ListBox: {
+            type: "object",
+            properties: {
+              component: { const: "ListBox" },
+              fallback: { $ref: "common_types.json#/$defs/Child" },
+              sections: {
+                anyOf: [
+                  {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        children: { $ref: "common_types.json#/$defs/ChildList" },
+                      },
+                      required: ["children"],
+                      additionalProperties: false,
+                    },
+                  },
+                  { type: "null" },
+                ],
+              },
+            },
+            required: ["component", "fallback"],
+          },
+        },
+      }),
+      "schema_invalid",
+      "cat_childlist_under_anyof_rejected",
+      parityLog,
+    );
+    for (const [label, propSchema] of [
+      ["cat_child_under_oneof", { oneOf: [{ $ref: "common_types.json#/$defs/Child" }, { type: "null" }] }],
+      ["cat_child_under_prop_allof", { allOf: [{ $ref: "common_types.json#/$defs/Child" }] }],
+      ["cat_componentid_under_not", { not: { $ref: "common_types.json#/$defs/ComponentId" } }],
+      [
+        "cat_childlist_under_if_then",
+        {
+          if: { type: "array" },
+          then: { $ref: "common_types.json#/$defs/ChildList" },
+        },
+      ],
+    ] as const) {
+      assertHasErrorCode(
+        registerCatalog({
+          catalogId: `test/${label}/v1`,
+          protocolVersion: "1.0",
+          components: {
+            Bad: {
+              type: "object",
+              properties: {
+                component: { const: "Bad" },
+                slot: propSchema as unknown as JsonSchema,
+              },
+              required: ["component"],
+            },
+          },
+        }),
+        "schema_invalid",
+        label,
+        parityLog,
+      );
+    }
+
     // Supported keywords `minimum`, `maximum`, and `format` MUST be actively enforced at runtime.
     const strictKeywordsReg = registerCatalog({
       catalogId: "test/strict-keywords/v1",

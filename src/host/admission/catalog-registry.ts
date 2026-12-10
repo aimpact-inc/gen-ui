@@ -48,6 +48,133 @@ const CHECK_RULE_REFS = new Set([
   `${COMMON_TYPES_ABS_PREFIX}CheckRule`,
 ]);
 
+const STRUCTURAL_CHILD_REFS = new Set([
+  `${COMMON_TYPES_PREFIX}Child`,
+  `${COMMON_TYPES_ABS_PREFIX}Child`,
+  `${COMMON_TYPES_PREFIX}ChildList`,
+  `${COMMON_TYPES_ABS_PREFIX}ChildList`,
+  `${COMMON_TYPES_PREFIX}ComponentId`,
+  `${COMMON_TYPES_ABS_PREFIX}ComponentId`,
+]);
+
+const STRUCTURAL_CHILD_DEF_NAMES = new Set(["Child", "ChildList", "ComponentId"]);
+
+function isStructuralChildRef(ref: string, catalog: CatalogDefinition): boolean {
+  if (STRUCTURAL_CHILD_REFS.has(ref)) return true;
+  if (ref.startsWith("#/$defs/")) {
+    const defName = ref.slice("#/$defs/".length);
+    if (STRUCTURAL_CHILD_DEF_NAMES.has(defName) && !ownGet(catalog.$defs, defName)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function rejectChildRefsUnderCombiners(
+  schema: unknown,
+  catalog: CatalogDefinition,
+  pointer: string,
+  underCombiner: string | null,
+  isComponentRoot: boolean,
+  errors: AdmissionError[],
+  seen = new Set<string>(),
+): void {
+  if (!isPlainObject(schema)) return;
+
+  if (typeof schema.$ref === "string") {
+    const ref = schema.$ref;
+    if (isStructuralChildRef(ref, catalog)) {
+      if (underCombiner !== null) {
+        errors.push({
+          code: "schema_invalid",
+          pointer: joinPointer(pointer, "$ref"),
+          message: `Component schema cannot reference Child/ChildList/ComponentId under "${underCombiner}"`,
+        });
+      }
+      return;
+    }
+    if (ref.startsWith("#/$defs/")) {
+      const defName = ref.slice("#/$defs/".length);
+      const visitKey = `${underCombiner ?? ""}:${defName}`;
+      if (!seen.has(visitKey)) {
+        seen.add(visitKey);
+        const target = ownGet(catalog.$defs, defName);
+        if (target !== undefined) {
+          rejectChildRefsUnderCombiners(target, catalog, pointer, underCombiner, false, errors, seen);
+        }
+      }
+    }
+  }
+
+  for (const mapKey of ["properties", "patternProperties"] as const) {
+    const mapVal = schema[mapKey];
+    if (isPlainObject(mapVal)) {
+      for (const [k, child] of Object.entries(mapVal)) {
+        rejectChildRefsUnderCombiners(
+          child,
+          catalog,
+          joinPointer(joinPointer(pointer, mapKey), k),
+          underCombiner,
+          false,
+          errors,
+          seen,
+        );
+      }
+    }
+  }
+  for (const singleKey of ["items", "contains", "additionalProperties", "unevaluatedProperties"] as const) {
+    if (isPlainObject(schema[singleKey])) {
+      rejectChildRefsUnderCombiners(
+        schema[singleKey],
+        catalog,
+        joinPointer(pointer, singleKey),
+        underCombiner,
+        false,
+        errors,
+        seen,
+      );
+    }
+  }
+  for (const combinerKey of ["not", "if", "then", "else"] as const) {
+    if (isPlainObject(schema[combinerKey])) {
+      rejectChildRefsUnderCombiners(
+        schema[combinerKey],
+        catalog,
+        joinPointer(pointer, combinerKey),
+        underCombiner ?? combinerKey,
+        false,
+        errors,
+        seen,
+      );
+    }
+  }
+  for (const listCombiner of ["anyOf", "oneOf", "allOf"] as const) {
+    const branches = schema[listCombiner];
+    if (Array.isArray(branches)) {
+      for (let i = 0; i < branches.length; i += 1) {
+        const branch = branches[i];
+        const branchPtr = joinPointer(joinPointer(pointer, listCombiner), i);
+        // Allow top-level A2UI component mixin allOf (e.g. basic catalog Button combining Checkable + properties);
+        // reject Child/ChildList/ComponentId under any combiner inside property schemas or nested combiners.
+        const isTopMixinBranch =
+          isComponentRoot &&
+          listCombiner === "allOf" &&
+          isPlainObject(branch) &&
+          typeof branch.$ref !== "string";
+        rejectChildRefsUnderCombiners(
+          branch,
+          catalog,
+          branchPtr,
+          isTopMixinBranch ? underCombiner : (underCombiner ?? listCombiner),
+          false,
+          errors,
+          seen,
+        );
+      }
+    }
+  }
+}
+
 function rejectCheckRuleRefsInComponentSchema(
   schema: unknown,
   catalog: CatalogDefinition,
@@ -414,6 +541,7 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
 
         validateSupportedSchemaSubset(compSchema, catalog, compPtr, errors);
         rejectCheckRuleRefsInComponentSchema(compSchema, catalog, compPtr, errors);
+        rejectChildRefsUnderCombiners(compSchema, catalog, compPtr, null, true, errors);
 
         if (errors.length > preCompErrors) continue;
 
