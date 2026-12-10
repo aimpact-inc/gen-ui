@@ -88,6 +88,20 @@ describe("model-text parser (src/core/text)", () => {
     expect(md("~~~\n`<b>`\n~~~")).toEqual(rejectedAt(5));
   });
 
+  test("a fence opened in a list item stays literal in that item and ends at its closing line", () => {
+    expect(accepted("- ```\n sample\n ```\n- next").document.blocks).toEqual([
+      {
+        type: "list",
+        ordered: false,
+        items: [
+          { children: [{ type: "paragraph", content: [{ type: "text", text: "```\n sample\n ```" }] }] },
+          { children: [{ type: "paragraph", content: [{ type: "text", text: "next" }] }] },
+        ],
+      },
+    ]);
+    expect(md("- ```\n<b>\n```")).toEqual(rejectedAt(6));
+  });
+
   test("raw HTML is rejected with text_markup at its source offset", () => {
     expect(md("ok <span>9</span>")).toEqual(rejectedAt(3));
     // A backtick cannot open a code span across paragraphs, so the tag between them is raw HTML.

@@ -200,7 +200,7 @@ function parseBlocks(lines: readonly Line[], scan: Scan): TextBlock[] {
     // Fences, thematic breaks and setext underlines are outside the subset: their lines stay literal text,
     // never code, a list or a heading.
     if (FENCE.test(line.text)) {
-      const end = fenceEnd(lines, i);
+      const end = fenceEnd(lines, i + 1, line.text);
       blocks.push(literalBlock(lines.slice(i, end).map((l) => lineSpan(l, 0, l.text.length)), scan));
       i = end;
       continue;
@@ -237,12 +237,12 @@ function isLiteralLine(line: Line): boolean {
   return FENCE.test(line.text) || BREAK_LINE.test(line.text);
 }
 
-/** Index after the fence's closing line, or the end of the text when the fence is never closed. */
-function fenceEnd(lines: readonly Line[], from: number): number {
-  const open = FENCE.exec(lines[from]!.text)!;
+/** Index after the closing line of the fence `opener` opens, searching from `from`; the end when never closed. */
+function fenceEnd(lines: readonly Line[], from: number, opener: string): number {
+  const open = FENCE.exec(opener)!;
   const marker = open[1] ?? open[2]!;
   const closing = new RegExp(`^ *${marker[0] === "`" ? "`" : "~"}{${marker.length},}[ \\t]*$`);
-  for (let i = from + 1; i < lines.length; i += 1) {
+  for (let i = from; i < lines.length; i += 1) {
     if (closing.test(lines[i]!.text)) return i + 1;
   }
   return lines.length;
@@ -281,8 +281,17 @@ function parseList(
     if (!marker || marker.ordered !== first.ordered || marker.delimiter !== first.delimiter) break;
     const contentIndent = baseIndent + marker.contentIndent;
     const children: TextBlock[] = [];
-    const textLines: LineSpan[] = [lineSpan(line, contentIndent, line.text.length)];
+    const head = lineSpan(line, contentIndent, line.text.length);
     i += 1;
+    // A fence opened by the item's content is literal and ends with its closing line, inside this item.
+    if (FENCE.test(head.text)) {
+      const end = fenceEnd(lines, i, head.text);
+      children.push(literalBlock([head, ...lines.slice(i, end).map((l) => lineSpan(l, 0, l.text.length))], scan));
+      i = end;
+      items.push({ children });
+      continue;
+    }
+    const textLines: LineSpan[] = [head];
     while (i < lines.length && !isBlank(lines[i]!) && !isLiteralLine(lines[i]!) && indentOf(lines[i]!.text) >= contentIndent) {
       const nested = depth < MAX_LIST_DEPTH ? listMarker(lines[i]!.text.slice(contentIndent)) : null;
       if (nested && nested.indent === 0) {
