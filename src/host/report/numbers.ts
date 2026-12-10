@@ -350,7 +350,7 @@ export function createNumberComparator(config: NumberComparatorConfig = {}): Num
           rawUnit = undefined;
           while (spaced && /\s/.test(scrubbed[end - 1] ?? "")) end -= 1;
           // Attached directly to a word (`5months`, `3kinds`): identifier only for plain unsigned
-          // integers; decimals, exponents, or comma-grouped numbers still need evidence.
+          // integers; decimals or comma-grouped numbers still need evidence, exponents are unsupported.
           if (!spaced && isPlainIdentifierDigits) continue;
         }
       }
