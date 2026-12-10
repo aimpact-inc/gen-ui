@@ -23,8 +23,8 @@ export type AgentCallInvoker = (
 
 export class ManagedSurface implements A2uiSurface {
   readonly id: string;
-  readonly catalogId: string;
-  readonly catalog: CompiledCatalog;
+  readonly catalogId: string | undefined;
+  readonly catalog: CompiledCatalog | undefined;
   readonly dataModel: SurfaceDataModel;
   readonly theme: Readonly<Record<string, unknown>> | undefined = undefined;
   readonly sendDataModel: boolean;
@@ -40,7 +40,7 @@ export class ManagedSurface implements A2uiSurface {
 
   constructor(options: {
     readonly id: string;
-    readonly catalog: CompiledCatalog;
+    readonly catalog: CompiledCatalog | undefined;
     readonly catalogs: ReadonlyMap<string, CompiledCatalog>;
     readonly sendDataModel: boolean;
     readonly initialDataModel?: Readonly<Record<string, unknown>>;
@@ -48,7 +48,7 @@ export class ManagedSurface implements A2uiSurface {
     readonly onVersionBump?: () => void;
   }) {
     this.id = options.id;
-    this.catalogId = options.catalog.id;
+    this.catalogId = options.catalog?.id;
     this.catalog = options.catalog;
     this.#catalogs = options.catalogs;
     this.sendDataModel = options.sendDataModel;

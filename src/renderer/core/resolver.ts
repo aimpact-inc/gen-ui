@@ -202,10 +202,12 @@ export class SurfaceResolver {
     const compiled = catalog?.components.get(stored.type);
     if (!catalog || !compiled) {
       this.#emitErrorOnce(
-        "UNKNOWN_COMPONENT_TYPE",
+        catalog ? "UNKNOWN_COMPONENT_TYPE" : "CATALOG_NOT_FOUND",
         componentId,
         dataPath,
-        `Unknown component type '${stored.type}' in catalog '${stored.catalogId}' for component '${componentId}'.`,
+        catalog
+          ? `Unknown component type '${stored.type}' in catalog '${catalog.id}' for component '${componentId}'.`
+          : `No registered catalog resolves component '${componentId}' (catalogId: ${stored.catalogId}).`,
       );
       return this.#keepOrCreate(
         instanceKey,

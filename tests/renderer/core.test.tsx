@@ -282,6 +282,17 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(diagnostics.some((d) => d.kind === "a2ui_error" && d.message.includes("UNSUPPORTED_SYNTAX"))).toBe(true);
   });
 
+  test("creates surfaces without a default catalog when the component names its catalog", () => {
+    const { runtime } = makeBasicRuntime();
+    const errors = runtime.process([{ version: "1.0", createSurface: {
+      surfaceId: "s_explicit",
+      components: [{ id: "root", component: "Text", "@catalogId": BASIC_ID, text: "visible" }],
+    } }]);
+    expect(errors).toEqual([]);
+    expect(runtime.surface("s_explicit")?.catalogId).toBeUndefined();
+    expect(runtime.root("s_explicit")?.props.text).toBe("visible");
+  });
+
   test("checks prefer the result message and fall back to the rule message", () => {
     const { runtime } = makeBasicRuntime({ extraFunctions: [{
       name: "checkMessage",

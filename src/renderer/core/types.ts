@@ -185,7 +185,7 @@ export interface CompiledCatalog {
 export interface StoredComponent {
   readonly id: string;
   readonly type: string;
-  readonly catalogId: string;
+  readonly catalogId: string | undefined;
   readonly properties: Readonly<Record<string, unknown>>;
   readonly accessibility?: Readonly<Record<string, unknown>>;
   readonly checks?: readonly unknown[];
@@ -196,7 +196,7 @@ export interface StoredComponent {
 /** A mounted A2UI v1.0 surface managed by `SurfaceRuntime`. */
 export interface A2uiSurface {
   readonly id: string;
-  readonly catalogId: string;
+  readonly catalogId: string | undefined;
   readonly dataModel: DataModel;
   readonly theme: Readonly<Record<string, unknown>> | undefined;
   readonly sendDataModel: boolean;

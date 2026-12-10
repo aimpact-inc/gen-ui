@@ -101,8 +101,8 @@ export class MessageEngine {
       return;
     }
     const catalogId = typeof raw.catalogId === "string" ? raw.catalogId : undefined;
-    const catalog = catalogId ? this.#catalogs.get(catalogId) : undefined;
-    if (!catalog) {
+    const catalog = catalogId === undefined ? undefined : this.#catalogs.get(catalogId);
+    if (catalogId !== undefined && !catalog) {
       errors.push(
         errorEnvelope({
           code: "CATALOG_NOT_FOUND",
