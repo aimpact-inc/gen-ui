@@ -232,4 +232,8 @@ describe("model-text parser (src/core/text)", () => {
     expect(md("<b> " + "*".repeat(24000) + "Prose" + "*".repeat(24000))).toEqual(rejectedAt(0));
     expect(md("*".repeat(34) + "a" + "*".repeat(34) + " <b>")).toEqual(tooDeepAt(0));
   });
+
+  test("projected raw HTML before an over-deep delimiter is reported first", () => {
+    expect(md("<" + "*a ".repeat(17) + "x" + " a*".repeat(17) + ">")).toEqual(rejectedAt(0));
+  });
 });

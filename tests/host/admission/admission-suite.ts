@@ -2565,6 +2565,16 @@ export async function runAdmissionSuite(
     parityLog.push(`core_text:depth_16_17=>ok|${depth17.code}@${depth17.offset}`);
   });
 
+  await runCase("core_text.earlier_projected_html_wins_over_inline_depth", () => {
+    const source = "<" + "*a ".repeat(17) + "x" + " a*".repeat(17) + ">";
+    const parsed = parseModelText(source, "markdown-subset");
+    assert(!parsed.ok, "projected raw HTML must be rejected");
+    assertEqual(parsed.code, "text_markup", "projected raw HTML rejection code");
+    assertEqual(parsed.offset, 0, "projected raw HTML rejection offset");
+    assertEqual(parsed.message, "Raw HTML is outside the markdown subset and cannot be shown as literal text", "rejection reason");
+    parityLog.push(`core_text:earlier_projected_html=>${parsed.code}@${parsed.offset}`);
+  });
+
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   return {

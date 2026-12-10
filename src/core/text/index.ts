@@ -454,11 +454,9 @@ function resolveEmphasis(nodes: InlineNode[], scan: Scan): void {
     const opener = nodes[o] as Delimiter;
     const use = opener.end - opener.start >= 2 && closer.end - closer.start >= 2 ? 2 : 1;
     const depth = maxElemDepth(nodes, o + 1, i) + 1;
-    // Reject before constructing an over-deep elem so every subsequent walk stays bounded by MAX_INLINE_DEPTH.
-    if (depth > MAX_INLINE_DEPTH) {
-      reject(scan, opener.at[opener.end - use]!, INLINE_DEPTH);
-      return;
-    }
+    // Record the pair that first exceeds the limit. Keep matching outer delimiters because they can
+    // expose raw HTML earlier in the projection.
+    if (depth === MAX_INLINE_DEPTH + 1) reject(scan, opener.at[opener.end - use]!, INLINE_DEPTH);
     opener.end -= use;
     closer.start += use;
     nodes.splice(o + 1, i - o - 1, {
@@ -596,24 +594,29 @@ function checkRun(scan: Scan, text: string, at: readonly number[]): void {
 function checkProjection(scan: Scan, nodes: readonly InlineNode[]): void {
   let text = "";
   let at: number[] = [];
-  const walk = (list: readonly InlineNode[]) => {
-    for (const node of list) {
-      if (node.kind === "elem") {
-        walk(node.children);
-      } else if (node.kind === "code") {
-        checkRun(scan, text, at);
-        text = "";
-        at = [];
-      } else if (node.kind === "text") {
-        text += node.text;
-        appendRange(at, node.at, 0, node.at.length);
-      } else {
-        text += node.ch.repeat(node.end - node.start);
-        appendRange(at, node.at, node.start, node.end);
-      }
+  // Rejected spans can still contain deeply nested elements after delimiter resolution.
+  const stack = [nodes.values()];
+  while (stack.length > 0) {
+    const next = stack[stack.length - 1]!.next();
+    if (next.done) {
+      stack.pop();
+      continue;
     }
-  };
-  walk(nodes);
+    const node = next.value;
+    if (node.kind === "elem") {
+      stack.push(node.children.values());
+    } else if (node.kind === "code") {
+      checkRun(scan, text, at);
+      text = "";
+      at = [];
+    } else if (node.kind === "text") {
+      text += node.text;
+      appendRange(at, node.at, 0, node.at.length);
+    } else {
+      text += node.ch.repeat(node.end - node.start);
+      appendRange(at, node.at, node.start, node.end);
+    }
+  }
   checkRun(scan, text, at);
 }
 
