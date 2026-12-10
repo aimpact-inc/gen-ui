@@ -2,6 +2,8 @@
 // parsed JSON and returns findings; an empty list passes. No Node, NSH or DOM imports, so
 // the same file runs under node and inside `nsh test`.
 
+import { valueAt } from "../catalogs/standard/pointer.ts";
+
 export interface Finding {
   readonly check: "visible-when-copy" | "prop-name" | "missing-value" | "data-as-of" | "block-appearance";
   readonly pointer: string;
@@ -75,17 +77,38 @@ export function checkVisibleWhenCopy(catalog: CatalogDocument, published: Json):
 const ANNOTATIONS = new Set(["description", "title", "examples", "$comment"]);
 const NAME_MAPS = new Set(["properties", "patternProperties", "$defs"]);
 
-/** A schema without annotations, keys sorted, so equal types compare equal. */
-function typeSignature(schema: Json, inNameMap = false): string {
-  if (Array.isArray(schema)) return `[${schema.map((item) => typeSignature(item)).join(",")}]`;
+/** The catalog a schema belongs to, and the local references being resolved on the way to it. */
+interface SignatureScope {
+  readonly root: Json;
+  readonly resolving: ReadonlySet<string>;
+}
+
+/**
+ * A schema without annotations, keys sorted, so equal types compare equal. A catalog-local
+ * `$ref` counts as the schema it resolves to in its own catalog, since two catalogs may give
+ * the same reference different targets; a reference back into its own resolution keeps its
+ * spelling.
+ */
+function typeSignature(schema: Json, scope: SignatureScope, inNameMap = false): string {
+  if (Array.isArray(schema)) return `[${schema.map((item) => typeSignature(item, scope)).join(",")}]`;
   if (!isObject(schema)) return JSON.stringify(schema);
   const keys = Object.keys(schema)
     .filter((key) => inNameMap || !ANNOTATIONS.has(key))
     .sort();
-  const parts = keys.map(
-    (key) => `${JSON.stringify(key)}:${typeSignature(schema[key]!, !inNameMap && NAME_MAPS.has(key))}`,
-  );
+  const parts = keys.map((key) => {
+    const value = schema[key]!;
+    if (!inNameMap && key === "$ref" && typeof value === "string" && value.startsWith("#")) {
+      return `${JSON.stringify(key)}:${refSignature(value, scope)}`;
+    }
+    return `${JSON.stringify(key)}:${typeSignature(value, scope, !inNameMap && NAME_MAPS.has(key))}`;
+  });
   return `{${parts.join(",")}}`;
+}
+
+function refSignature(ref: string, scope: SignatureScope): string {
+  const target = scope.resolving.has(ref) ? undefined : (valueAt(scope.root, decodeURIComponent(ref.slice(1))) as Json | undefined);
+  if (target === undefined) return JSON.stringify(ref);
+  return typeSignature(target, { root: scope.root, resolving: new Set([...scope.resolving, ref]) });
 }
 
 function textFormatOf(definition: JsonObject, prop: string): string {
@@ -108,7 +131,8 @@ export function checkPropNames(catalogs: readonly CatalogDocument[]): Finding[] 
     for (const [component, definition] of Object.entries(catalog.components)) {
       for (const [prop, schema] of Object.entries(propertiesOf(definition))) {
         if (prop === "component") continue;
-        const signature = `${textFormatOf(definition, prop)} ${typeSignature(schema)}`;
+        const scope: SignatureScope = { root: catalog as unknown as Json, resolving: new Set() };
+        const signature = `${textFormatOf(definition, prop)} ${typeSignature(schema, scope)}`;
         const where = `${catalog.catalogId}#/components/${escapePointer(component)}/properties/${escapePointer(prop)}`;
         const signatures = byName.get(prop) ?? new Map<string, string[]>();
         signatures.set(signature, [...(signatures.get(signature) ?? []), where]);

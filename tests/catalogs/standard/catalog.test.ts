@@ -62,7 +62,8 @@ test("test kit fails each broken fixture on its own check", () => {
   const block = "example.org/testkit-example/v1#/components/ExampleBlock/properties";
   const cases: [string, [string, string][]][] = [
     ["visible-when-description", [["visible-when-copy", "/$defs/VisibleWhen"]]],
-    ["visible-when-extra-key", [["visible-when-copy", "/$defs/VisibleWhen"]]],
+    // The extra key also gives its visibleWhen a different resolved type from the standard's.
+    ["visible-when-extra-key", [["visible-when-copy", "/$defs/VisibleWhen"], ["prop-name", `${block}/visibleWhen`]]],
     [
       "visible-when-inline",
       [
@@ -70,7 +71,8 @@ test("test kit fails each broken fixture on its own check", () => {
         ["prop-name", `${block}/visibleWhen`],
       ],
     ],
-    ["visible-when-missing-def", [["visible-when-copy", "/$defs/VisibleWhen"]]],
+    // A reference that resolves to nothing has no type in common with the standard's.
+    ["visible-when-missing-def", [["visible-when-copy", "/$defs/VisibleWhen"], ["prop-name", `${block}/visibleWhen`]]],
     ["prop-name-conflict", [["prop-name", "example.org/testkit-example/v1#/components/ExampleReport/properties/layout"]]],
     ["prop-name-standard-conflict", [["prop-name", `${block}/title`]]],
   ];
@@ -83,4 +85,13 @@ test("test kit fails each broken fixture on its own check", () => {
       fixture,
     );
   }
+});
+
+test("checkPropNames compares what a catalog-local $ref resolves to, not its spelling", () => {
+  const valid = load("testkit/fixtures/valid.catalog.json");
+  const conflict = load("testkit/fixtures/broken/prop-ref-conflict.catalog.json");
+  assert.deepEqual(
+    checkPropNames([standard, valid, conflict]).map((finding) => [finding.check, finding.pointer]),
+    [["prop-name", "example.org/testkit-other/v1#/components/ExampleBlock/properties/captionValue"]],
+  );
 });

@@ -24,7 +24,8 @@ component-specific meaning gets its own name.
 - Example: a required `report | dashboard` enum on a report root and a nullable child
   prop must not both be called `layout`. Models conflate such pairs.
 - "Same type" means the prop schemas are equal after removing `description`, `title`,
-  `examples` and `$comment`. `default`, `enum`, `minLength` and nullability count.
+  `examples` and `$comment`. `default`, `enum`, `minLength` and nullability count. A
+  catalog-local `$ref` counts as the schema it resolves to in its own catalog.
 - The text format counts too. A `text` prop declared `markdown-subset` and a plain
   `text` prop are two meanings.
 - Reuse the standard catalog's schema for a shared name. For example, `title`, `label`
