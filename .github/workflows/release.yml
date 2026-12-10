@@ -1,0 +1,160 @@
+name: Release Host Entry (npm provenance)
+
+# Owner-invoked release workflow for the gen-ui Host entry (ADR-068 O3 (b)).
+# Only the repository owner dispatches a live publish (`dry_run: false`).
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Verify Host suites and pack without publishing to npm"
+        type: boolean
+        required: true
+        default: true
+      npm_tag:
+        description: "npm dist-tag for publish"
+        type: choice
+        required: true
+        default: latest
+        options:
+          - latest
+          - next
+
+concurrency:
+  group: release-host
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  # Placeholder field: the final npm package name is decided on aimpact-inc/byok-sdk#2968
+  # before gen-ui#6 leaves draft. Both dry-run and publish read `name` and `version`
+  # directly from `package.json` as the single source of truth.
+  PACKAGE_NAME_PLACEHOLDER: "<read-from-package.json>"
+
+jobs:
+  release-host:
+    name: Verify and Publish Host Entry
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Read package metadata from package.json
+        id: pkg
+        run: |
+          node - <<'JS'
+          const fs = require("node:fs");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const name = typeof pkg.name === "string" ? pkg.name.trim() : "";
+          const version = typeof pkg.version === "string" ? pkg.version.trim() : "";
+          const isPrivate = pkg.private === true;
+          const hasHostExport =
+            typeof pkg.exports === "object" &&
+            pkg.exports !== null &&
+            Object.prototype.hasOwnProperty.call(pkg.exports, "./host");
+
+          const lines = [
+            `name=${name}`,
+            `version=${version}`,
+            `private=${isPrivate}`,
+            `has_host_export=${hasHostExport}`,
+          ];
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
+          console.log(
+            `Package metadata from package.json: name=${name} version=${version} private=${isPrivate} hasHostExport=${hasHostExport}`,
+          );
+          JS
+
+      - name: Fail closed on publish preconditions
+        if: ${{ inputs.dry_run == false }}
+        env:
+          PKG_NAME: ${{ steps.pkg.outputs.name }}
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}
+          PKG_PRIVATE: ${{ steps.pkg.outputs.private }}
+          HAS_HOST_EXPORT: ${{ steps.pkg.outputs.has_host_export }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PKG_NAME" ] || [ "$PKG_NAME" = "$PACKAGE_NAME_PLACEHOLDER" ]; then
+            echo "::error::package.json name is missing or still a placeholder; finalize the npm package name first."
+            exit 1
+          fi
+          if [ "$PKG_PRIVATE" = "true" ]; then
+            echo "::error::package.json has private=true; refuse to publish a private package."
+            exit 1
+          fi
+          if [ -z "$PKG_VERSION" ] || [ "$PKG_VERSION" = "0.0.0" ]; then
+            echo "::error::package.json version must be a release version (not 0.0.0)."
+            exit 1
+          fi
+          if [ "$HAS_HOST_EXPORT" != "true" ]; then
+            echo "::error::package.json is missing exports[\"./host\"]."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Fetch pinned upstreams
+        run: npm run s0:setup
+
+      - name: Verify Host admission suite (Node, Bun, workerd)
+        run: |
+          node tests/host/admission/run-admission-tests.mjs
+          bun tests/host/admission/run-admission-tests.mjs
+          node tests/host/admission/run-workerd.mjs
+
+      - name: Verify Host report suite (Node, Bun, workerd)
+        run: |
+          node tests/host/report/run-report-tests.mjs
+          bun tests/host/report/run-report-tests.mjs
+          node tests/host/report/run-workerd.mjs
+
+      - name: Pack dry-run inspection
+        run: npm pack --dry-run
+
+      - name: Publish Host entry with npm provenance
+        if: ${{ inputs.dry_run == false }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public --tag "${{ inputs.npm_tag }}"
+
+      - name: Verify published version and provenance attestation
+        if: ${{ inputs.dry_run == false }}
+        env:
+          PKG_NAME: ${{ steps.pkg.outputs.name }}
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          set -euo pipefail
+          SPEC="${PKG_NAME}@${PKG_VERSION}"
+          echo "Waiting for registry visibility of ${SPEC}"
+          for attempt in 1 2 3 4 5 6; do
+            if npm view "${SPEC}" version >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$attempt" -eq 6 ]; then
+              echo "::error::${SPEC} did not appear in npm registry after publishing."
+              exit 1
+            fi
+            sleep 5
+          done
+
+          echo "Checking registry metadata and attestations for ${SPEC}"
+          npm view "${SPEC}" version dist.integrity dist.attestations --json
+
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "$VERIFY_DIR"' EXIT
+          cd "$VERIFY_DIR"
+          npm init -y >/dev/null
+          npm install --ignore-scripts "${SPEC}"
+          npm audit signatures

@@ -1,0 +1,201 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import esbuild from "esbuild";
+import { ensureAllUpstreams, REPO_ROOT } from "../../s0/setup-upstream.mjs";
+import { runNumberComparatorGoldenSuite } from "./number-comparator-golden.ts";
+import { runReportSuite } from "./report-suite.ts";
+
+const upstreams = ensureAllUpstreams();
+const loadJson = (p) => JSON.parse(readFileSync(p, "utf8"));
+
+const standardCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/standard/catalog.json"));
+const finUiCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/fin-ui/catalog.json"));
+const baziUiCatalog = loadJson(resolve(REPO_ROOT, "fixtures/catalogs/bazi-ui/catalog.json"));
+const paipanGolden = loadJson(
+  resolve(upstreams.bazi, "packages/bazi/src/view/__tests__/fixtures/paipan.golden.json"),
+);
+const baziSelection = paipanGolden.cases[0].selections[0].selection;
+
+const outDir = resolve(REPO_ROOT, "node_modules/.gen-ui-host-report-workerd-tmp");
+rmSync(outDir, { recursive: true, force: true });
+mkdirSync(outDir, { recursive: true });
+
+// 1. Verify the combined Host report/presentation/upgrade + admission/profile bundle has ZERO
+//    node_modules/*, node:*, @a2ui/web_core, zod, lit, nsh, spike/, or DOM dependencies.
+const bundleEntrySource = `
+export * from "./src/host/admission/index.ts";
+export * from "./src/host/profile/index.ts";
+export * from "./src/host/presentation/index.ts";
+export * from "./src/host/upgrade/index.ts";
+export * from "./src/host/report/index.ts";
+`;
+
+const hostEntryBuild = await esbuild.build({
+  stdin: {
+    contents: bundleEntrySource,
+    resolveDir: REPO_ROOT,
+    loader: "ts",
+    sourcefile: "host-all-entry.ts",
+  },
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  target: "es2022",
+  outfile: resolve(outDir, "host-report-entry.mjs"),
+  metafile: true,
+});
+
+for (const inputPath of Object.keys(hostEntryBuild.metafile.inputs)) {
+  if (
+    inputPath.includes("node_modules/") ||
+    inputPath.includes("nsh") ||
+    inputPath.includes("spike/")
+  ) {
+    throw new Error(`Bundled Host report entry pulled forbidden dependency: ${inputPath}`);
+  }
+}
+
+const hostEntryCode = readFileSync(resolve(outDir, "host-report-entry.mjs"), "utf8");
+for (const forbidden of [
+  /\bfrom\s+["']node:/,
+  /\brequire\s*\(\s*["']node:/,
+  /\bnew\s+Function\b/,
+  /\beval\s*\(/,
+  /\bdocument\./,
+  /\bwindow\./,
+]) {
+  if (forbidden.test(hostEntryCode)) {
+    throw new Error(`Bundled Host report entry matched forbidden pattern ${forbidden}`);
+  }
+}
+console.log(
+  `[workerd] Bundled Host report+presentation+upgrade+admission+profile entry verified zero external/Node/NSH/DOM deps (${Buffer.byteLength(hostEntryCode, "utf8")} bytes)`,
+);
+
+// 2. Build and run the full report + golden number comparator suite inside real workerd
+//    (NO nodejs_compat, NO dynamic code generation).
+writeFileSync(
+  resolve(outDir, "fixtures.json"),
+  JSON.stringify({
+    standardCatalog,
+    finUiCatalog,
+    baziUiCatalog,
+    baziSelection,
+  }),
+);
+
+const workerEntrySource = `
+import fixtures from "./fixtures.json";
+import * as hostEntry from "./host-report-entry.mjs";
+import { runNumberComparatorGoldenSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/report/number-comparator-golden.ts"))};
+import { runReportSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/report/report-suite.ts"))};
+
+export default {
+  async test() {
+    let fnBlocked = false;
+    let evalBlocked = false;
+    try { new Function("return 1")(); } catch { fnBlocked = true; }
+    try { (0, eval)("1 + 1"); } catch { evalBlocked = true; }
+    if (!fnBlocked || !evalBlocked) {
+      throw new Error("workerd runtime did not block dynamic code generation");
+    }
+
+    for (const fnName of [
+      "classifyComponentKind",
+      "createPresentationPolicy",
+      "createNumberComparator",
+      "admitReportSubmission",
+      "HostSurfaceItem",
+      "projectSurfaceForRenderer",
+    ]) {
+      if (typeof hostEntry[fnName] !== "function") {
+        throw new Error("Bundled host-report-entry.mjs missing expected export: " + fnName);
+      }
+    }
+
+    const numberReport = runNumberComparatorGoldenSuite();
+    const reportReport = await runReportSuite("workerd", fixtures);
+
+    for (const r of [...numberReport.results, ...reportReport.results]) {
+      if (!r.passed) {
+        console.log("[workerd] FAIL", r.name, r.error ?? "");
+      }
+    }
+    console.log("[workerd] Number Comparator Golden:", numberReport.passed, "passed,", numberReport.failed, "failed");
+    console.log("[workerd] Host Report Suite:", reportReport.passed, "passed,", reportReport.failed, "failed");
+    console.log("WORKERD_REPORT_PARITY:" + numberReport.parityFingerprint + "||" + reportReport.parityFingerprint);
+
+    if (numberReport.failed > 0 || reportReport.failed > 0) {
+      throw new Error(
+        "workerd host report suite had " + (numberReport.failed + reportReport.failed) + " failures",
+      );
+    }
+  }
+};
+`;
+
+writeFileSync(resolve(outDir, "entry.ts"), workerEntrySource);
+
+const testWorkerBuild = await esbuild.build({
+  entryPoints: [resolve(outDir, "entry.ts")],
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  target: "es2022",
+  outfile: resolve(outDir, "worker.mjs"),
+  metafile: true,
+});
+
+for (const inputPath of Object.keys(testWorkerBuild.metafile.inputs)) {
+  if (inputPath.includes("node_modules/@a2ui") || inputPath.includes("nsh")) {
+    throw new Error(`workerd report test bundle pulled forbidden module: ${inputPath}`);
+  }
+}
+
+const capnp = `using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    (name = "gen-ui-host-report-workerd", worker = .reportWorker),
+  ],
+);
+
+const reportWorker :Workerd.Worker = (
+  modules = [
+    (name = "worker.mjs", esModule = embed "worker.mjs"),
+  ],
+  compatibilityDate = "2026-01-01",
+);
+`;
+writeFileSync(resolve(outDir, "workerd.capnp"), capnp);
+
+const workerdBin = resolve(REPO_ROOT, "node_modules/.bin/workerd");
+const output = execFileSync(workerdBin, ["test", resolve(outDir, "workerd.capnp")], {
+  encoding: "utf8",
+  stdio: ["ignore", "pipe", "pipe"],
+});
+process.stdout.write(output);
+
+// 3. Verify bit-for-bit cross-runtime parity against Node!
+const nodeNumber = runNumberComparatorGoldenSuite();
+const nodeReport = await runReportSuite(`node@${process.version}`, {
+  standardCatalog,
+  finUiCatalog,
+  baziUiCatalog,
+  baziSelection,
+});
+const nodeParity = `${nodeNumber.parityFingerprint}||${nodeReport.parityFingerprint}`;
+
+const parityMatch = output.match(/^WORKERD_REPORT_PARITY:(.*)$/m);
+if (!parityMatch) {
+  throw new Error("Missing WORKERD_REPORT_PARITY output from workerd run");
+}
+if (parityMatch[1] !== nodeParity) {
+  throw new Error(
+    `Cross-runtime parity mismatch between workerd and Node!\nworkerd: ${parityMatch[1]}\nnode:    ${nodeParity}`,
+  );
+}
+console.log(
+  `[workerd] Cross-runtime parity with Node verified: ${nodeNumber.passed + nodeReport.passed} cases passed, 0 failed`,
+);
