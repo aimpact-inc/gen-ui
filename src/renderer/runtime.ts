@@ -30,7 +30,7 @@ export interface SurfaceRuntimeOptions {
 
 interface MountedSurface {
   readonly surface: A2uiSurface;
-  readonly resolver: NodeResolver<ComponentApi, FunctionImplementation>;
+  resolver: NodeResolver<ComponentApi, FunctionImplementation> | null;
   readonly subscriptions: readonly { unsubscribe(): void }[];
 }
 
@@ -67,12 +67,16 @@ export class SurfaceRuntime {
     } finally {
       this.#processing = false;
     }
-    for (const error of errors) {
+    // A surface's resolver is built once its initial data model is in, so its tree resolves once.
+    for (const mounted of this.#mounted.values()) this.#resolverOf(mounted);
+    for (const message of errors) {
+      // Processing errors come back as A2UI `error` messages: `{ version, error: { code, message, … } }`.
+      const error = (message.error ?? {}) as Record<string, unknown>;
       this.#options.diagnostics({
         kind: "a2ui_error",
         surfaceId: typeof error.surfaceId === "string" ? error.surfaceId : undefined,
-        code: String(error.code ?? "UNKNOWN"),
-        message: String(error.message ?? ""),
+        code: String(error.code),
+        message: String(error.message),
         ...(typeof error.path === "string" ? { path: error.path } : {}),
       });
     }
@@ -91,7 +95,7 @@ export class SurfaceRuntime {
 
   root(surfaceId: string): ComponentNode | undefined {
     const mounted = this.#mounted.get(surfaceId);
-    return mounted ? peekValue(mounted.resolver.rootNode) : undefined;
+    return mounted ? peekValue(this.#resolverOf(mounted).rootNode) : undefined;
   }
 
   /** Live resolver subscriptions of a surface (0 once it is gone). */
@@ -142,8 +146,8 @@ export class SurfaceRuntime {
         this.#options.diagnostics({
           kind: "a2ui_error",
           surfaceId: typeof rec.surfaceId === "string" ? rec.surfaceId : surface.id,
-          code: String(rec.code ?? "UNKNOWN"),
-          message: String(rec.message ?? ""),
+          code: String(rec.code),
+          message: String(rec.message),
           ...(typeof rec.path === "string" ? { path: rec.path } : {}),
         });
         this.#notify();
@@ -159,15 +163,14 @@ export class SurfaceRuntime {
       );
     }
     if (this.#options.profile) this.#guardHostPaths(surface);
-    const resolver = new NodeResolver<ComponentApi, FunctionImplementation>(surface);
-    this.#mounted.set(surface.id, { surface, resolver, subscriptions });
+    this.#mounted.set(surface.id, { surface, resolver: null, subscriptions });
   }
 
   #detach(surfaceId: string): void {
     const mounted = this.#mounted.get(surfaceId);
     if (!mounted) return;
     this.#mounted.delete(surfaceId);
-    mounted.resolver.dispose();
+    mounted.resolver?.dispose();
     for (const sub of mounted.subscriptions) sub.unsubscribe();
     this.#notify();
   }
@@ -187,6 +190,11 @@ export class SurfaceRuntime {
       }
       return set(path, value, preserveNull);
     }) as typeof dataModel.set;
+  }
+
+  #resolverOf(mounted: MountedSurface): NodeResolver<ComponentApi, FunctionImplementation> {
+    mounted.resolver ??= new NodeResolver<ComponentApi, FunctionImplementation>(mounted.surface);
+    return mounted.resolver;
   }
 
   #notify(): void {

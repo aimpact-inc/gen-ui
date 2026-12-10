@@ -1,3 +1,5 @@
 node_modules/
 .nsh/
 target/
+nsh.lock
+bun.lock

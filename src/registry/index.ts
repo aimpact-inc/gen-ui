@@ -54,6 +54,10 @@ export class CatalogRegistry {
     if (typeof catalogId !== "string" || catalogId.length === 0) {
       throw new Error("Catalog definition has no catalogId");
     }
+    // A definition without `protocolVersion` is a 0.9 catalog by the spec's default; this renderer is v1.0 only.
+    if (typeof definition.protocolVersion !== "string" || !/^1\.0(?:\.\d+)?$/.test(definition.protocolVersion)) {
+      throw new Error(`Catalog "${catalogId}" is not an A2UI v1.0 catalog (protocolVersion ${JSON.stringify(definition.protocolVersion)})`);
+    }
     if (this.#catalogs.has(catalogId)) {
       throw new Error(`Catalog "${catalogId}" is already registered`);
     }
@@ -106,7 +110,7 @@ function toA2uiCatalog(
   for (const fn of functions) byName.set(fn.name, fn);
   return new Catalog<ComponentApi, FunctionImplementation>(
     base.id,
-    base.protocolVersion ?? "1.0",
+    definition.protocolVersion as string,
     Array.from(base.components.values()),
     Array.from(byName.values()),
     base.themeSchema,
