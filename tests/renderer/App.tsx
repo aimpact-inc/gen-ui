@@ -1,4 +1,5 @@
 import { host, List, mount, signal, Text, View, type Signal } from "nsh";
+import { Button } from "nsh/base";
 import { KLine, KpiStrip } from "fin-ui";
 import standardCatalogJson from "../../fixtures/catalogs/standard/catalog.json";
 import finUiCatalogJson from "../../fixtures/catalogs/fin-ui/catalog.json";
@@ -23,6 +24,7 @@ import {
   ModelText,
   GenUiRenderer,
   type ComponentInstance,
+  type ItemAppearance,
   type ItemController,
   type ItemProjection,
   type LifecycleEvent,
@@ -231,8 +233,37 @@ const richSurface = (rev: number) =>
     { bindings: {}, status: {}, ui: {} },
   );
 
+/** A submit button, a component listing its accepted actions, and a component no catalog implements. */
+const miscSurface = (rev: number) =>
+  surface(
+    "misc1",
+    rev,
+    [
+      { id: "root", component: "Column", children: ["go", "accepted", "mystery"] },
+      {
+        id: "go",
+        component: "Button",
+        label: "Go",
+        action: { event: { name: "submit_choice", context: { choice: { "@path": "/ui/choice" }, fixed: "yes" } } },
+      },
+      { id: "accepted", component: "Accepted", "@catalogId": "test/probe/v1" },
+      { id: "mystery", component: "FutureWidget" },
+    ],
+    { bindings: {}, status: {}, ui: { choice: "quarterly" } },
+  );
+
+/** A Host-bound block whose status the Host wrote as `failed`. */
+const blockSurface = (rev: number) =>
+  surface("blk1", rev, [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock("kpi_main")], {
+    bindings: { kpi_main: KPI_V1 },
+    status: { kpi_blk: "failed" },
+    ui: {},
+  });
+
 const synthetic = new Map<string, (rev: number) => SurfaceRead>([
   ["rich1", richSurface],
+  ["misc1", miscSurface],
+  ["blk1", blockSurface],
   ["kline1", klineSurface],
   ["prof1", profileSurface],
   ["o2report", reportSurface],
@@ -288,6 +319,19 @@ registry.register({
   components: { Rich: propComponentWithContext((ctx) => <ModelText ctx={ctx} prop="text" testID={`rich-${ctx.componentId}`} />) },
 });
 
+registry.register({
+  definition: {
+    catalogId: "test/probe/v1",
+    protocolVersion: "1.0",
+    components: { Accepted: { type: "object", properties: { component: { const: "Accepted" } }, required: ["component"] } },
+  },
+  components: {
+    Accepted: propComponentWithContext((ctx) => (
+      <Text>{`ACCEPTED:${ctx.acceptedActions().map((a) => `${a.sourceComponentId}/${a.name}`).join(",")}`}</Text>
+    )),
+  },
+});
+
 /** Pending `read()` replies by item, for scenes that settle reads out of order. */
 const deferred = new Map<string, Array<(result: ReadResult) => void>>();
 let lifecycleRead: () => ReadResult = () => lifecycleSurface(1, KPI_V1);
@@ -310,6 +354,7 @@ source.respond = (_botId, itemKey) => {
   const hosted = hostItems.get(itemKey);
   if (hosted) return hosted.readForRenderer(supported()) as unknown as ReadResult;
   if (itemKey === "life1") return lifecycleRead();
+  if (itemKey === "upg1") return { kind: "upgrade_required", reason: "unknown_item_catalog", missingCatalogIds: ["example/future/v1"] };
   const make = synthetic.get(itemKey);
   if (make) return make(projections.get(itemKey)!().rev);
   throw new Error(`no read for ${itemKey}`);
@@ -337,13 +382,16 @@ const klineProjection = projection("kline1", 1);
 const profProjection = projection("prof1", 1);
 const reportProjection = projection("o2report", 1);
 const richProjection = projection("rich1", 1);
+const miscProjection = projection("misc1", 1);
+const blockProjection = projection("blk1", 1);
+const upgradeProjection = projection("upg1", 1);
 const advance = (p: Signal<ItemProjection>, rev: number) => p.set({ rev, acceptedActions: [] });
 
 const controllers = new Map<string, ItemController>();
 const inspections = new Map<string, () => SurfaceInspection>();
 
 // --- Scenes ---------------------------------------------------------------------------------------------------------
-type Scene = "list" | "filter" | "lifecycle" | "siblings" | "kline" | "profile" | "o2" | "rich";
+type Scene = "list" | "filter" | "lifecycle" | "siblings" | "kline" | "profile" | "o2" | "rich" | "misc" | "block" | "upgrade";
 const scene = signal<Scene>("list");
 const lifeMounted = signal(true);
 const statusLine = signal("ready");
@@ -483,7 +531,13 @@ host.on("report_keys", (itemKey: unknown) => {
 
 host.on("swap_kline_rev2", () => advance(klineProjection, 2));
 
-host.on("text_markup", () => host.post("text_markup", diagnostics.filter((d) => d.kind === "text_markup")));
+host.on("diagnostics", (kind: unknown) => host.post("diagnostics", diagnostics.filter((d) => d.kind === kind)));
+
+host.on("source_log", () => host.post("source_log", { actions: source.actions, retries: source.retries, reads: source.reads }));
+
+host.on("accept_go", () =>
+  miscProjection.set({ rev: miscProjection().rev, acceptedActions: [{ sourceComponentId: "accepted", name: "submit_choice" }] }),
+);
 
 host.on("profile_state", () => {
   const mounted = controllers.get("prof1")?.mounted;
@@ -541,6 +595,22 @@ const LIST_ROWS = [
   { id: "next-row", kind: "text" as const, label: "Next transcript row" },
 ];
 
+/** Block and upgrade appearance an app would supply. */
+const appearance: ItemAppearance = {
+  block: (state, content) => (
+    <View class="gap-1">
+      {content}
+      <If when={state.status() === "failed"}>
+        <Text>{`BLOCK:${state.componentId}:failed`}</Text>
+        <Button testID={`retry-${state.componentId}`} onPress={state.retry}>
+          <Text>Retry</Text>
+        </Button>
+      </If>
+    </View>
+  ),
+  upgradeRequired: (read) => <Text>{`UPGRADE:${read.reason}:${read.missingCatalogIds.join(",")}`}</Text>,
+};
+
 function Item(props: { itemKey: string; projection: () => ItemProjection }) {
   return (
     <GenUiItem
@@ -548,6 +618,7 @@ function Item(props: { itemKey: string; projection: () => ItemProjection }) {
       botId="bot-a"
       itemKey={props.itemKey}
       projection={props.projection}
+      appearance={appearance}
       controller={(c) => controllers.set(props.itemKey, c)}
       inspect={(read) => inspections.set(props.itemKey, read)}
     />
@@ -598,6 +669,15 @@ function App() {
       </If>
       <If when={scene() === "profile"}>
         <Item itemKey="prof1" projection={profProjection} />
+      </If>
+      <If when={scene() === "misc"}>
+        <Item itemKey="misc1" projection={miscProjection} />
+      </If>
+      <If when={scene() === "block"}>
+        <Item itemKey="blk1" projection={blockProjection} />
+      </If>
+      <If when={scene() === "upgrade"}>
+        <Item itemKey="upg1" projection={upgradeProjection} />
       </If>
       <If when={scene() === "rich"}>
         <Item itemKey="rich1" projection={richProjection} />

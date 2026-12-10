@@ -24,11 +24,17 @@ const CITATION = "genui-citation";
  */
 export function ModelText(props: ModelTextProps): JSX.Element {
   const { ctx } = props;
+  // Views re-read on every runtime change; a rejected text is reported once per value.
+  let reported: string | null = null;
   const document = (): TextViewDocument | null => {
     const value = ctx.props()[props.prop];
-    const parsed = parseModelText(typeof value === "string" ? value : value === undefined ? "" : String(value), ctx.textFormat(props.prop));
+    const text = typeof value === "string" ? value : value === undefined ? "" : String(value);
+    const parsed = parseModelText(text, ctx.textFormat(props.prop));
     if (!parsed.ok) {
-      ctx.diagnostic({ kind: "text_markup", surfaceId: ctx.surfaceId(), componentId: ctx.componentId, prop: props.prop, message: parsed.message });
+      if (reported !== text) {
+        reported = text;
+        ctx.diagnostic({ kind: "text_markup", surfaceId: ctx.surfaceId(), componentId: ctx.componentId, prop: props.prop, message: parsed.message });
+      }
       return null;
     }
     return withCitations(parsed.document, props.citations?.() ?? []);

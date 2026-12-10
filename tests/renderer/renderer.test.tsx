@@ -4,7 +4,7 @@ const DESKTOP = {
   platform: "macos" as const,
   width: 1100,
   height: 900,
-  host: { handlers: { keys: null, profile: null, o2: null, text_markup: null } },
+  host: { handlers: { keys: null, profile: null, o2: null, diagnostics: null, source_log: null } },
 };
 
 async function post<T>(app: App, event: string, reply: string, payload?: unknown): Promise<T> {
@@ -177,8 +177,63 @@ describe("A2UI v1.0 NSH renderer: revisions and surface lifecycle (ADR-068 D2)",
     await app.waitFor("id:rich-body");
     expect(app.texts()).toContain("Revenue grew 12% in Q3");
     expect(app.texts().some((t) => t.includes("99"))).toBe(false);
-    const reported = await post<Array<{ componentId: string; prop: string }>>(app, "text_markup", "text_markup");
-    expect(reported.map((d) => `${d.componentId}.${d.prop}`)).toContain("html.text");
+    const reported = await post<Array<{ componentId: string; prop: string }>>(app, "diagnostics", "diagnostics", "text_markup");
+    expect(reported.map((d) => `${d.componentId}.${d.prop}`)).toEqual(["html.text"]);
+  });
+
+  test("a user submission reaches source.act once, with the item, rev, surface, component and resolved context", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "misc");
+    await app.waitFor("id:a2ui-misc1-go");
+    await app.press("id:a2ui-misc1-go");
+    await app.wait(0);
+    const log = await post<{ actions: unknown[] }>(app, "source_log", "source_log");
+    expect(log.actions).toEqual([
+      {
+        botId: "bot-a",
+        itemKey: "misc1",
+        rev: 1,
+        surfaceId: "misc1.r1",
+        name: "submit_choice",
+        sourceComponentId: "go",
+        context: { choice: "quarterly", fixed: "yes" },
+      },
+    ]);
+  });
+
+  test("accepted actions from the projection reach the component without a read", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "misc");
+    await app.waitFor("text:ACCEPTED:");
+    const reads = (await post<{ reads: string[] }>(app, "source_log", "source_log")).reads.filter((k) => k === "misc1").length;
+    await app.host.send("accept_go");
+    await app.waitFor("text:ACCEPTED:accepted/submit_choice");
+    const after = (await post<{ reads: string[] }>(app, "source_log", "source_log")).reads.filter((k) => k === "misc1").length;
+    expect(after).toBe(reads);
+  });
+
+  test("a component no registered catalog implements takes no layout and is reported", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "misc");
+    await app.waitFor("id:a2ui-misc1-go");
+    expect(app.layout("id:a2ui-misc1-mystery")).toBeNull();
+    const reported = await post<Array<{ componentId: string; type: string }>>(app, "diagnostics", "diagnostics", "unknown_component");
+    expect(reported.map((d) => `${d.componentId}:${d.type}`)).toEqual(["mystery:FutureWidget"]);
+  });
+
+  test("a failed block shows the app's block appearance, and its retry reaches source.retryBlock", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "block");
+    await app.waitFor("text:BLOCK:kpi_blk:failed");
+    await app.press("id:retry-kpi_blk");
+    const log = await post<{ retries: string[] }>(app, "source_log", "source_log");
+    expect(log.retries).toEqual(["blk1#kpi_blk"]);
+  });
+
+  test("an item the Host answers with upgrade_required shows the app's upgrade appearance", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "upgrade");
+    await app.waitFor("text:UPGRADE:unknown_item_catalog:example/future/v1");
   });
 
   test("O2: rev swap of a 50-component report surface inside the List (20 runs)", async () => {
@@ -188,7 +243,8 @@ describe("A2UI v1.0 NSH renderer: revisions and surface lifecycle (ADR-068 D2)",
     const result = await post<{ median: number; processMedian: number; samples: number[]; rendered: string }>(app, "measure_rev_swap", "o2", 20);
     await app.waitFor(`text:${result.rendered}`);
     expect(result.samples).toHaveLength(20);
-    // Projection advance to the new revision rendered; `process` is the createSurface share (web_core + resolver).
+    // JS side only, from the projection advance to the new revision mounted, re-rendered and the previous surface
+    // deleted; native layout and paint are excluded. `process` is the createSurface share (web_core + resolver).
     console.log(
       `O2 rev_swap_median_ms=${result.median.toFixed(3)} process_median_ms=${result.processMedian.toFixed(3)} runs=20 ` +
         `samples_ms=${result.samples.map((s) => s.toFixed(2)).join(",")}`,
