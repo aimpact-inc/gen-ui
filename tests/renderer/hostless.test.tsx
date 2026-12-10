@@ -292,6 +292,42 @@ describe("hostless pre-mount A2UI v1.0 admission through the public renderer ent
     expect(hostless.admission.hasSurface("hl_prof_dm")).toBe(true);
   });
 
+  test("rejects reentrant hostless calls from a SurfaceRuntime subscriber without state change", () => {
+    const { runtime, hostless } = makeHostlessSession(false);
+    let innerRes: ReturnType<typeof hostless.process> | undefined;
+    const unsubscribe = runtime.subscribe(() => {
+      unsubscribe();
+      innerRes = hostless.process([
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "hl_inner",
+            catalogId: BASIC_ID,
+            components: [{ id: "root", component: "Text", text: "Inner" }],
+          },
+        },
+      ]);
+    });
+
+    const outerRes = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "hl_outer",
+          catalogId: BASIC_ID,
+          components: [{ id: "root", component: "Text", text: "Outer" }],
+        },
+      },
+    ]);
+    expect(outerRes.ok).toBe(true);
+    expect(innerRes?.ok).toBe(false);
+    expect(innerRes?.errors[0]?.code).toBe("schema_invalid");
+    expect(runtime.surface("hl_outer")).toBeDefined();
+    expect(hostless.admission.hasSurface("hl_outer")).toBe(true);
+    expect(runtime.surface("hl_inner")).toBeUndefined();
+    expect(hostless.admission.hasSurface("hl_inner")).toBe(false);
+  });
+
   test("admits and mounts a canonical A2UI v1.0 batch", () => {
     const { runtime, hostless } = makeHostlessSession();
     const res = hostless.process([

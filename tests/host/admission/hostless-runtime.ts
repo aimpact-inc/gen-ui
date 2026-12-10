@@ -318,6 +318,60 @@ export function runHostlessSurfaceRuntimeSuite(
     parityLog.push("hlrt:profile_preflight_rollback=>ok");
   });
 
+  runCase("hostless.surface_runtime.rejects_reentrant_callback_call_without_state_change", () => {
+    const { runtime, hostless } = makeSession(false);
+    let innerRes: ReturnType<typeof hostless.process> | undefined;
+    const unsubscribe = runtime.subscribe(() => {
+      unsubscribe();
+      innerRes = hostless.process([
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "inner",
+            catalogId: BASIC_ID,
+            components: [{ id: "root", component: "Text", text: "Inner" }],
+          },
+        },
+      ]);
+    });
+
+    const outerRes = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "outer",
+          catalogId: BASIC_ID,
+          components: [{ id: "root", component: "Text", text: "Outer" }],
+        },
+      },
+    ]);
+    assert(outerRes.ok && outerRes.admitted, `outer batch should succeed: ${JSON.stringify(outerRes)}`);
+    assert(innerRes !== undefined, "subscriber callback should have attempted reentrant call");
+    assert(!innerRes.ok && !innerRes.admitted, "reentrant hostless call must be rejected");
+    assert(
+      innerRes.errors.some((e) => e.code === "schema_invalid"),
+      `reentrant call must return typed schema_invalid error, got ${JSON.stringify(innerRes)}`,
+    );
+    assert(runtime.surface("outer") !== undefined && hostless.admission.hasSurface("outer"), "outer surface must be mounted and tracked");
+    assert(runtime.surface("inner") === undefined, "reentrant inner surface must not mount");
+    assert(!hostless.admission.hasSurface("inner"), "reentrant inner surface must not enter validator state");
+
+    // A non-reentrant call after outer completes must succeed cleanly.
+    const afterRes = hostless.process([
+      {
+        version: "1.0",
+        createSurface: {
+          surfaceId: "inner",
+          catalogId: BASIC_ID,
+          components: [{ id: "root", component: "Text", text: "Inner after" }],
+        },
+      },
+    ]);
+    assert(afterRes.ok && afterRes.admitted, `post-outer call for inner must succeed: ${JSON.stringify(afterRes)}`);
+    assert(runtime.surface("inner") !== undefined && hostless.admission.hasSurface("inner"), "post-outer inner surface must mount and commit");
+    parityLog.push("hlrt:reentrant_rejected=>ok");
+  });
+
   runCase("hostless.surface_runtime.rejects_renderer_only_agent_rpc_before_mount", () => {
     const { hostless, diagnostics } = makeSession();
     const res = hostless.process([

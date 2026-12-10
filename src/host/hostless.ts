@@ -122,6 +122,7 @@ function normalizeCatalogMap(
 export class HostlessAdmission {
   readonly #validator: A2uiV1MessageValidator;
   readonly #diagnostics: ((diagnostic: HostlessDiagnostic) => void) | undefined;
+  #inFlight = false;
 
   constructor(options: HostlessAdmissionOptions) {
     const catalogMap = normalizeCatalogMap(options.catalogs);
@@ -133,7 +134,19 @@ export class HostlessAdmission {
     return this.#validator.hasSurface(surfaceId);
   }
 
+  #reentrantError(): A2uiMessageValidationError {
+    return {
+      category: "IntegrityError",
+      code: "schema_invalid",
+      pointer: "",
+      message: "Reentrant hostless admission call rejected while another batch is in flight",
+    };
+  }
+
   validate(input: unknown, callConfig?: ValidationConfig): HostlessValidationResult {
+    if (this.#inFlight) {
+      return { ok: false, errors: [this.#reentrantError()] };
+    }
     const res = this.#validator.validateMessages(input, callConfig);
     if (!res.ok) return { ok: false, errors: res.errors };
     return { ok: true, messages: input as readonly Record<string, unknown>[] };
@@ -141,45 +154,62 @@ export class HostlessAdmission {
 
   /**
    * Validates `input` whole before calling `target.process` and commits validator surface state
-   * only after the renderer's whole-batch preflight accepts the batch. Rejected batches never
-   * mount, mutate, or leak surface IDs into validator state.
+   * only after the renderer's whole-batch preflight accepts the batch. Rejected or reentrant
+   * batches never mount, mutate, or leak surface IDs into validator state.
    */
   process(
     target: HostlessRuntimeTarget,
     input: unknown,
     callConfig?: ValidationConfig,
   ): HostlessProcessResult {
-    const prepared = this.#validator.prepareMessages(input, callConfig);
-    if (!prepared.ok) {
+    if (this.#inFlight) {
+      const err = this.#reentrantError();
       if (this.#diagnostics) {
-        for (const err of prepared.errors) {
-          this.#diagnostics({
-            kind: "a2ui_error",
-            ...(err.surfaceId !== undefined ? { surfaceId: err.surfaceId } : {}),
-            code: err.code,
-            message: err.message,
-            path: err.pointer,
-          });
+        this.#diagnostics({
+          kind: "a2ui_error",
+          code: err.code,
+          message: err.message,
+          path: err.pointer,
+        });
+      }
+      return { ok: false, admitted: false, errors: [err], runtimeErrors: [] };
+    }
+    this.#inFlight = true;
+    try {
+      const prepared = this.#validator.prepareMessages(input, callConfig);
+      if (!prepared.ok) {
+        if (this.#diagnostics) {
+          for (const err of prepared.errors) {
+            this.#diagnostics({
+              kind: "a2ui_error",
+              ...(err.surfaceId !== undefined ? { surfaceId: err.surfaceId } : {}),
+              code: err.code,
+              message: err.message,
+              path: err.pointer,
+            });
+          }
+        }
+        return { ok: false, admitted: false, errors: prepared.errors, runtimeErrors: [] };
+      }
+      const messages = input as readonly Record<string, unknown>[];
+      const preExistingDeletedSurfaceIds: string[] = [];
+      if (typeof target.surface === "function") {
+        for (const msg of messages) {
+          const ds = msg.deleteSurface as { surfaceId?: unknown } | undefined;
+          if (ds && typeof ds.surfaceId === "string" && target.surface(ds.surfaceId) !== undefined) {
+            preExistingDeletedSurfaceIds.push(ds.surfaceId);
+          }
         }
       }
-      return { ok: false, admitted: false, errors: prepared.errors, runtimeErrors: [] };
-    }
-    const messages = input as readonly Record<string, unknown>[];
-    const preExistingDeletedSurfaceIds: string[] = [];
-    if (typeof target.surface === "function") {
-      for (const msg of messages) {
-        const ds = msg.deleteSurface as { surfaceId?: unknown } | undefined;
-        if (ds && typeof ds.surfaceId === "string" && target.surface(ds.surfaceId) !== undefined) {
-          preExistingDeletedSurfaceIds.push(ds.surfaceId);
-        }
+      const runtimeErrors = target.process(messages);
+      if (didRendererRejectWholeBatch(messages, runtimeErrors, target, preExistingDeletedSurfaceIds)) {
+        return { ok: false, admitted: false, errors: [], runtimeErrors };
       }
+      prepared.commit();
+      return { ok: true, admitted: true, errors: [], runtimeErrors };
+    } finally {
+      this.#inFlight = false;
     }
-    const runtimeErrors = target.process(messages);
-    if (didRendererRejectWholeBatch(messages, runtimeErrors, target, preExistingDeletedSurfaceIds)) {
-      return { ok: false, admitted: false, errors: [], runtimeErrors };
-    }
-    prepared.commit();
-    return { ok: true, admitted: true, errors: [], runtimeErrors };
   }
 }
 

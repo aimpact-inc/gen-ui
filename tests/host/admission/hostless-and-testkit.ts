@@ -520,6 +520,37 @@ export function runHostlessAndTestkitSuite(
     parityLog.push("hl:profile_preflight_rollback=>ok");
   });
 
+  runCase("hostless.rejects_reentrant_call_while_in_flight_without_state_change", () => {
+    let wrapped!: ReturnType<typeof createHostlessRuntime>;
+    let innerRes: ReturnType<ReturnType<typeof createHostlessRuntime>["process"]> | undefined;
+    const processedSurfaces: string[] = [];
+    const target: HostlessRuntimeTarget = {
+      process(messages) {
+        const sid = (messages[0] as { createSurface?: { surfaceId?: string } }).createSurface?.surfaceId;
+        if (sid) processedSurfaces.push(sid);
+        if (sid === "outer") {
+          innerRes = wrapped.process([
+            { version: "1.0", createSurface: { surfaceId: "inner", catalogId: BASIC_ID } },
+          ]);
+        }
+        return [];
+      },
+    };
+    wrapped = createHostlessRuntime(target, {
+      catalogs: [fixtures.basicCatalog, fixtures.standardCatalog],
+    });
+    const outerRes = wrapped.process([
+      { version: "1.0", createSurface: { surfaceId: "outer", catalogId: BASIC_ID } },
+    ]);
+    assert(outerRes.ok && outerRes.admitted, `outer call should succeed: ${JSON.stringify(outerRes)}`);
+    assert(innerRes !== undefined && !innerRes.ok && !innerRes.admitted, "reentrant call must reject");
+    assert(innerRes.errors[0]?.code === "schema_invalid", `expected schema_invalid, got ${JSON.stringify(innerRes)}`);
+    assert(processedSurfaces.join(",") === "outer", `reentrant call must not reach target.process: ${processedSurfaces.join(",")}`);
+    assert(wrapped.admission.hasSurface("outer"), "outer surface must commit");
+    assert(!wrapped.admission.hasSurface("inner"), "rejected reentrant inner surface must not commit");
+    parityLog.push(`hl:reentrant=>${innerRes.errors[0]!.code}`);
+  });
+
   runCase("testkit.registration.accepts_valid_catalogs_and_rejects_broken_d31", () => {
     for (const [label, doc] of [
       ["standard", fixtures.standardCatalog],
