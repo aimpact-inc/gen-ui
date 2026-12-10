@@ -2,10 +2,11 @@ import { evaluateAgentCall } from "./agent-function.ts";
 import { DataModelError } from "./data-model.ts";
 import { ExpressionError, isFunctionCall } from "./expressions.ts";
 import { isPromiseLike } from "./function-call.ts";
-import { ManagedSurface, type AgentCallHandle } from "./surface.ts";
+import { ManagedSurface } from "./surface.ts";
 import {
   EventChannel,
   isPlainObject,
+  type AgentFunctionCall,
   type CompiledCatalog,
   type OutboundMessage,
   type OutboundMessageListener,
@@ -14,12 +15,9 @@ import {
 } from "./types.ts";
 
 interface PendingAgentCall {
-  readonly functionCallId: string;
   readonly surface: ManagedSurface;
   readonly resolve: (value: unknown) => void;
   readonly reject: (err: { readonly code: string; readonly message: string; readonly functionCallId: string }) => void;
-  readonly onResolveList: Array<(value: unknown) => void>;
-  readonly onRejectList: Array<(err: { readonly code: string; readonly message: string; readonly functionCallId: string }) => void>;
 }
 
 /**
@@ -158,7 +156,7 @@ export class MessageEngine {
       catalogs: this.#catalogs,
       sendDataModel: raw.sendDataModel === true,
       initialDataModel,
-      callAgent: (owner, call) => this.#dispatchAgentCall(owner, call),
+      callAgent: this.#outboundListener ? (owner, call) => this.#dispatchAgentCall(owner, call) : undefined,
       nextVersion: this.#nextSurfaceVersion,
       onVersionBump: this.#onSurfaceMutation,
     });
@@ -316,37 +314,18 @@ export class MessageEngine {
       return;
     }
 
-    const value = raw.value;
-    for (const fn of pending.onResolveList) fn(value);
-    pending.resolve(value);
+    pending.resolve(raw.value);
   }
 
   #dispatchAgentCall(
     surface: ManagedSurface,
-    call: { readonly "@call": string; readonly catalogId?: string; readonly args?: Readonly<Record<string, unknown>> },
-  ): AgentCallHandle {
+    call: AgentFunctionCall,
+  ): Promise<unknown> {
     const functionCallId = `call-${this.#nextCallId++}`;
-    let resolve!: (value: unknown) => void;
-    let reject!: (err: { readonly code: string; readonly message: string; readonly functionCallId: string }) => void;
-    const promise = new Promise<unknown>((res, rej) => {
-      resolve = res;
-      reject = rej;
+    const promise = new Promise<unknown>((resolve, reject) => {
+      this.#pendingCalls.set(functionCallId, { surface, resolve, reject });
     });
-    // Prevent unhandled rejection noise when caller handles errors via synchronous onResult hooks.
-    promise.catch(() => {});
-
-    const pending: PendingAgentCall = {
-      functionCallId,
-      surface,
-      resolve,
-      reject(err) {
-        reject(err);
-        for (const fn of pending.onRejectList) fn(err);
-      },
-      onResolveList: [],
-      onRejectList: [],
-    };
-    this.#pendingCalls.set(functionCallId, pending);
+    void promise.catch(() => {});
 
     this.send({
       version: "1.0",
@@ -357,14 +336,7 @@ export class MessageEngine {
       },
     }, surface);
 
-    return {
-      functionCallId,
-      promise,
-      onResult(onResolve, onReject) {
-        pending.onResolveList.push(onResolve);
-        pending.onRejectList.push(onReject);
-      },
-    };
+    return promise;
   }
 }
 

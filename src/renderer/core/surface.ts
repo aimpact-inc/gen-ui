@@ -4,22 +4,17 @@ import {
   EventChannel,
   type A2uiSurface,
   type ActionPayload,
+  type AgentFunctionCall,
   type CompiledCatalog,
   type StoredComponent,
   type SurfaceError,
   type ValidationConfig,
 } from "./types.ts";
 
-export interface AgentCallHandle {
-  readonly functionCallId: string;
-  readonly promise: Promise<unknown>;
-  onResult(onResolve: (value: unknown) => void, onReject: (error: { readonly code: string; readonly message: string; readonly functionCallId: string }) => void): void;
-}
-
 export type AgentCallInvoker = (
   surface: ManagedSurface,
-  call: { readonly "@call": string; readonly catalogId?: string; readonly args?: Readonly<Record<string, unknown>> },
-) => AgentCallHandle;
+  call: AgentFunctionCall,
+) => Promise<unknown>;
 
 export class ManagedSurface implements A2uiSurface {
   readonly id: string;
@@ -37,6 +32,7 @@ export class ManagedSurface implements A2uiSurface {
   readonly #nextVersion: () => number;
   readonly #onVersionBump: (() => void) | undefined;
   #version: number;
+  #inputVersion: number;
   #disposed = false;
 
   constructor(options: {
@@ -57,6 +53,7 @@ export class ManagedSurface implements A2uiSurface {
     this.#callAgent = options.callAgent;
     this.#nextVersion = options.nextVersion;
     this.#version = this.#nextVersion();
+    this.#inputVersion = this.#version;
     this.#onVersionBump = options.onVersionBump;
     this.dataModel = new SurfaceDataModel(options.initialDataModel, () => this.bumpVersion());
   }
@@ -69,8 +66,13 @@ export class ManagedSurface implements A2uiSurface {
     return this.#disposed;
   }
 
-  bumpVersion(): void {
+  get inputVersion(): number {
+    return this.#inputVersion;
+  }
+
+  bumpVersion(inputsChanged = true): void {
     this.#version = this.#nextVersion();
+    if (inputsChanged) this.#inputVersion = this.#version;
     this.#onVersionBump?.();
   }
 
@@ -123,11 +125,7 @@ export class ManagedSurface implements A2uiSurface {
     this.onError.emit(error);
   }
 
-  callAgentFunction(call: {
-    readonly "@call": string;
-    readonly catalogId?: string;
-    readonly args?: Readonly<Record<string, unknown>>;
-  }): AgentCallHandle {
+  callAgentFunction(call: AgentFunctionCall): Promise<unknown> {
     if (this.#disposed || !this.#callAgent) {
       throw new Error(`No live agent RPC handler for '${call["@call"]}'`);
     }

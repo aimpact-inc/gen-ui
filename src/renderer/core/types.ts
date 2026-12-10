@@ -108,8 +108,8 @@ export type OutboundMessage =
         readonly functionCallId: string;
         readonly callFunction: {
           readonly "@call": string;
-          readonly catalogId?: string;
-          readonly args?: Readonly<Record<string, unknown>>;
+          readonly catalogId: string;
+          readonly args: Readonly<Record<string, unknown>>;
         };
       };
     }
@@ -122,6 +122,8 @@ export type OutboundMessage =
       };
     }
   | { readonly version: "1.0"; readonly error: SurfaceError };
+
+export type AgentFunctionCall = Extract<OutboundMessage, { callAgentFunction: unknown }>["callAgentFunction"]["callFunction"];
 
 export interface OutboundTransportMetadata {
   readonly a2uiRendererDataModel: {

@@ -479,7 +479,62 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(outbound[refused.length]).toEqual({ version: "1.0", rendererFunctionResponse: { functionCallId: "async-resolved", value: "Ada" } });
   });
 
-  test("RPC handles callRendererFunction guards and callAgentFunction success/error correlation", () => {
+  test("ordinary calls route through the surface catalog and refresh reactive RPC results", async () => {
+    const outbound: OutboundMessage[] = [];
+    const catalogId = "test/reactive/v1";
+    const definition = {
+      catalogId, protocolVersion: "1.0",
+      components: { Text: basicCatalogJson.components.Text },
+      functions: {
+        remoteText: { properties: { args: {
+          type: "object", properties: { value: { type: "string", default: "default" } },
+        } } },
+        localText: {},
+        privateFn: { allowedCallers: "agentOnly" },
+      },
+    };
+    const { runtime, diagnostics } = makeBasicRuntime({
+      extraCatalogs: [{ definition, functions: [{ name: "localText", execute: () => "surface default" }] }],
+      outboundListener: (message) => outbound.push(message),
+    });
+    runtime.process([{ version: "1.0", createSurface: {
+      surfaceId: "s_reactive", catalogId,
+      components: [
+        { id: "root", component: "Column", "@catalogId": BASIC_ID, children: ["label", "local", "button", "private", "invalid"] },
+        { id: "label", component: "Text", text: { "@call": "remoteText" } },
+        { id: "local", component: "Text", "@catalogId": BASIC_ID, text: { "@call": "localText" } },
+        { id: "button", component: "Button", "@catalogId": BASIC_ID, child: "local",
+          action: { functionCall: { "@call": "remoteText" } } },
+        { id: "private", component: "Text", text: { "@call": "privateFn" } },
+        { id: "invalid", component: "Text", text: { "@call": "remoteText", args: { value: 123 } } },
+      ],
+    } }]);
+    const getRpc = (index: number) => {
+      const message = outbound[index];
+      if (message && "callAgentFunction" in message) return message.callAgentFunction;
+      throw new Error("Expected callAgentFunction");
+    };
+    const reply = (functionCallId: string, value: unknown) => runtime.process([{
+      version: "1.0", agentFunctionResponse: { functionCallId, value },
+    }]);
+    const bindingRpc = getRpc(0);
+    expect(bindingRpc.callFunction).toEqual({ "@call": "remoteText", catalogId, args: { value: "default" } });
+    const children = () => runtime.root("s_reactive")!.props.children as ComponentNode[];
+    expect(unwrapProps(children()[1]!.props).text).toBe("surface default");
+    reply(bindingRpc.functionCallId, "from agent");
+    await Promise.resolve();
+    expect(unwrapProps(children()[0]!.props).text).toBe("from agent");
+    const calls = () => outbound.filter((message) => "callAgentFunction" in message).map((message) => message.callAgentFunction);
+    expect(calls()).toHaveLength(1);
+    expect(diagnostics.filter((d) => d.kind === "a2ui_error" && d.code === "EXPRESSION_ERROR").length).toBeGreaterThanOrEqual(2);
+    const action = runtime.invokeAction("s_reactive", "button");
+    expect(calls()[1]?.callFunction).toEqual(bindingRpc.callFunction);
+    expect(calls()[1]?.functionCallId).not.toBe(bindingRpc.functionCallId);
+    reply(calls()[1]!.functionCallId, "action complete");
+    await action;
+  });
+
+  test("RPC handles callRendererFunction guards and callAgentFunction success/error correlation", async () => {
     const outbound: OutboundMessage[] = [];
     const actions: ActionPayload[] = [];
     const rpcCatalog = {
@@ -570,10 +625,11 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
 
     // Invoke remote agent function and deliver a successful response -> continuation updates /count.
     outbound.length = 0;
-    runtime.invokeAction("s_rpc", "btn", "action", { userActivation: true });
+    const action = runtime.invokeAction("s_rpc", "btn", "action", { userActivation: true });
     expect(outbound).toHaveLength(1);
     const callId = (outbound[0] as { callAgentFunction: { functionCallId: string } }).callAgentFunction.functionCallId;
     runtime.process([{ version: "1.0", agentFunctionResponse: { functionCallId: callId, value: 5 } }]);
+    await action;
     expect(runtime.surface("s_rpc")!.dataModel.get("/count")).toBe(15);
     expect(actions).toEqual([]);
   });

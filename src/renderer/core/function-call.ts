@@ -73,6 +73,6 @@ export function mapCallResult(value: unknown, map: (value: unknown) => unknown):
   return isPromiseLike(value) ? Promise.resolve(value).then(map) : map(value);
 }
 
-export function settleValues<T>(values: readonly unknown[], produce: (settled: readonly unknown[]) => T): T | Promise<Awaited<T>> {
+export function settleValues<T>(values: readonly unknown[], produce: (settled: readonly unknown[]) => T): T | Promise<T> {
   return values.some(isPromiseLike) ? Promise.all(values).then(produce) : produce(values);
 }
