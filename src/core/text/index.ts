@@ -400,8 +400,8 @@ function tokenize(span: Span): InlineNode[] {
 }
 
 function flanking(input: string, at: number, run: number, ch: "*" | "_"): { canOpen: boolean; canClose: boolean } {
-  const before = input[at - 1];
-  const after = input[at + run];
+  const before = codePointBefore(input, at);
+  const after = codePointAt(input, at + run);
   const left = !isSpace(after) && (!isPunctuation(after) || isSpace(before) || isPunctuation(before));
   const right = !isSpace(before) && (!isPunctuation(before) || isSpace(after) || isPunctuation(after));
   if (ch === "*") return { canOpen: left, canClose: right };
@@ -501,6 +501,19 @@ function trimCodeSpan(code: string): string {
   return code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim().length > 0
     ? code.slice(1, -1)
     : code;
+}
+
+/** The whole code point ending just before `index`, so an astral symbol such as an emoji is classified as one. */
+function codePointBefore(input: string, index: number): string | undefined {
+  if (index <= 0) return undefined;
+  const low = input.charCodeAt(index - 1);
+  const high = index >= 2 ? input.charCodeAt(index - 2) : 0;
+  return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? input.slice(index - 2, index) : input[index - 1];
+}
+
+function codePointAt(input: string, index: number): string | undefined {
+  const cp = input.codePointAt(index);
+  return cp === undefined ? undefined : String.fromCodePoint(cp);
 }
 
 /** Line ends and the start and end of the inline count as white space, as in CommonMark. */

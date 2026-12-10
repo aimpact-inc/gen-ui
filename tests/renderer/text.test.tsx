@@ -68,6 +68,13 @@ describe("model-text parser (src/core/text)", () => {
     expect(parsed.plainText).toBe("italic bold italic");
     // Rule of three: a closer that can also open does not match here, so every delimiter stays text.
     expect(accepted("foo*bar**").plainText).toBe("foo*bar**");
+    // Flanking reads the whole code point beside the run: an emoji is a symbol, not two surrogate halves.
+    expect(accepted("💡_word_💡").document.blocks).toEqual([
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "💡" }, { type: "emphasis", content: [{ type: "text", text: "word" }] }, { type: "text", text: "💡" }],
+      },
+    ]);
   });
 
   test("markup outside the subset stays literal text, never dropped", () => {
