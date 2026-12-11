@@ -2212,6 +2212,30 @@ export async function runReportSuite(
       assertEqual(JSON.stringify(base.item.record()), before, `rejected edit changes nothing (${label})`);
       parityLog.push(`component_projection_${label}=>${created.ok ? "ok" : created.errors[0]!.code}`);
     }
+    // A plain object with a numeric key and a `length` member is ordinary JSON: the walk reads its
+    // keys, never its `length`, so create, edit and restore answer instead of throwing.
+    const arrayLikeText = '{"datum":{"0":1,"length":{"toString":null}},"rows":[]}';
+    const catching = (run: () => unknown): any => {
+      try {
+        return run();
+      } catch (error) {
+        return { thrown: String(error) };
+      }
+    };
+    const arrayLikeCreate = catching(() => HostSurfaceItem.create(config, widget(JSON.parse(arrayLikeText))));
+    assert(arrayLikeCreate.ok === true, `create with an array-like object: ${JSON.stringify(arrayLikeCreate).slice(0, 300)}`);
+    roundTrips(arrayLikeCreate.item, "create with an array-like object");
+    const arrayLikeBase = HostSurfaceItem.create(config, widget({ datum: 1, rows: [] }));
+    assert(arrayLikeBase.ok, `Create failed: ${JSON.stringify(arrayLikeBase)}`);
+    const arrayLikeRecord = JSON.parse(JSON.stringify(arrayLikeBase.item.record()));
+    const arrayLikeEdit = catching(() => arrayLikeBase.item.edit({ baseRev: 1, submission: widget(JSON.parse(arrayLikeText)) }));
+    assert(arrayLikeEdit.ok === true, `edit with an array-like object: ${JSON.stringify(arrayLikeEdit).slice(0, 300)}`);
+    roundTrips(arrayLikeBase.item, "edit with an array-like object");
+    arrayLikeRecord.components[0].payload = JSON.parse(arrayLikeText);
+    const arrayLikeRestore = catching(() => HostSurfaceItem.restore(config, arrayLikeRecord));
+    assert(arrayLikeRestore.ok === true, `restore with an array-like object: ${JSON.stringify(arrayLikeRestore).slice(0, 300)}`);
+    parityLog.push(`component_projection_array_like=>${arrayLikeRestore.ok}`);
+
     // An optional member set to undefined projects to a valid component: committed without it.
     const optional = HostSurfaceItem.create(config, widget({ datum: 1, rows: [2], note: undefined }));
     assert(optional.ok, `create with an undefined optional member: ${JSON.stringify(optional)}`);

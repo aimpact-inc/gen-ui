@@ -182,20 +182,22 @@ function projectPersisted(root: unknown, rootPointer: string): Projection {
       return fail(pointer, "must be a plain object or array");
     }
     const keys = Reflect.ownKeys(value);
-    if (isArray && keys.length !== (value as unknown[]).length + 1) {
+    // An array's own length is a number; a plain object's `length` is an ordinary member and is
+    // never read here, so nothing from the input is coerced.
+    const length = isArray ? (value as unknown[]).length : 0;
+    if (isArray && keys.length !== length + 1) {
       return fail(pointer, "must be dense");
     }
-    const target: object = isArray ? new Array((value as unknown[]).length) : {};
+    const target: object = isArray ? new Array(length) : {};
     place(into, key, target);
     const children: ProjectionFrame[] = [];
     for (const member of keys) {
-      if (isArray && member === "length") continue;
       if (typeof member === "symbol") return fail(pointer, "must not have symbol members");
+      if (isArray && member === "length") continue;
       const at = joinPointer(pointer, member);
       // With the key count checked above, distinct canonical indices below length are exactly
       // 0..length-1, so a hole cannot hide behind another own key such as "-1".
-      const isItem = CANONICAL_INDEX.test(member) && Number(member) < (value as unknown[]).length;
-      if (isArray && !isItem) {
+      if (isArray && !(CANONICAL_INDEX.test(member) && Number(member) < length)) {
         return fail(at, "is not an array item");
       }
       const descriptor = Object.getOwnPropertyDescriptor(value, member)!;
