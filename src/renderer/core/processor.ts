@@ -2,10 +2,12 @@ import { evaluateAgentCall } from "./agent-function.ts";
 import { DataModelError } from "./data-model.ts";
 import { ExpressionError, isFunctionCall } from "./expressions.ts";
 import { isPromiseLike } from "./function-call.ts";
+import { isValidMetadataEnvelope } from "./metadata.ts";
 import { ManagedSurface } from "./surface.ts";
 import {
   EventChannel,
   isPlainObject,
+  type A2uiMetadata,
   type AgentFunctionCall,
   type CompiledCatalog,
   type OutboundMessage,
@@ -168,6 +170,7 @@ export class MessageEngine {
       catalogs: this.#catalogs,
       sendDataModel: raw.sendDataModel === true,
       initialDataModel: raw.dataModel as Readonly<Record<string, unknown>> | undefined,
+      metadata: raw.metadata as A2uiMetadata | undefined,
       callAgent: this.#outboundListener ? (owner, call) => this.#dispatchAgentCall(owner, call) : undefined,
       nextVersion: this.#nextSurfaceVersion,
       onVersionBump: this.#onSurfaceMutation,
@@ -392,7 +395,7 @@ const CREATE_SURFACE_FIELDS: Readonly<Record<string, FieldCheck>> = {
   sendDataModel: (value) => typeof value === "boolean",
   components: any,
   dataModel: isPlainObject,
-  metadata: any,
+  metadata: isValidMetadataEnvelope,
   theme: any,
 };
 const UPDATE_DATA_MODEL_FIELDS: Readonly<Record<string, FieldCheck>> = {

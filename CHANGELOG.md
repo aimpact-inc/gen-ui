@@ -65,9 +65,17 @@ subpath exports and clean-checkout consumer packaging land in `#19` before the
   - Changed public exports on `src/index.ts`, `src/renderer/index.ts`, and `src/registry/index.ts`:
     - Removed `CatalogRegistry.a2uiCatalogs()` (replaced by `CatalogRegistry.catalogs(): readonly CompiledCatalog[]`).
     - Removed `SurfaceRuntime.processor` (replaced by `onSurfaceCreated`, `onSurfaceDeleted`, `surfaceIds`, `surfaceVersion`, and `invokeAction`).
+    - Changed `A2uiSurface` (returned by `SurfaceRuntime.surface()` and `onSurfaceCreated`) from an alias of
+      `@a2ui/web_core` `SurfaceModel<ComponentApi, FunctionImplementation>` to a gen-ui-owned interface. It keeps
+      `id`, `dataModel`, `theme`, `sendDataModel`, `metadata` (get and set), `onMetadataChanged`, `onAction`, and
+      `onError`; replaces `defaultCatalog` and `catalog` with `catalogId: string | undefined` and `componentsModel`
+      with `component(componentId)` and `components()`; and drops the other `SurfaceModel` members (`rootId`,
+      `availableCatalogs`, `protocolVersion`, `onWarning`, `metadataSignal`, `extensions`, `setExtension`,
+      `removeExtension`, `resolveCatalog`, `callAgentFunction`, `agentFunctionCaller`, `maxAgentCallCacheEntries`,
+      `disposed`, `dispatchAction`, `dispatchError`, `dispatchWarning`, and `dispose`).
     - Added gen-ui-owned exports on `src/renderer/index.ts` (re-exported by `src/index.ts`):
       `isComponentNode`, `ResolvedBinding`, `WritableBinding`, and types
-      `ComponentNode`, `ComponentNodeState`, `A2uiSurface`, `ActionDispatchOptions`,
+      `ComponentNode`, `ComponentNodeState`, `A2uiMetadata`, `ActionDispatchOptions`,
       `ActionHandler`, `ActionPayload`, `AllowedCallers`, `CompiledCatalog`, `DataModel`,
       `EventSource`, `EventSubscription`, `FunctionContext`, `FunctionImplementation`,
       `OutboundMessage`, `OutboundMessageListener`, `StoredComponent`, `SurfaceError`,

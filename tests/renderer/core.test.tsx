@@ -406,6 +406,25 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
       .toMatchObject([{ error: { code: "UNALLOWED_CHILD", surfaceId: "s_later" } }]);
   });
 
+  test("validates and retains createSurface metadata and reports its changes", () => {
+    const { runtime } = makeBasicRuntime();
+    const create = (surfaceId: string, metadata: unknown) =>
+      runtime.process([{ version: "1.0", createSurface: { surfaceId, catalogId: BASIC_ID, metadata } }]);
+    for (const [surfaceId, metadata] of [["s_meta_key", { foo: 1 }], ["s_meta_ext", { extensions: { "1bad": true } }]] as const) {
+      expect(create(surfaceId, metadata)).toMatchObject([{ error: { code: "VALIDATION_FAILED", surfaceId } }]);
+      expect(runtime.surface(surfaceId)).toBeUndefined();
+    }
+    expect(create("s_meta", { extensions: { com_example_trace: "trace-1" } })).toEqual([]);
+    const surface = runtime.surface("s_meta")!;
+    expect(surface.metadata).toEqual({ extensions: { com_example_trace: "trace-1" } });
+    const changes: unknown[] = [];
+    surface.onMetadataChanged.subscribe((metadata) => changes.push(metadata));
+    surface.metadata = { extensions: { com_example_trace: "trace-1" } };
+    surface.metadata = { extensions: { com_example_trace: "trace-2" } };
+    expect(changes).toEqual([{ extensions: { com_example_trace: "trace-2" } }]);
+    expect(() => { surface.metadata = { foo: 1 } as never; }).toThrow();
+  });
+
   test("creates surfaces without a default catalog when the component names its catalog", () => {
     const { runtime } = makeBasicRuntime();
     const errors = runtime.process([{ version: "1.0", createSurface: {

@@ -207,6 +207,11 @@ export interface StoredComponent {
   readonly raw: ComponentInstance;
 }
 
+/** A2UI v1.0 surface-level metadata from `createSurface.metadata`. */
+export interface A2uiMetadata {
+  readonly extensions?: Readonly<Record<string, unknown>>;
+}
+
 /** A mounted A2UI v1.0 surface managed by `SurfaceRuntime`. */
 export interface A2uiSurface {
   readonly id: string;
@@ -214,6 +219,9 @@ export interface A2uiSurface {
   readonly dataModel: DataModel;
   readonly theme: Readonly<Record<string, unknown>> | undefined;
   readonly sendDataModel: boolean;
+  /** A deep-frozen snapshot; assigning a new envelope validates it and emits `onMetadataChanged` when it differs. */
+  metadata: A2uiMetadata | undefined;
+  readonly onMetadataChanged: EventSource<A2uiMetadata | undefined>;
   readonly onAction: EventSource<ActionPayload>;
   readonly onError: EventSource<SurfaceError>;
   component(componentId: string): StoredComponent | undefined;

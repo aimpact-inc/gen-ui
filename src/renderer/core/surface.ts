@@ -1,7 +1,10 @@
+import { jsonDeepEqual } from "../../host/admission/schema-interpreter.ts";
 import { prepareComponent, validateComponentGraph } from "./component-validation.ts";
 import { SurfaceDataModel } from "./data-model.ts";
+import { freezeMetadata, isValidMetadataEnvelope } from "./metadata.ts";
 import {
   EventChannel,
+  type A2uiMetadata,
   type A2uiSurface,
   type ActionPayload,
   type AgentFunctionCall,
@@ -23,6 +26,7 @@ export class ManagedSurface implements A2uiSurface {
   readonly dataModel: SurfaceDataModel;
   readonly theme: Readonly<Record<string, unknown>> | undefined = undefined;
   readonly sendDataModel: boolean;
+  readonly onMetadataChanged = new EventChannel<A2uiMetadata | undefined>();
   readonly onAction = new EventChannel<ActionPayload>();
   readonly onError = new EventChannel<SurfaceError>();
 
@@ -33,6 +37,7 @@ export class ManagedSurface implements A2uiSurface {
   readonly #onVersionBump: (() => void) | undefined;
   #version: number;
   #inputVersion: number;
+  #metadata: A2uiMetadata | undefined;
   #disposed = false;
 
   constructor(options: {
@@ -41,6 +46,7 @@ export class ManagedSurface implements A2uiSurface {
     readonly catalogs: ReadonlyMap<string, CompiledCatalog>;
     readonly sendDataModel: boolean;
     readonly initialDataModel?: Readonly<Record<string, unknown>>;
+    readonly metadata?: A2uiMetadata;
     readonly callAgent?: AgentCallInvoker;
     readonly nextVersion: () => number;
     readonly onVersionBump?: () => void;
@@ -50,12 +56,27 @@ export class ManagedSurface implements A2uiSurface {
     this.catalog = options.catalog;
     this.#catalogs = options.catalogs;
     this.sendDataModel = options.sendDataModel;
+    this.#metadata = freezeMetadata(options.metadata);
     this.#callAgent = options.callAgent;
     this.#nextVersion = options.nextVersion;
     this.#version = this.#nextVersion();
     this.#inputVersion = this.#version;
     this.#onVersionBump = options.onVersionBump;
     this.dataModel = new SurfaceDataModel(options.initialDataModel, () => this.bumpVersion());
+  }
+
+  get metadata(): A2uiMetadata | undefined {
+    return this.#metadata;
+  }
+
+  set metadata(metadata: A2uiMetadata | undefined) {
+    if (metadata !== undefined && !isValidMetadataEnvelope(metadata)) {
+      throw new TypeError("Surface metadata allows only 'extensions' keyed by UAX #31 identifiers.");
+    }
+    const next = freezeMetadata(metadata);
+    if (jsonDeepEqual(this.#metadata, next)) return;
+    this.#metadata = next;
+    this.onMetadataChanged.emit(next);
   }
 
   get version(): number {
@@ -135,6 +156,7 @@ export class ManagedSurface implements A2uiSurface {
     this.#disposed = true;
     this.dataModel.dispose();
     this.#components.clear();
+    this.onMetadataChanged.clear();
     this.onAction.clear();
     this.onError.clear();
   }

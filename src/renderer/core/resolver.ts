@@ -7,6 +7,7 @@ import {
   unescapeAtKey,
 } from "./expressions.ts";
 import { isPromiseLike, settleValues } from "./function-call.ts";
+import { isValidMetadataEnvelope } from "./metadata.ts";
 import { RendererFunctions, type EvaluationScope } from "./renderer-function.ts";
 import type { ManagedSurface } from "./surface.ts";
 import {
@@ -24,7 +25,6 @@ import {
 } from "./types.ts";
 
 const PLACEHOLDER_TYPE = "Placeholder";
-const UAX31_ID_RE = /^[\p{XID_Start}_][\p{XID_Continue}]*$/u;
 
 class MutableNode implements ComponentNode {
   readonly [COMPONENT_NODE_MARK] = true as const;
@@ -719,17 +719,4 @@ export class SurfaceResolver {
 
 function unwrapBinding(value: unknown): unknown {
   return value instanceof ResolvedBinding ? value.value : value;
-}
-
-function isValidMetadataEnvelope(metadata: Readonly<Record<string, unknown>>): boolean {
-  for (const key of Object.keys(metadata)) {
-    if (key !== "extensions") return false;
-  }
-  const extensions = metadata.extensions;
-  if (extensions === undefined) return true;
-  if (!isPlainObject(extensions)) return false;
-  for (const extKey of Object.keys(extensions)) {
-    if (!UAX31_ID_RE.test(extKey)) return false;
-  }
-  return true;
 }
