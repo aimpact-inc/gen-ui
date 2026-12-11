@@ -515,6 +515,28 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(runtime.root("s_checks")?.props.validationErrors).toEqual(["failed check", "fallback"]);
   });
 
+  test("Basic openUrl opens only http: and https: URLs", () => {
+    const opened: string[] = [];
+    const openUrl = createBasicCatalogFunctions({ onOpenUrl: (url) => { opened.push(url); } }).filter((fn) => fn.name === "openUrl");
+    const { runtime, diagnostics } = makeBasicRuntime({ extraFunctions: openUrl });
+    const button = (id: string, url: string) => ({
+      id, component: "Button", child: "label", action: { functionCall: { "@call": "openUrl", args: { url } } },
+    });
+    runtime.process([{ version: "1.0", createSurface: {
+      surfaceId: "s_url", catalogId: BASIC_ID,
+      components: [
+        { id: "root", component: "Column", children: ["ftp", "web"] },
+        button("ftp", "ftp://example.org/docs"),
+        button("web", "https://example.org/docs"),
+        { id: "label", component: "Text", text: "Open" },
+      ],
+    } }]);
+    runtime.invokeAction("s_url", "ftp", "action", { userActivation: true });
+    runtime.invokeAction("s_url", "web", "action", { userActivation: true });
+    expect(opened).toEqual(["https://example.org/docs"]);
+    expect(diagnostics).toMatchObject([{ kind: "a2ui_error", surfaceId: "s_url", code: "EXECUTION_ERROR" }]);
+  });
+
   test("outboundListener carries action and surface error envelopes with opted-in transport data", () => {
     const outbound: OutboundMessage[] = [];
     const metadata: unknown[] = [];

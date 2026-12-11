@@ -10,6 +10,7 @@ import { compileA2uiRegex, MAX_REGEX_VALUE_LENGTH } from "./regex.ts";
 import type { FunctionContext, FunctionImplementation, ValidationResult } from "./types.ts";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const HTTP_URL_RE = /^https?:/i;
 
 const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_LONG = [
@@ -384,9 +385,12 @@ export function createBasicCatalogFunctions(options?: BasicFunctionsOptions): Fu
       returnType: "void",
       requiresUserActivation: true,
       execute: (args) => {
-        if (typeof args.url === "string" && onOpenUrl) {
-          void onOpenUrl(args.url);
+        // The basic catalog guide's scheme allowlist. NSH has no document base, so a URL
+        // without an http: or https: scheme is refused rather than resolved.
+        if (typeof args.url !== "string" || !HTTP_URL_RE.test(args.url)) {
+          throw new ExpressionError("openUrl opens only absolute http: or https: URLs.", "EXECUTION_ERROR");
         }
+        if (onOpenUrl) void onOpenUrl(args.url);
       },
     },
     {
