@@ -368,7 +368,8 @@ jobs:
             tests/consumer/target
           key: nsh-consumer-linux-v0.9.0-${{ hashFiles('tests/consumer/nsh.json') }}
           restore-keys: nsh-consumer-linux-v0.9.0-
-      # No `bun install`: the consumer resolves gen-ui only through nsh.json "dependencies" and "exports".
+      # No `bun install`: the consumer resolves gen-ui through nsh.json "dependencies" and "exports", and inside
+      # this checkout also through the root package.json self-reference, which the negative check drops.
       - name: Require a checkout with no node_modules
         run: test -z "$(find . -name node_modules -print -quit)"
       - name: Define the consumer nsh runner (fails on any nsh warning)
@@ -415,15 +416,21 @@ jobs:
           full="$RUNNER_TEMP/nsh.full.json"
           log="$RUNNER_TEMP/consumer-negative.log"
           cp ../../nsh.json "$full"
+          # The fixture sits inside this repository, whose package.json ("name": "gen-ui", exports ".")
+          # resolves `gen-ui` without nsh.json. An app that installs gen-ui by GitHub revision has no
+          # such self-reference, so drop it here to make nsh.json exports the only resolver.
+          pkg="$RUNNER_TEMP/package.full.json"
+          cp ../../package.json "$pkg"
+          jq 'del(.exports["."])' "$pkg" > ../../package.json
           fail() { echo "::error::$1"; exit 1; }
-          for entry in gen-ui/standard gen-ui/select gen-ui/testkit gen-ui/testkit/render; do
+          for entry in gen-ui gen-ui/standard gen-ui/select gen-ui/testkit gen-ui/testkit/render; do
             jq --arg e "$entry" 'del(.exports[$e])' "$full" > ../../nsh.json
             nsh_run "$log" check && fail "nsh check passed without exports[\"$entry\"]"
             grep -qF "Cannot find module '$entry'" "$log" || fail "nsh check without exports[\"$entry\"] failed for another reason"
             echo "nsh check fails without exports[\"$entry\"]"
           done
-          # App.tsx imports these two as values, so nsh build must fail too.
-          for entry in gen-ui/standard gen-ui/select; do
+          # App.tsx imports these three as values, so nsh build must fail too.
+          for entry in gen-ui gen-ui/standard gen-ui/select; do
             jq --arg e "$entry" 'del(.exports[$e])' "$full" > ../../nsh.json
             nsh_run "$log" build && fail "nsh build passed without exports[\"$entry\"]"
             grep -qF "Package subpath is not defined by exports" "$log" || fail "nsh build without exports[\"$entry\"] failed for another reason"
@@ -431,6 +438,7 @@ jobs:
             echo "nsh build fails without exports[\"$entry\"]"
           done
           cp "$full" ../../nsh.json
+          cp "$pkg" ../../package.json
 
   s0-gates:
     name: ADR-068 S0 Gates
