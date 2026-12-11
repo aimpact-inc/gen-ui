@@ -1254,47 +1254,117 @@ export async function runReportSuite(
     }
   });
 
-  await runCase("report.restore_round_trips_deep_committed_json", async () => {
-    // create and retry cap neither uiInitial nor a snapshot; 49 levels is one past the depth the
-    // record walk once capped, 1000 is far past MAX_GLOBAL_DEPTH.
+  await runCase("report.persisted_depth_limit", async () => {
+    // One JSON nesting bound (64 levels, root = 1) for uiInitial and every snapshot: depth 64
+    // commits and round trips; depth 65 is rejected at create, retry and restore alike.
+    const limit = 64;
     const nest = (levels: number): unknown => {
       let value: unknown = 0;
       for (let i = 0; i < levels; i += 1) value = [value];
       return value;
     };
-    for (const levels of [49, 1000]) {
-      const config = makeConfig(`r_deep_${levels}`, "report", {
-        statusOverrides: new Map([["bazi_blk", "failed"]]),
-      });
-      const created = HostSurfaceItem.create(
-        config,
-        {
-          components: [
-            { id: "root", component: "Column", children: ["bazi_blk"] },
-            { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/panel" } },
-          ],
-          bindings: { panel: { ref: "bazi-case-0" } },
-        },
-        { uiInitial: { tree: nest(levels) } },
-      );
-      assert(created.ok, `Deep create (${levels}) failed: ${JSON.stringify(created)}`);
-      const createdRecord = JSON.stringify(created.item.record());
-      const restoredCreated = HostSurfaceItem.restore(config, JSON.parse(createdRecord));
-      assert(restoredCreated.ok, `Deep uiInitial restore (${levels}) failed: ${JSON.stringify(restoredCreated)}`);
-      assertEqual(JSON.stringify(restoredCreated.item.record()), createdRecord, `deep uiInitial (${levels}) round trips`);
+    const deepSelection = (depth: number) => ({ ...fixtures.baziSelection, interactions: nest(depth - 1) });
+    const tooDeepAt = (pointer: string) => `${pointer}${"/0".repeat(limit - 1)}`;
+    const submission = {
+      components: [
+        { id: "root", component: "Column", children: ["bazi_blk"] },
+        { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/panel" } },
+      ],
+      bindings: { panel: { ref: "bazi-case-0" } },
+    };
+    const config = makeConfig("r_depth", "report", { statusOverrides: new Map([["bazi_blk", "failed"]]) });
+    const roundTrip = (item: HostSurfaceItem, label: string): string => {
+      const stored = JSON.stringify(item.record());
+      const restored = HostSurfaceItem.restore(config, JSON.parse(stored));
+      assert(restored.ok, `${label} restore failed: ${JSON.stringify(restored)}`);
+      assertEqual(JSON.stringify(restored.item.record()), stored, `${label} round trips`);
+      return stored;
+    };
 
-      const retry = await created.item.retryBlock("bazi_blk", async () => ({
-        kind: "snapshot",
-        snapshotRoot: { ...fixtures.baziSelection, interactions: nest(levels) },
-        sourceId: "engine:iching-bazi-v0.9",
-      }));
-      assert(retry.ok && retry.rev === 2, `Deep snapshot retry (${levels}) failed: ${JSON.stringify(retry)}`);
-      const retriedRecord = JSON.stringify(created.item.record());
-      const restoredRetried = HostSurfaceItem.restore(config, JSON.parse(retriedRecord));
-      assert(restoredRetried.ok, `Deep snapshot restore (${levels}) failed: ${JSON.stringify(restoredRetried)}`);
-      assertEqual(JSON.stringify(restoredRetried.item.record()), retriedRecord, `deep snapshot (${levels}) round trips`);
+    const created = HostSurfaceItem.create(config, submission, { uiInitial: { tree: nest(limit - 1) } });
+    assert(created.ok, `Create at depth ${limit} failed: ${JSON.stringify(created)}`);
+    const createdRecord = roundTrip(created.item, `uiInitial at depth ${limit}`);
+    const retry = await created.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: deepSelection(limit),
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(retry.ok && retry.rev === 2, `Retry at depth ${limit} failed: ${JSON.stringify(retry)}`);
+    const retriedRecord = roundTrip(created.item, `snapshot at depth ${limit}`);
+
+    const deepUi = HostSurfaceItem.create(config, submission, { uiInitial: { tree: nest(limit) } });
+    const deepResolved = HostSurfaceItem.create(
+      makeConfig("r_depth", "report", {
+        resolver: () => ({ ok: true, snapshotRoot: deepSelection(limit + 1), sourceId: "engine:iching-bazi-v0.9" }),
+      }),
+      submission,
+    );
+    const restoreUi = HostSurfaceItem.restore(config, { ...JSON.parse(createdRecord), uiInitial: { tree: nest(limit) } });
+    const deepSnapshotRecord = JSON.parse(retriedRecord);
+    deepSnapshotRecord.bindings.panel.snapshotRoot = deepSelection(limit + 1);
+    deepSnapshotRecord.bindings.panel.digest = snapshotDigest(deepSnapshotRecord.bindings.panel.snapshotRoot);
+    deepSnapshotRecord.bindings.panel.attempts.at(-1).digest = deepSnapshotRecord.bindings.panel.digest;
+    const restoreSnapshot = HostSurfaceItem.restore(config, deepSnapshotRecord);
+    const deepComponentRecord = JSON.parse(createdRecord);
+    // Admission caps components itself, but only after its byte check, which overflows the call
+    // stack on this input; the bound rejects it first instead of throwing out of restore.
+    deepComponentRecord.components[1].extra = nest(100000);
+    const byteCapped = createPresentationPolicy("report", {
+      limits: { ...getPresentationPolicy(defaultPresentations, "report").limits, maxPayloadBytes: 1_000_000 },
+    });
+    const restoreComponent = HostSurfaceItem.restore(makeConfig("r_depth", "report", { policy: byteCapped }), deepComponentRecord);
+    const baseResolver = makeResolver();
+    const editTarget = HostSurfaceItem.create(
+      makeConfig("r_depth", "report", {
+        resolver: (entry, name) =>
+          entry.ref === "deep"
+            ? { ok: true, snapshotRoot: deepSelection(limit + 1), sourceId: "engine:iching-bazi-v0.9" }
+            : baseResolver(entry, name),
+      }),
+      submission,
+    );
+    assert(editTarget.ok, `Create failed: ${JSON.stringify(editTarget)}`);
+    const deepEdit = editTarget.item.edit({
+      baseRev: 1,
+      submission: {
+        components: [
+          { id: "root", component: "Column", children: ["bazi_blk", "bazi_deep"] },
+          submission.components[1]!,
+          { id: "bazi_deep", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/deep_b" } },
+        ],
+        bindings: { deep_b: { ref: "deep" } },
+      },
+    });
+    assertEqual(editTarget.item.record().rev, 1, "rejected deep edit commits nothing");
+    const rejected = [
+      ["create_ui_too_deep", deepUi, "schema_invalid", tooDeepAt("/uiInitial/tree")],
+      ["edit_snapshot_too_deep", deepEdit, "snapshot_invalid", "/bindings/deep_b"],
+      ["create_snapshot_too_deep", deepResolved, "snapshot_invalid", "/bindings/panel"],
+      ["restore_ui_too_deep", restoreUi, "schema_invalid", tooDeepAt("/uiInitial/tree")],
+      ["restore_snapshot_too_deep", restoreSnapshot, "snapshot_invalid", tooDeepAt("/bindings/panel/snapshotRoot/interactions")],
+      ["restore_component_too_deep", restoreComponent, "schema_invalid", tooDeepAt("/components/1/extra")],
+    ] as const;
+    for (const [label, res, code, pointer] of rejected) {
+      assertHasErrorCode(res, code, label, parityLog);
+      assert(
+        !res.ok && res.errors.some((e) => e.code === code && e.pointer === pointer),
+        `${label}: expected ${code}@${pointer}, got ${JSON.stringify(res).slice(0, 300)}`,
+      );
     }
-    parityLog.push("restore_deep_json=>ok");
+    const retryTarget = HostSurfaceItem.create(
+      makeConfig("r_depth", "report", { statusOverrides: new Map([["bazi_blk", "failed"]]) }),
+      submission,
+    );
+    assert(retryTarget.ok, `Create failed: ${JSON.stringify(retryTarget)}`);
+    const beforeDeepRetry = JSON.stringify(retryTarget.item.record());
+    const deepRetry = await retryTarget.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: deepSelection(limit + 1),
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(!deepRetry.ok && deepRetry.code === "snapshot_invalid", `Expected snapshot_invalid retry, got ${JSON.stringify(deepRetry).slice(0, 300)}`);
+    assertEqual(JSON.stringify(retryTarget.item.record()), beforeDeepRetry, "rejected deep retry commits nothing");
+    parityLog.push(`retry_snapshot_too_deep=>${deepRetry.code}`);
   });
 
   await runCase("report.restore_fails_closed", () => {
@@ -1434,18 +1504,6 @@ export async function runReportSuite(
         rec.statusByComponentId.kpi_blk = rec.bindings.kpi_b.status;
         return { label, record: rec, code: "schema_invalid", pointer };
       }),
-      {
-        label: "restore_nesting_past_call_stack",
-        record: (() => {
-          const rec = fresh();
-          let nested: unknown = 0;
-          for (let i = 0; i < 100000; i += 1) nested = [nested];
-          rec.bindings.kpi_b.snapshotRoot = nested;
-          return rec;
-        })(),
-        code: "schema_invalid",
-        pointer: "",
-      },
       {
         label: "restore_retired_id_not_string",
         record: { ...fresh(), retiredHostBoundIds: [{ toString: 0, valueOf: 0 }, "retired"] },

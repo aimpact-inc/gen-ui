@@ -20,6 +20,7 @@ import { admitReportSubmission } from "./admit.ts";
 import { collectMountedComponentIds } from "./citations.ts";
 import type {
   BlockAttemptRecord,
+  DomainComponentAdapter,
   EditResult,
   EvidenceNumber,
   EvidenceUnit,
@@ -114,6 +115,56 @@ const ATTEMPT_KEYS: readonly (keyof BlockAttemptRecord)[] = ["attemptId", "statu
 const ATTEMPT_OPTIONAL_KEYS: readonly (keyof BlockAttemptRecord)[] = ["digest", "failureCode"];
 const EVIDENCE_KEYS: readonly (keyof EvidenceNumber)[] = ["value", "unit"];
 const IDENTITY_KEYS: readonly (keyof HostBoundIdentity)[] = ["component", "catalogId", "bindingName"];
+
+/**
+ * Maximum JSON nesting depth (containers, root = 1) of a value the Host persists: `uiInitial`,
+ * a binding's `snapshotRoot` and, inside a record, each component. Fixtures, goldens and catalogs
+ * nest at most 9 levels. The bound is checked iteratively before any hash, clone or
+ * serialization, so every later recursive step stays shallow and restore accepts what create,
+ * edit and retry commit on Node, Bun and workerd alike.
+ */
+const MAX_PERSISTED_DEPTH = 64;
+
+/** Pointer of the first container nested deeper than `MAX_PERSISTED_DEPTH`, or `null`. */
+function findTooDeep(root: unknown, rootPointer: string): string | null {
+  const stack: { readonly value: unknown; readonly pointer: string; readonly depth: number }[] = [
+    { value: root, pointer: rootPointer, depth: 1 },
+  ];
+  while (stack.length > 0) {
+    const { value, pointer, depth } = stack.pop()!;
+    if (value === null || typeof value !== "object") continue;
+    if (depth > MAX_PERSISTED_DEPTH) return pointer;
+    for (const [key, child] of Object.entries(value)) {
+      stack.push({ value: child, pointer: joinPointer(pointer, key), depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
+function tooDeepError(code: "schema_invalid" | "snapshot_invalid", pointer: string): ReportError {
+  return { code, pointer, message: `${pointer} nests deeper than ${MAX_PERSISTED_DEPTH} levels` };
+}
+
+/**
+ * Bounds every snapshot validator by `MAX_PERSISTED_DEPTH`. Admission (create, edit) and retry
+ * validate a snapshot before hashing or cloning it, so a too-deep one fails as `snapshot_invalid`.
+ */
+function withSnapshotDepthBound(config: HostItemConfig): HostItemConfig {
+  const adapters = new Map<string, DomainComponentAdapter>();
+  for (const [key, adapter] of config.adapters) {
+    adapters.set(key, {
+      validateSnapshot: (raw) => {
+        const at = findTooDeep(raw, "");
+        if (at === null) return adapter.validateSnapshot(raw);
+        const error = `Snapshot ${at || "/"} nests deeper than ${MAX_PERSISTED_DEPTH} levels`;
+        return { ok: false, error };
+      },
+      deriveStatus: (snapshot, context) => adapter.deriveStatus(snapshot, context),
+      extractEvidence: (snapshot) => adapter.extractEvidence(snapshot),
+    });
+  }
+  return { ...config, adapters };
+}
 
 /** Closed `recordVersion: 1` shape check; every failure is `schema_invalid` at the offending pointer. */
 function parseHostItemRecord(
@@ -296,6 +347,8 @@ function checkRecordedBinding(
   owner: HostBoundIdentity | undefined,
 ): ReportError | null {
   const pointer = joinPointer("/bindings", name);
+  const tooDeep = findTooDeep(binding.snapshotRoot, joinPointer(pointer, "snapshotRoot"));
+  if (tooDeep !== null) return tooDeepError("snapshot_invalid", tooDeep);
   if (binding.digest !== snapshotDigest(binding.snapshotRoot)) {
     return {
       code: "snapshot_invalid",
@@ -405,14 +458,17 @@ export class HostSurfaceItem {
       readonly turnQuota?: TurnQuotaTracker;
     } = {},
   ): { readonly ok: true; readonly item: HostSurfaceItem } | { readonly ok: false; readonly errors: ReportError[] } {
+    const uiTooDeep = findTooDeep(options.uiInitial ?? {}, "/uiInitial");
+    if (uiTooDeep !== null) return { ok: false, errors: [tooDeepError("schema_invalid", uiTooDeep)] };
+    const bounded = withSnapshotDepthBound(config);
     const admitted = admitReportSubmission(submission, {
-      ...config,
+      ...bounded,
       turnQuota: options.turnQuota,
       quotaMode: "create",
     });
     if (!admitted.ok) return admitted;
 
-    const item = new HostSurfaceItem(config);
+    const item = new HostSurfaceItem(bounded);
     item.#rev = 1;
     item.#turnsOpened = 1;
     item.#modelCalls = 1;
@@ -438,10 +494,10 @@ export class HostSurfaceItem {
    * cannot produce (cycles, accessors, symbol keys, array subclasses) are outside the contract;
    * every value it can produce that is not a valid record returns `{ ok: false }`. Fails closed on
    * a record that is not the `recordVersion: 1` shape, belongs to another item config, carries a
-   * digest that does not match its `snapshotRoot`, or holds components that admission rejects
-   * today. Re-admission reuses every recorded binding as prior state, so no resolver runs and no
-   * Turn quota is charged; `rev`, `editsUsed`, `turnsOpened` and `modelCalls` keep their recorded
-   * values.
+   * digest that does not match its `snapshotRoot`, nests deeper than `MAX_PERSISTED_DEPTH`, or
+   * holds components that admission rejects today. Re-admission reuses every recorded binding as
+   * prior state, so no resolver runs and no Turn quota is charged; `rev`, `editsUsed`,
+   * `turnsOpened` and `modelCalls` keep their recorded values.
    */
   static restore(
     config: HostItemConfig,
@@ -449,29 +505,14 @@ export class HostSurfaceItem {
   ): { readonly ok: true; readonly item: HostSurfaceItem } | { readonly ok: false; readonly errors: ReportError[] } {
     const parsed = parseHostItemRecord(record);
     if (!parsed.ok) return parsed;
-    try {
-      return HostSurfaceItem.#restoreParsed(config, parsed.record);
-    } catch (error) {
-      // The digest, the payload byte check and the clone recurse per nesting level; a record nested
-      // past the engine's call stack fails closed instead of throwing out of restore.
-      if (!(error instanceof RangeError)) throw error;
-      return {
-        ok: false,
-        errors: [
-          {
-            code: "schema_invalid",
-            pointer: "",
-            message: `HostItemRecord is nested too deeply to process (${error.message})`,
-          },
-        ],
-      };
+    const rec = parsed.record;
+    const uiTooDeep = findTooDeep(rec.uiInitial, "/uiInitial");
+    if (uiTooDeep !== null) return { ok: false, errors: [tooDeepError("schema_invalid", uiTooDeep)] };
+    for (const [index, component] of rec.components.entries()) {
+      const at = findTooDeep(component, joinPointer("/components", index));
+      if (at !== null) return { ok: false, errors: [tooDeepError("schema_invalid", at)] };
     }
-  }
-
-  static #restoreParsed(
-    config: HostItemConfig,
-    rec: HostItemRecord,
-  ): { readonly ok: true; readonly item: HostSurfaceItem } | { readonly ok: false; readonly errors: ReportError[] } {
+    const bounded = withSnapshotDepthBound(config);
 
     const configErrors: ReportError[] = [];
     const expected = [
@@ -497,14 +538,14 @@ export class HostSurfaceItem {
     );
     const bindingErrors: ReportError[] = [];
     for (const [name, binding] of Object.entries(rec.bindings)) {
-      const error = checkRecordedBinding(config, name, binding, ownerByBinding.get(name));
+      const error = checkRecordedBinding(bounded, name, binding, ownerByBinding.get(name));
       if (error) bindingErrors.push(error);
     }
     if (bindingErrors.length > 0) return { ok: false, errors: bindingErrors };
 
     const recordedBindings = new Map(Object.entries(rec.bindings));
     const recordedIdentities = new Map(Object.entries(rec.hostBoundByComponentId));
-    const admitted = readmitCommittedState(config, {
+    const admitted = readmitCommittedState(bounded, {
       components: rec.components,
       bindings: recordedBindings,
       hostBoundIdentities: recordedIdentities,
@@ -548,7 +589,7 @@ export class HostSurfaceItem {
       );
     }
 
-    const item = new HostSurfaceItem(config);
+    const item = new HostSurfaceItem(bounded);
     item.#rev = rec.rev;
     item.#editsUsed = rec.editsUsed;
     item.#turnsOpened = rec.turnsOpened;
