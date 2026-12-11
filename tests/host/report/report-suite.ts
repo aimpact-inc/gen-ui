@@ -2282,6 +2282,30 @@ export async function runReportSuite(
     assert(!createWithDangling.ok, "create rejects a dangling citation");
     const admissionError = createWithDangling.errors[0]!;
 
+    // A wide array yields one diagnostic per item; collecting them must not spread the whole list
+    // into one call, so a 140000-item citation list fails closed instead of throwing a RangeError.
+    const wideCitations = (): MutableRecord => {
+      const rec = fresh();
+      rec.components[0].children.push("nar_wide");
+      rec.components.push({ id: "nar_wide", component: "Narrative", text: "See block.", citations: Array(140000).fill(null) });
+      return rec;
+    };
+    const outcome = (run: () => unknown): any => {
+      try {
+        return run();
+      } catch (error) {
+        return { thrown: String(error) };
+      }
+    };
+    const wideRestore = outcome(() => HostSurfaceItem.restore(config, wideCitations()));
+    assert(wideRestore.ok === false && wideRestore.errors.length > 0, `restore with 140000 citations: ${JSON.stringify(wideRestore).slice(0, 200)}`);
+    const wideCreate = outcome(() =>
+      HostSurfaceItem.create(makeConfig("r_restore_neg", "report"), { components: wideCitations().components, bindings: { kpi_b: { ref: "kpi-v1" } } }),
+    );
+    assert(wideCreate.ok === false && wideCreate.errors.length > 0, `create with 140000 citations: ${JSON.stringify(wideCreate).slice(0, 200)}`);
+    assertEqual(wideRestore.errors[0].code, wideCreate.errors[0].code, "restore and create report the same admission error");
+    parityLog.push(`wide_citations=>${wideRestore.errors[0].code}:${wideRestore.errors.length}`);
+
     const withoutFinUi = new Map([...catalogs].filter(([id]) => id !== "aimpact-inc/fin-ui/v1"));
     const cases: readonly {
       readonly label: string;

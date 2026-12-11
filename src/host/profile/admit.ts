@@ -46,7 +46,7 @@ export function admitModelSubmission(
     };
   }
 
-  errors.push(...checkModelChannelMembers(submission, options.policy));
+  for (const error of checkModelChannelMembers(submission, options.policy)) errors.push(error);
   if (errors.length > 0) return { ok: false, errors };
 
   const depthHit = validatePayloadDepthAndPaths(submission, 0, "", false);
