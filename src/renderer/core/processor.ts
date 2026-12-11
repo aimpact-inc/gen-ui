@@ -18,7 +18,11 @@ interface PendingAgentCall {
   readonly surface: ManagedSurface;
   readonly resolve: (value: unknown) => void;
   readonly reject: (err: { readonly code: string; readonly message: string; readonly functionCallId: string }) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
 }
+
+// main's web_core RpcHandler default (`defaultTimeoutMs ?? 30000`); the pinned spec names no value.
+const AGENT_CALL_TIMEOUT_MS = 30_000;
 
 /**
  * A2UI v1.0 message processor: owns active surfaces, routes `createSurface`, `updateComponents`,
@@ -35,6 +39,7 @@ export class MessageEngine {
   readonly #outboundListener: OutboundMessageListener | undefined;
   readonly #onSurfaceMutation: (() => void) | undefined;
   readonly #validationConfig: ValidationConfig | undefined;
+  readonly #agentCallTimeoutMs: number;
   #nextCallId = 1;
   #surfaceVersion = 0;
   readonly #nextSurfaceVersion = () => ++this.#surfaceVersion;
@@ -44,6 +49,7 @@ export class MessageEngine {
     readonly outboundListener?: OutboundMessageListener;
     readonly onSurfaceMutation?: () => void;
     readonly validationConfig?: ValidationConfig;
+    readonly agentCallTimeoutMs?: number;
   }) {
     for (const catalog of options.catalogs) {
       this.#catalogs.set(catalog.id, catalog);
@@ -51,6 +57,7 @@ export class MessageEngine {
     this.#outboundListener = options.outboundListener;
     this.#onSurfaceMutation = options.onSurfaceMutation;
     this.#validationConfig = options.validationConfig;
+    this.#agentCallTimeoutMs = options.agentCallTimeoutMs ?? AGENT_CALL_TIMEOUT_MS;
   }
 
   getSurface(surfaceId: string): ManagedSurface | undefined {
@@ -61,17 +68,18 @@ export class MessageEngine {
     return Array.from(this.#surfaces.keys());
   }
 
-  send(message: OutboundMessage, surface?: ManagedSurface): void {
+  send(message: OutboundMessage, surface?: ManagedSurface, onFailure: (error: unknown) => void = () => {}): void {
     if (!this.#outboundListener) return;
     const data = surface?.sendDataModel ? surface.dataModel.get("/") : undefined;
     const metadata = surface && isPlainObject(data) ? {
       a2uiRendererDataModel: { version: "1.0" as const, surfaces: { [surface.id]: data } },
     } : undefined;
+    // Transport failures do not interrupt the renderer's local lifecycle.
     try {
       const result: unknown = this.#outboundListener(message, metadata);
-      if (result instanceof Promise) result.catch(() => {});
-    } catch {
-      // Transport failures do not interrupt the renderer's local lifecycle.
+      if (isPromiseLike(result)) Promise.resolve(result).then(undefined, onFailure);
+    } catch (err) {
+      onFailure(err);
     }
   }
 
@@ -266,7 +274,7 @@ export class MessageEngine {
     surface.dispose();
     for (const [functionCallId, pending] of this.#pendingCalls) {
       if (pending.surface !== surface) continue;
-      this.#pendingCalls.delete(functionCallId);
+      this.#settle(functionCallId);
       pending.reject({ code: "CANCELLED", message: `Surface '${surface.id}' was deleted.`, functionCallId });
     }
     this.onSurfaceDeleted.emit(raw.surfaceId);
@@ -317,9 +325,8 @@ export class MessageEngine {
 
   #handleAgentFunctionResponse(raw: unknown): void {
     if (!isPlainObject(raw) || typeof raw.functionCallId !== "string") return;
-    const pending = this.#pendingCalls.get(raw.functionCallId);
+    const pending = this.#settle(raw.functionCallId);
     if (!pending) return;
-    this.#pendingCalls.delete(raw.functionCallId);
 
     if (isPlainObject(raw.error)) {
       const err = {
@@ -339,8 +346,12 @@ export class MessageEngine {
     call: AgentFunctionCall,
   ): Promise<unknown> {
     const functionCallId = `call-${this.#nextCallId++}`;
+    const fail = (code: string, message: string) => this.#settle(functionCallId)?.reject({ code, message, functionCallId });
     const promise = new Promise<unknown>((resolve, reject) => {
-      this.#pendingCalls.set(functionCallId, { surface, resolve, reject });
+      const timer = setTimeout(() => {
+        fail("TIMEOUT", `Agent function call '${call["@call"]}' timed out after ${this.#agentCallTimeoutMs}ms.`);
+      }, this.#agentCallTimeoutMs);
+      this.#pendingCalls.set(functionCallId, { surface, resolve, reject, timer });
     });
     void promise.catch(() => {});
 
@@ -351,9 +362,19 @@ export class MessageEngine {
         functionCallId,
         callFunction: call,
       },
-    }, surface);
+    }, surface, (err) => {
+      fail("EXECUTION_ERROR", `Agent function call '${call["@call"]}' could not be sent: ${err instanceof Error ? err.message : String(err)}`);
+    });
 
     return promise;
+  }
+
+  #settle(functionCallId: string): PendingAgentCall | undefined {
+    const pending = this.#pendingCalls.get(functionCallId);
+    if (!pending) return undefined;
+    this.#pendingCalls.delete(functionCallId);
+    clearTimeout(pending.timer);
+    return pending;
   }
 }
 

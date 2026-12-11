@@ -16,13 +16,21 @@ export interface EvaluationScope {
 export class RendererFunctions {
   readonly surface: ManagedSurface;
   #inputVersion = -1;
-  #bindings = new WeakMap<FunctionCall, Map<string, { value: unknown }>>();
+  #bindings = new WeakMap<FunctionCall, Map<string, ReactiveResult>>();
 
   constructor(surface: ManagedSurface) {
     this.surface = surface;
   }
 
   reactive(call: FunctionCall, dataPath: string, index: number | undefined): unknown {
+    return this.track(call, dataPath, index).value;
+  }
+
+  /**
+   * The cached reactive evaluation of `call` in one scope. A failed call (an error reply, a throw,
+   * a timeout or a transport error) resolves to `null` and keeps its error message for CheckRules.
+   */
+  track(call: FunctionCall, dataPath: string, index: number | undefined): ReactiveResult {
     const inputVersion = this.surface.inputVersion;
     if (this.#inputVersion !== inputVersion) {
       this.#inputVersion = inputVersion;
@@ -35,8 +43,8 @@ export class RendererFunctions {
     }
     const key = JSON.stringify([dataPath, index]);
     const prior = scopes.get(key);
-    if (prior) return prior.value;
-    const binding: { value: unknown } = { value: undefined };
+    if (prior) return prior;
+    const binding: ReactiveResult = { value: undefined };
     scopes.set(key, binding);
     const scope = { dataPath, index, inputVersion, userActivation: false };
     try {
@@ -47,15 +55,17 @@ export class RendererFunctions {
           binding.value = value;
           this.surface.bumpVersion(false);
         }, (error) => {
-          if (this.#isCurrent(scope)) this.report(error);
+          if (!this.#isCurrent(scope)) return;
+          this.#fail(binding, error);
+          this.surface.bumpVersion(false);
         });
       } else {
         binding.value = result;
       }
     } catch (error) {
-      this.report(error);
+      this.#fail(binding, error);
     }
-    return binding.value;
+    return binding;
   }
 
   evaluate(call: FunctionCall, scope: EvaluationScope): unknown {
@@ -74,11 +84,22 @@ export class RendererFunctions {
       Object.fromEntries(entries.map(([key], i) => [unescapeAtKey(key), values[i]])));
   }
 
-  report(error: unknown): void {
+  /**
+   * Reports an evaluation failure. A routed agent call reports EXPRESSION_ERROR with its
+   * functionCallId; a local function that throws inside an action reports EXECUTION_ERROR.
+   */
+  report(error: unknown, action = false): void {
     const rpc = isPlainObject(error) && typeof error.functionCallId === "string";
-    const code = error instanceof ExpressionError && error.code !== "INVALID_FUNCTION_CALL" ? error.code : "EXPRESSION_ERROR";
-    const message = error instanceof Error ? error.message : rpc ? String(error.message) : String(error);
-    this.surface.emitError({ code, message, surfaceId: this.surface.id, ...(rpc ? { functionCallId: String(error.functionCallId) } : {}) });
+    const code = rpc ? "EXPRESSION_ERROR"
+      : error instanceof ExpressionError ? (error.code === "INVALID_FUNCTION_CALL" ? "EXPRESSION_ERROR" : error.code)
+      : action ? "EXECUTION_ERROR" : "EXPRESSION_ERROR";
+    this.surface.emitError({ code, message: errorMessage(error), surfaceId: this.surface.id, ...(rpc ? { functionCallId: String(error.functionCallId) } : {}) });
+  }
+
+  #fail(binding: ReactiveResult, error: unknown): void {
+    binding.value = null;
+    binding.error = errorMessage(error);
+    this.report(error);
   }
 
   #isCurrent(scope: EvaluationScope): boolean {
@@ -122,4 +143,14 @@ export class RendererFunctions {
       return fn.implementation.execute(validated, context);
     };
   }
+}
+
+export interface ReactiveResult {
+  value: unknown;
+  error?: string;
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return isPlainObject(error) && typeof error.message === "string" ? error.message : String(error);
 }

@@ -583,8 +583,9 @@ export class SurfaceResolver {
     for (let i = 0; i < checks.length; i += 1) {
       const rule = checks[i];
       if (!isPlainObject(rule) || rule.condition === undefined) continue;
-      const fallbackMessage = typeof rule.message === "string" ? rule.message : undefined;
       const evaluated = unwrapBinding(this.#resolveDynamic(rule.condition, dataPath, index, false));
+      const failure = isFunctionCall(rule.condition) ? this.#functions.track(rule.condition, dataPath, index).error : undefined;
+      const fallbackMessage = typeof rule.message === "string" ? rule.message : failure;
 
       if (typeof evaluated === "boolean") {
         if (!evaluated) {
@@ -651,10 +652,10 @@ export class SurfaceResolver {
           ? this.#dispatchEventAction(sourceComponentId, action.event, scope, options?.metadata)
           : this.#functions.evaluate(action.functionCall, scope);
         if (isPromiseLike(result)) {
-          return Promise.resolve(result).then(() => undefined, (error) => this.#functions.report(error));
+          return Promise.resolve(result).then(() => undefined, (error) => this.#functions.report(error, true));
         }
       } catch (error) {
-        this.#functions.report(error);
+        this.#functions.report(error, true);
       }
     };
   }

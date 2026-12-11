@@ -15,8 +15,10 @@ import {
   type RendererDiagnostic,
 } from "../../src/index.ts";
 import { createBasicCatalogFunctions, evalFormatString, validateRegex } from "../../src/renderer/core/basic-functions.ts";
+import { compileCatalog } from "../../src/renderer/core/catalog-compile.ts";
 import { resolveDataPath, SurfaceDataModel } from "../../src/renderer/core/data-model.ts";
 import { parseExpressionTemplate } from "../../src/renderer/core/expressions.ts";
+import { MessageEngine } from "../../src/renderer/core/processor.ts";
 
 const stub: ComponentImplementation = { render: () => null as never };
 const BASIC_ID = basicCatalogJson.catalogId;
@@ -697,6 +699,64 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(calls()[1]?.functionCallId).not.toBe(bindingRpc.functionCallId);
     reply(calls()[1]!.functionCallId, "action complete");
     await action;
+  });
+
+  test("agent RPC failures settle pending calls and apply the protocol failure results", async () => {
+    const outbound: OutboundMessage[] = [];
+    let offline = false;
+    const definition = {
+      catalogId: "test/failure/v1", protocolVersion: "1.0",
+      components: { Text: basicCatalogJson.components.Text },
+      functions: { remote: {}, remoteCheck: {}, boom: {} },
+    };
+    const { runtime, diagnostics } = makeBasicRuntime({
+      extraCatalogs: [{ definition, functions: [{ name: "boom", execute: () => { throw new Error("boom failed"); } }] }],
+      outboundListener: (message) => {
+        outbound.push(message);
+        return (offline ? Promise.reject(new Error("offline")) : undefined) as never;
+      },
+    });
+    runtime.process([{ version: "1.0", createSurface: {
+      surfaceId: "s_fail", catalogId: definition.catalogId,
+      components: [
+        { id: "root", component: "Column", "@catalogId": BASIC_ID, children: ["text", "field", "remoteBtn", "localBtn"] },
+        { id: "text", component: "Text", text: { "@call": "remote" } },
+        { id: "field", component: "TextField", "@catalogId": BASIC_ID, label: "Field", value: "",
+          "@checks": [{ condition: { "@call": "remoteCheck", catalogId: definition.catalogId } }] },
+        { id: "remoteBtn", component: "Button", "@catalogId": BASIC_ID, child: "text",
+          action: { functionCall: { "@call": "remote", catalogId: definition.catalogId } } },
+        { id: "localBtn", component: "Button", "@catalogId": BASIC_ID, child: "text",
+          action: { functionCall: { "@call": "boom", catalogId: definition.catalogId } } },
+      ],
+    } }]);
+    const calls = outbound.flatMap((m) => "callAgentFunction" in m ? [m.callAgentFunction.functionCallId] : []);
+    expect(calls).toHaveLength(2);
+    runtime.process(calls.map((functionCallId) => ({
+      version: "1.0", agentFunctionResponse: { functionCallId, error: { code: "EXECUTION_ERROR", message: "agent down" } },
+    })));
+    await Promise.resolve();
+    const [text, field] = runtime.root("s_fail")!.props.children as ComponentNode[];
+    expect(unwrapProps(text!.props).text).toBeNull();
+    expect(field!.props.validationResults).toEqual([{ valid: false, message: "agent down", severity: "error" }]);
+    expect(outbound).toContainEqual({ version: "1.0", error: { code: "EXPRESSION_ERROR", message: "agent down", functionCallId: calls[0] } });
+
+    offline = true;
+    const settled = await Promise.race([
+      Promise.resolve(runtime.invokeAction("s_fail", "remoteBtn")).then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 20)),
+    ]);
+    expect(settled).toBe(true);
+    expect(diagnostics.filter((d) => d.kind === "a2ui_error" && d.message.includes("offline"))).toHaveLength(1);
+
+    await runtime.invokeAction("s_fail", "localBtn", "action", { userActivation: true });
+    expect(diagnostics.at(-1)).toMatchObject({ kind: "a2ui_error", surfaceId: "s_fail", code: "EXECUTION_ERROR", message: "boom failed" });
+
+    const engine = new MessageEngine({
+      catalogs: [compileCatalog(definition as never, [])], outboundListener: () => {}, agentCallTimeoutMs: 5,
+    });
+    engine.processMessages([{ version: "1.0", createSurface: { surfaceId: "s_timeout", catalogId: definition.catalogId } }]);
+    await expect(engine.getSurface("s_timeout")!.callAgentFunction({ "@call": "remote", catalogId: definition.catalogId, args: {} }))
+      .rejects.toMatchObject({ code: "TIMEOUT", functionCallId: "call-1" });
   });
 
   test("RPC handles callRendererFunction guards and callAgentFunction success/error correlation", async () => {
