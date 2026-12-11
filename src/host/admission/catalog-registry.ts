@@ -1,11 +1,14 @@
-import { COMMON_TYPES_ABS_PREFIX, COMMON_TYPES_PREFIX } from "./common-types.ts";
+import { BUILTIN_COMMON_DEFS, COMMON_TYPES_ABS_PREFIX, COMMON_TYPES_PREFIX } from "./common-types.ts";
 import { joinPointer, localDefName } from "./pointer.ts";
-import { collectEffectiveProperties, validateSupportedSchemaSubset } from "./schema-interpreter.ts";
+import {
+  collectEffectiveProperties,
+  resolveSchemaRef,
+  validateSupportedSchemaSubset,
+} from "./schema-interpreter.ts";
 import { extractComponentChildRefs } from "./topology.ts";
 import {
   describeUntrustedValue,
   isPlainObject,
-  ownGet,
   type AdmissionError,
   type CatalogDefinition,
   type FunctionDefinition,
@@ -43,31 +46,25 @@ const VALID_RETURN_TYPES = new Set([
 
 const VALID_ALLOWED_CALLERS = new Set(["rendererOnly", "agentOnly", "rendererOrAgent"]);
 
-const CHECK_RULE_REFS = new Set([
-  `${COMMON_TYPES_PREFIX}CheckRule`,
-  `${COMMON_TYPES_ABS_PREFIX}CheckRule`,
+const BUILTIN_DEFS: ReadonlySet<JsonSchema> = new Set(Object.values(BUILTIN_COMMON_DEFS));
+
+const STRUCTURAL_CHILD_DEFS: ReadonlySet<JsonSchema> = new Set([
+  BUILTIN_COMMON_DEFS.Child!,
+  BUILTIN_COMMON_DEFS.ChildList!,
+  BUILTIN_COMMON_DEFS.ComponentId!,
 ]);
 
-const STRUCTURAL_CHILD_REFS = new Set([
-  `${COMMON_TYPES_PREFIX}Child`,
-  `${COMMON_TYPES_ABS_PREFIX}Child`,
-  `${COMMON_TYPES_PREFIX}ChildList`,
-  `${COMMON_TYPES_ABS_PREFIX}ChildList`,
-  `${COMMON_TYPES_PREFIX}ComponentId`,
-  `${COMMON_TYPES_ABS_PREFIX}ComponentId`,
-]);
-
-const STRUCTURAL_CHILD_DEF_NAMES = new Set(["Child", "ChildList", "ComponentId"]);
-
-function isStructuralChildRef(ref: string, catalog: CatalogDefinition): boolean {
-  if (STRUCTURAL_CHILD_REFS.has(ref)) return true;
-  const defName = localDefName(ref);
-  return defName !== null && STRUCTURAL_CHILD_DEF_NAMES.has(defName) && !ownGet(catalog.$defs, defName);
+// The guards classify a `$ref` by what the validator resolves it to (catalog `$defs`, then the
+// component root's `$defs`, then the common types), and follow only an authored local `$defs`
+// target: common types are checked by identity, never walked.
+function authoredLocalTarget(ref: string, target: JsonSchema | null): JsonSchema | null {
+  return target !== null && localDefName(ref) !== null && !BUILTIN_DEFS.has(target) ? target : null;
 }
 
 function rejectChildRefsUnderCombiners(
   schema: unknown,
   catalog: CatalogDefinition,
+  root: JsonSchema,
   pointer: string,
   underCombiner: string | null,
   isComponentRoot: boolean,
@@ -78,7 +75,8 @@ function rejectChildRefsUnderCombiners(
 
   if (typeof schema.$ref === "string") {
     const ref = schema.$ref;
-    if (isStructuralChildRef(ref, catalog)) {
+    const resolved = resolveSchemaRef(ref, catalog, root);
+    if (resolved !== null && STRUCTURAL_CHILD_DEFS.has(resolved)) {
       if (underCombiner !== null) {
         errors.push({
           code: "schema_invalid",
@@ -88,15 +86,12 @@ function rejectChildRefsUnderCombiners(
       }
       return;
     }
-    const defName = localDefName(ref);
-    if (defName !== null) {
-      const visitKey = `${underCombiner ?? ""}:${defName}`;
+    const target = authoredLocalTarget(ref, resolved);
+    if (target !== null) {
+      const visitKey = `${underCombiner ?? ""}:${ref}`;
       if (!seen.has(visitKey)) {
         seen.add(visitKey);
-        const target = ownGet(catalog.$defs, defName);
-        if (target !== undefined) {
-          rejectChildRefsUnderCombiners(target, catalog, pointer, underCombiner, false, errors, seen);
-        }
+        rejectChildRefsUnderCombiners(target, catalog, root, pointer, underCombiner, false, errors, seen);
       }
     }
   }
@@ -108,6 +103,7 @@ function rejectChildRefsUnderCombiners(
         rejectChildRefsUnderCombiners(
           child,
           catalog,
+          root,
           joinPointer(joinPointer(pointer, mapKey), k),
           underCombiner,
           false,
@@ -122,6 +118,7 @@ function rejectChildRefsUnderCombiners(
       rejectChildRefsUnderCombiners(
         schema[singleKey],
         catalog,
+        root,
         joinPointer(pointer, singleKey),
         underCombiner,
         false,
@@ -135,6 +132,7 @@ function rejectChildRefsUnderCombiners(
       rejectChildRefsUnderCombiners(
         schema[combinerKey],
         catalog,
+        root,
         joinPointer(pointer, combinerKey),
         underCombiner ?? combinerKey,
         false,
@@ -159,6 +157,7 @@ function rejectChildRefsUnderCombiners(
         rejectChildRefsUnderCombiners(
           branch,
           catalog,
+          root,
           branchPtr,
           isTopMixinBranch ? underCombiner : (underCombiner ?? listCombiner),
           false,
@@ -173,6 +172,7 @@ function rejectChildRefsUnderCombiners(
 function rejectCheckRuleRefsInComponentSchema(
   schema: unknown,
   catalog: CatalogDefinition,
+  root: JsonSchema,
   pointer: string,
   errors: AdmissionError[],
   seen = new Set<unknown>(),
@@ -182,10 +182,8 @@ function rejectCheckRuleRefsInComponentSchema(
 
   if (typeof schema.$ref === "string") {
     const ref = schema.$ref;
-    if (
-      CHECK_RULE_REFS.has(ref) ||
-      (ref === "#/$defs/CheckRule" && !ownGet(catalog.$defs, "CheckRule"))
-    ) {
+    const resolved = resolveSchemaRef(ref, catalog, root);
+    if (resolved === BUILTIN_COMMON_DEFS.CheckRule) {
       errors.push({
         code: "schema_invalid",
         pointer: joinPointer(pointer, "$ref"),
@@ -193,12 +191,9 @@ function rejectCheckRuleRefsInComponentSchema(
       });
       return;
     }
-    const defName = localDefName(ref);
-    if (defName !== null) {
-      const target = ownGet(catalog.$defs, defName);
-      if (target !== undefined) {
-        rejectCheckRuleRefsInComponentSchema(target, catalog, pointer, errors, seen);
-      }
+    const target = authoredLocalTarget(ref, resolved);
+    if (target !== null) {
+      rejectCheckRuleRefsInComponentSchema(target, catalog, root, pointer, errors, seen);
     }
   }
 
@@ -209,6 +204,7 @@ function rejectCheckRuleRefsInComponentSchema(
         rejectCheckRuleRefsInComponentSchema(
           child,
           catalog,
+          root,
           joinPointer(joinPointer(pointer, mapKey), k),
           errors,
           seen,
@@ -230,6 +226,7 @@ function rejectCheckRuleRefsInComponentSchema(
       rejectCheckRuleRefsInComponentSchema(
         schema[singleKey],
         catalog,
+        root,
         joinPointer(pointer, singleKey),
         errors,
         seen,
@@ -243,6 +240,7 @@ function rejectCheckRuleRefsInComponentSchema(
         rejectCheckRuleRefsInComponentSchema(
           branches[i],
           catalog,
+          root,
           joinPointer(joinPointer(pointer, listKey), i),
           errors,
           seen,
@@ -535,8 +533,8 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
         }
 
         validateSupportedSchemaSubset(compSchema, catalog, compPtr, errors);
-        rejectCheckRuleRefsInComponentSchema(compSchema, catalog, compPtr, errors);
-        rejectChildRefsUnderCombiners(compSchema, catalog, compPtr, null, true, errors);
+        rejectCheckRuleRefsInComponentSchema(compSchema, catalog, compSchema, compPtr, errors);
+        rejectChildRefsUnderCombiners(compSchema, catalog, compSchema, compPtr, null, true, errors);
 
         if (errors.length > preCompErrors) continue;
 

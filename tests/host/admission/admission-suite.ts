@@ -1107,6 +1107,33 @@ export async function runAdmissionSuite(
       );
     }
 
+    // A component-local `$defs` entry resolves in the guards with the validator's root scope.
+    for (const [label, def, propSchemaPtr] of [
+      ["cat_component_def_child_under_anyof", { anyOf: [{ $ref: "common_types.json#/$defs/Child" }, { type: "null" }] }, "anyOf/0/$ref"],
+      ["cat_component_def_childlist_under_oneof", { oneOf: [{ $ref: "common_types.json#/$defs/ChildList" }, { type: "null" }] }, "oneOf/0/$ref"],
+      ["cat_component_def_componentid_under_prop_allof", { type: "object", properties: { x: { allOf: [{ $ref: "common_types.json#/$defs/ComponentId" }] } } }, "properties/x/allOf/0/$ref"],
+      ["cat_component_def_nested_checkrule", { type: "object", properties: { r: { $ref: "common_types.json#/$defs/CheckRule" } } }, "properties/r/$ref"],
+    ] as const) {
+      assertHasErrorCode(
+        registerCatalog({
+          catalogId: `test/${label}/v1`,
+          protocolVersion: "1.0",
+          components: {
+            Bad: {
+              type: "object",
+              $defs: { "demo/slot": def as unknown as JsonSchema },
+              properties: { component: { const: "Bad" }, slot: { $ref: "#/$defs/demo~1slot" } },
+              required: ["component"],
+            },
+          },
+        }),
+        "schema_invalid",
+        label,
+        parityLog,
+        `/components/Bad/properties/slot/${propSchemaPtr}`,
+      );
+    }
+
     // Supported keywords `minimum`, `maximum`, and `format` MUST be actively enforced at runtime.
     const strictKeywordsReg = registerCatalog({
       catalogId: "test/strict-keywords/v1",
