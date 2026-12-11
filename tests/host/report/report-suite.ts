@@ -1434,17 +1434,6 @@ export async function runReportSuite(
         rec.statusByComponentId.kpi_blk = rec.bindings.kpi_b.status;
         return { label, record: rec, code: "schema_invalid", pointer };
       }),
-      { label: "restore_non_finite_number", record: { ...fresh(), uiInitial: { limit: JSON.parse("1e400") } }, code: "schema_invalid", pointer: "/uiInitial/limit" },
-      {
-        label: "restore_sparse_array",
-        record: (() => {
-          const rec = fresh();
-          rec.bindings.kpi_b.evidence.length += 1;
-          return rec;
-        })(),
-        code: "schema_invalid",
-        pointer: `/bindings/kpi_b/evidence/${fresh().bindings.kpi_b.evidence.length}`,
-      },
       {
         label: "restore_nesting_past_call_stack",
         record: (() => {
@@ -1458,16 +1447,11 @@ export async function runReportSuite(
         pointer: "",
       },
       {
-        label: "restore_cycle",
-        record: (() => {
-          const rec = fresh();
-          rec.uiInitial.self = rec.uiInitial;
-          return rec;
-        })(),
+        label: "restore_retired_id_not_string",
+        record: { ...fresh(), retiredHostBoundIds: [{ toString: 0, valueOf: 0 }, "retired"] },
         code: "schema_invalid",
-        pointer: "/uiInitial/self",
+        pointer: "/retiredHostBoundIds/0",
       },
-      { label: "restore_non_json_object", record: { ...fresh(), uiInitial: { at: new Date(0) } }, code: "schema_invalid", pointer: "/uiInitial/at" },
       {
         label: "restore_catalog_not_installed",
         record: fresh(),

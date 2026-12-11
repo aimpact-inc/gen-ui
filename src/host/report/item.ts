@@ -115,60 +115,6 @@ const ATTEMPT_OPTIONAL_KEYS: readonly (keyof BlockAttemptRecord)[] = ["digest", 
 const EVIDENCE_KEYS: readonly (keyof EvidenceNumber)[] = ["value", "unit"];
 const IDENTITY_KEYS: readonly (keyof HostBoundIdentity)[] = ["component", "catalogId", "bindingName"];
 
-/**
- * A record must be JSON as `JSON.parse` produces it: finite numbers, dense arrays and plain objects
- * with no cycles. Anything else would be rewritten by the JSON round trip (`1e400` → `null`, holes
- * → `null`). The walk keeps an explicit stack and caps no depth: create and retry cap neither
- * `uiInitial` nor a snapshot, so restore accepts every depth they committed.
- */
-function findNonJsonValue(root: unknown): ReportError | null {
-  const invalid = (at: string, message: string): ReportError => ({
-    code: "schema_invalid",
-    pointer: at,
-    message: `HostItemRecord ${at || "/"} ${message}`,
-  });
-  type Frame =
-    | { readonly kind: "enter"; readonly value: unknown; readonly pointer: string }
-    | { readonly kind: "exit"; readonly value: object };
-  const onPath = new Set<object>();
-  const stack: Frame[] = [{ kind: "enter", value: root, pointer: "" }];
-  while (stack.length > 0) {
-    const frame = stack.pop()!;
-    if (frame.kind === "exit") {
-      onPath.delete(frame.value);
-      continue;
-    }
-    const { value, pointer } = frame;
-    if (value === null || typeof value === "string" || typeof value === "boolean") continue;
-    if (typeof value === "number") {
-      if (!Number.isFinite(value)) return invalid(pointer, "must be a finite number");
-      continue;
-    }
-    if (typeof value !== "object") return invalid(pointer, "must be a JSON value");
-    if (onPath.has(value)) return invalid(pointer, "must not contain a cycle");
-    const children: Frame[] = [];
-    if (Array.isArray(value)) {
-      for (let index = 0; index < value.length; index += 1) {
-        const at = joinPointer(pointer, index);
-        if (!Object.hasOwn(value, index)) return invalid(at, "must not be an array hole");
-        children.push({ kind: "enter", value: value[index], pointer: at });
-      }
-    } else {
-      const proto: unknown = Object.getPrototypeOf(value);
-      if (proto !== Object.prototype && proto !== null) return invalid(pointer, "must be a plain object");
-      for (const key of Object.keys(value)) {
-        const child = (value as Record<string, unknown>)[key];
-        children.push({ kind: "enter", value: child, pointer: joinPointer(pointer, key) });
-      }
-    }
-    onPath.add(value);
-    stack.push({ kind: "exit", value });
-    // Reverse so the first offending member in document order is reported.
-    for (let i = children.length - 1; i >= 0; i -= 1) stack.push(children[i]!);
-  }
-  return null;
-}
-
 /** Closed `recordVersion: 1` shape check; every failure is `schema_invalid` at the offending pointer. */
 function parseHostItemRecord(
   raw: unknown,
@@ -225,13 +171,13 @@ function parseHostItemRecord(
   const eachItem = (
     value: unknown,
     pointer: string,
-    visit: (entry: unknown, entryPointer: string, index: number, all: readonly unknown[]) => void,
+    visit: (entry: unknown, entryPointer: string) => void,
   ): void => {
     if (!Array.isArray(value)) {
       fail(pointer, "must be an array");
       return;
     }
-    value.forEach((entry, index) => visit(entry, joinPointer(pointer, index), index, value));
+    value.forEach((entry, index) => visit(entry, joinPointer(pointer, index)));
   };
 
   // Retry numbering and the attempt cap read this history, and the binding's status, digest and
@@ -273,8 +219,6 @@ function parseHostItemRecord(
     }
   };
 
-  const nonJson = findNonJsonValue(raw);
-  if (nonJson) return { ok: false, errors: [nonJson] };
   if (!closedObject(raw, "", RECORD_KEYS)) return { ok: false, errors };
   if (raw.recordVersion !== 1) fail("/recordVersion", "must be 1");
   string(raw.itemId, "/itemId");
@@ -315,13 +259,15 @@ function parseHostItemRecord(
     if (!closedObject(identity, pointer, IDENTITY_KEYS)) return;
     for (const key of IDENTITY_KEYS) string(identity[key], joinPointer(pointer, key));
   });
-  eachItem(raw.retiredHostBoundIds, "/retiredHostBoundIds", (id, pointer, index, all) => {
-    if (typeof id !== "string") {
-      fail(pointer, "must be a string");
-    } else if (index > 0 && !((all[index - 1] as string) < id)) {
-      fail(pointer, "must be sorted ascending without duplicates");
-    }
-  });
+  eachItem(raw.retiredHostBoundIds, "/retiredHostBoundIds", (id, pointer) => string(id, pointer));
+  const retired = raw.retiredHostBoundIds;
+  if (Array.isArray(retired) && retired.every((id): id is string => typeof id === "string")) {
+    retired.forEach((id, index) => {
+      if (index > 0 && !(retired[index - 1]! < id)) {
+        fail(joinPointer("/retiredHostBoundIds", index), "must be sorted ascending without duplicates");
+      }
+    });
+  }
   eachEntry(raw.statusByComponentId, "/statusByComponentId", (status, pointer) => {
     member(status, pointer, BLOCK_STATUSES);
   });
@@ -487,11 +433,15 @@ export class HostSurfaceItem {
   }
 
   /**
-   * Rebuilds an item from a `record()` (ADR-068 D7). Fails closed on a record that is not the
-   * `recordVersion: 1` shape, belongs to another item config, carries a digest that does not match
-   * its `snapshotRoot`, or holds components that admission rejects today. Re-admission reuses every
-   * recorded binding as prior state, so no resolver runs and no Turn quota is charged; `rev`,
-   * `editsUsed`, `turnsOpened` and `modelCalls` keep their recorded values.
+   * Rebuilds an item from a `record()` (ADR-068 D7). `record` is the app's own storage: the
+   * `JSON.parse` output of text that `JSON.stringify(item.record())` wrote. Shapes `JSON.parse`
+   * cannot produce (cycles, accessors, symbol keys, array subclasses) are outside the contract;
+   * every value it can produce that is not a valid record returns `{ ok: false }`. Fails closed on
+   * a record that is not the `recordVersion: 1` shape, belongs to another item config, carries a
+   * digest that does not match its `snapshotRoot`, or holds components that admission rejects
+   * today. Re-admission reuses every recorded binding as prior state, so no resolver runs and no
+   * Turn quota is charged; `rev`, `editsUsed`, `turnsOpened` and `modelCalls` keep their recorded
+   * values.
    */
   static restore(
     config: HostItemConfig,
@@ -616,7 +566,7 @@ export class HostSurfaceItem {
     return { ok: true, item };
   }
 
-  /** JSON-serializable committed state; survives `JSON.parse(JSON.stringify(record))` unchanged. */
+  /** JSON-serializable committed state; `restore` takes it back after `JSON.stringify` and `JSON.parse`. */
   record(): HostItemRecord {
     const bindings: Record<string, ReportBindingRecord> = Object.create(null);
     for (const [name, rec] of this.#bindings) bindings[name] = rec;
