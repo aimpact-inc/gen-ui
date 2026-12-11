@@ -1,5 +1,6 @@
 import {
   canonicalJson,
+  snapshotDigest,
   type CatalogDefinition,
   type ComponentInstance,
   type RegisteredCatalog,
@@ -1243,6 +1244,44 @@ export async function runReportSuite(
         })(),
         code: "snapshot_invalid",
         pointer: "/bindings/kpi_b/digest",
+      },
+      {
+        label: "restore_source_untrusted",
+        record: fresh(),
+        config: makeConfig("r_restore_neg", "report", { trustedSources: new Set(["engine:iching-bazi-v0.9"]) }),
+        code: "source_untrusted",
+        pointer: "/bindings/kpi_b/sourceId",
+      },
+      {
+        label: "restore_adapter_missing",
+        record: fresh(),
+        config: makeConfig("r_restore_neg", "report", {
+          adapters: new Map([...makeAdapters()].filter(([key]) => key !== "aimpact-inc/fin-ui/v1#KpiStrip")),
+        }),
+        code: "snapshot_invalid",
+        pointer: "/bindings/kpi_b",
+      },
+      {
+        label: "restore_snapshot_validator_rejects",
+        record: (() => {
+          const rec = fresh();
+          rec.bindings.kpi_b.snapshotRoot = { bad: true };
+          rec.bindings.kpi_b.digest = snapshotDigest(rec.bindings.kpi_b.snapshotRoot);
+          rec.bindings.kpi_b.attempts[0].digest = rec.bindings.kpi_b.digest;
+          return rec;
+        })(),
+        code: "snapshot_invalid",
+        pointer: "/bindings/kpi_b/snapshotRoot",
+      },
+      {
+        label: "restore_binding_owner_mismatch",
+        record: (() => {
+          const rec = fresh();
+          rec.bindings.kpi_b.componentType = "PaipanGrid";
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: "/bindings/kpi_b/componentType",
       },
       {
         label: "restore_catalog_not_installed",

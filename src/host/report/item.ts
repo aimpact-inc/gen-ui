@@ -248,6 +248,50 @@ function readmitCommittedState(config: HostItemConfig, state: PriorReportSurface
   );
 }
 
+function checkRecordedBinding(
+  config: HostItemConfig,
+  name: string,
+  binding: ReportBindingRecord,
+  owner: HostBoundIdentity | undefined,
+): ReportError | null {
+  const pointer = joinPointer("/bindings", name);
+  if (binding.digest !== snapshotDigest(binding.snapshotRoot)) {
+    return {
+      code: "snapshot_invalid",
+      pointer: joinPointer(pointer, "digest"),
+      message: `Binding "${name}" digest does not match its recorded snapshotRoot`,
+    };
+  }
+  if (owner && (owner.component !== binding.componentType || owner.catalogId !== binding.catalogId)) {
+    return {
+      code: "schema_invalid",
+      pointer: joinPointer(pointer, owner.component !== binding.componentType ? "componentType" : "catalogId"),
+      message: `Binding "${name}" type ${binding.catalogId}#${binding.componentType} differs from its owner ${owner.catalogId}#${owner.component}`,
+    };
+  }
+  if (!config.trustedSources?.has(binding.sourceId)) {
+    return {
+      code: "source_untrusted",
+      pointer: joinPointer(pointer, "sourceId"),
+      message: `Source "${binding.sourceId}" is not in the application's trust policy`,
+    };
+  }
+  const key = snapshotValidatorKey(binding.catalogId, binding.componentType);
+  const adapter = config.adapters.get(key);
+  if (!adapter) {
+    return { code: "snapshot_invalid", pointer, message: `No domain adapter registered for ${key}` };
+  }
+  const valid = adapter.validateSnapshot(binding.snapshotRoot);
+  if (!valid.ok) {
+    return {
+      code: "snapshot_invalid",
+      pointer: joinPointer(pointer, "snapshotRoot"),
+      message: valid.error ?? `Recorded snapshot failed closed validation for ${key}`,
+    };
+  }
+  return null;
+}
+
 function sameIdentity(a: HostBoundIdentity | undefined, b: HostBoundIdentity): boolean {
   return (
     a !== undefined &&
@@ -379,17 +423,17 @@ export class HostSurfaceItem {
     }
     if (configErrors.length > 0) return { ok: false, errors: configErrors };
 
-    const digestErrors: ReportError[] = [];
+    // Recorded bindings become prior state, which admission never re-resolves; hold each one to
+    // the checks a resolved binding passes under the current config before it is reused.
+    const ownerByBinding = new Map(
+      Object.values(rec.hostBoundByComponentId).map((ident) => [ident.bindingName, ident]),
+    );
+    const bindingErrors: ReportError[] = [];
     for (const [name, binding] of Object.entries(rec.bindings)) {
-      if (binding.digest !== snapshotDigest(binding.snapshotRoot)) {
-        digestErrors.push({
-          code: "snapshot_invalid",
-          pointer: joinPointer(joinPointer("/bindings", name), "digest"),
-          message: `Binding "${name}" digest does not match its recorded snapshotRoot`,
-        });
-      }
+      const error = checkRecordedBinding(config, name, binding, ownerByBinding.get(name));
+      if (error) bindingErrors.push(error);
     }
-    if (digestErrors.length > 0) return { ok: false, errors: digestErrors };
+    if (bindingErrors.length > 0) return { ok: false, errors: bindingErrors };
 
     const recordedBindings = new Map(Object.entries(rec.bindings));
     const recordedIdentities = new Map(Object.entries(rec.hostBoundByComponentId));
