@@ -1659,6 +1659,113 @@ export async function runReportSuite(
     parityLog.push("committed_json_projection=>ok");
   });
 
+  await runCase("report.projection_accepts_only_plain_json", async () => {
+    // The persisted form is built without running app code: a toJSON member (whatever it
+    // returns, however often it is called) is rejected where JSON.stringify would have used it.
+    const nest = (levels: number): unknown => {
+      let value: unknown = 0;
+      for (let i = 0; i < levels; i += 1) value = [value];
+      return value;
+    };
+    const withToJson = (toJSON: () => unknown) => Object.defineProperty({ tree: [] as unknown[] }, "toJSON", { value: toJSON });
+    const variants: readonly (readonly [string, () => object])[] = [
+      ["toJSON_depth_65", () => withToJson(() => ({ tree: nest(64) }))],
+      [
+        "toJSON_second_call_invalid",
+        () => {
+          let calls = 0;
+          return withToJson(() => ((calls += 1) === 1 ? { tree: [] } : { tree: "not an array" }));
+        },
+      ],
+      ["toJSON_undefined", () => withToJson(() => undefined)],
+      ["toJSON_infinity", () => withToJson(() => ({ tree: [Infinity] }))],
+      [
+        "sparse_array_with_extra_member",
+        () => {
+          const tree: unknown[] = [0, 0, 0];
+          delete tree[1];
+          return { tree: Object.assign(tree, { x: 0 }) };
+        },
+      ],
+    ];
+    const outcome = async (run: () => unknown): Promise<unknown> => {
+      try {
+        return await run();
+      } catch (error) {
+        return { thrown: String(error) };
+      }
+    };
+    const rejectedWith = (res: unknown, code: string): boolean => {
+      const r = res as { ok?: boolean; code?: string; errors?: { code: string }[] };
+      return r.ok === false && (r.code === code || (r.errors ?? []).some((e) => e.code === code));
+    };
+    const treeOnly = (raw: unknown) =>
+      typeof raw === "object" && raw !== null && Object.keys(raw).join() === "tree" && Array.isArray((raw as { tree: unknown }).tree)
+        ? { ok: true as const }
+        : { ok: false as const, error: "exactly one array member named tree" };
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } };
+    const baziBlock = { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } };
+    const baseResolver = makeResolver();
+    for (const [label, make] of variants) {
+      const adapters = makeAdapters();
+      adapters.set("astrozi-ai/bazi-ui/v1#PaipanGrid", { validateSnapshot: treeOnly, deriveStatus: () => "partial", extractEvidence: () => [] });
+      const config = makeConfig("r_plain_json", "report", {
+        adapters,
+        resolver: (entry, name) =>
+          entry.ref === "bazi-bad"
+            ? { ok: true, snapshotRoot: make(), sourceId: "engine:iching-bazi-v0.9" }
+            : entry.ref === "bazi-ok"
+              ? { ok: true, snapshotRoot: { tree: [] }, sourceId: "engine:iching-bazi-v0.9" }
+              : baseResolver(entry, name),
+      });
+      const created = await outcome(() =>
+        HostSurfaceItem.create(config, {
+          components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+          bindings: { bazi_b: { ref: "bazi-bad" } },
+        }),
+      );
+      assert(rejectedWith(created, "snapshot_invalid"), `create ${label}: ${JSON.stringify(created)}`);
+
+      const editBase = HostSurfaceItem.create(config, {
+        components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assert(editBase.ok, `Create failed: ${JSON.stringify(editBase)}`);
+      const edited = await outcome(() =>
+        editBase.item.edit({
+          baseRev: 1,
+          submission: {
+            components: [{ id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] }, kpiBlock, baziBlock],
+            bindings: { bazi_b: { ref: "bazi-bad" } },
+          },
+        }),
+      );
+      assert(rejectedWith(edited, "snapshot_invalid"), `edit ${label}: ${JSON.stringify(edited)}`);
+      assertEqual(editBase.item.record().rev, 1, `rejected edit commits nothing (${label})`);
+
+      const retryBase = HostSurfaceItem.create(config, {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+        bindings: { bazi_b: { ref: "bazi-ok" } },
+      });
+      assert(retryBase.ok, `Create failed: ${JSON.stringify(retryBase)}`);
+      const beforeRetry = JSON.stringify(retryBase.item.record());
+      const retried = await outcome(() =>
+        retryBase.item.retryBlock("bazi_blk", async () => ({ kind: "snapshot", snapshotRoot: make(), sourceId: "engine:iching-bazi-v0.9" })),
+      );
+      assert(rejectedWith(retried, "snapshot_invalid"), `retry ${label}: ${JSON.stringify(retried)}`);
+      assertEqual(JSON.stringify(retryBase.item.record()), beforeRetry, `rejected retry commits nothing (${label})`);
+
+      const uiCreated = await outcome(() =>
+        HostSurfaceItem.create(config, {
+          components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+          bindings: { kpi_b: { ref: "kpi-v1" } },
+        }, { uiInitial: make() as Record<string, unknown> }),
+      );
+      assert(rejectedWith(uiCreated, "schema_invalid"), `uiInitial ${label}: ${JSON.stringify(uiCreated)}`);
+      parityLog.push(`plain_json_${label}=>rejected`);
+    }
+  });
+
   await runCase("report.persisted_depth_limit", async () => {
     // One JSON nesting bound (64 levels, root = 1) for uiInitial and every snapshot: depth 64
     // commits and round trips; depth 65 is rejected at create, retry and restore alike.
@@ -1834,12 +1941,15 @@ export async function runReportSuite(
       items: [{ id: "rev", label: "Revenue", kind: "amount", value: 1e303 }],
     };
     const baseResolver = makeResolver();
-    const labelledAdapters = (statusOverrides?: ReadonlyMap<string, BlockStatus>) => {
+    const labelledAdapters = (
+      statusOverrides?: ReadonlyMap<string, BlockStatus>,
+      extra: Record<string, unknown> = { label: "Revenue" },
+    ) => {
       const adapters = makeAdapters(statusOverrides);
       const kpi = adapters.get("aimpact-inc/fin-ui/v1#KpiStrip")!;
       adapters.set("aimpact-inc/fin-ui/v1#KpiStrip", {
         ...kpi,
-        extractEvidence: (snap) => kpi.extractEvidence(snap).map((row) => ({ ...row, label: "Revenue" })),
+        extractEvidence: (snap) => kpi.extractEvidence(snap).map((row) => ({ ...row, ...extra })),
       });
       return adapters;
     };
@@ -1858,6 +1968,14 @@ export async function runReportSuite(
         config: (failed: boolean) =>
           makeConfig("r_evidence", "report", {
             adapters: labelledAdapters(failed ? new Map([["kpi_blk", "failed"]]) : undefined),
+          }),
+        retrySnapshot: SAMPLE_KPI_SNAPSHOT_V2,
+      },
+      {
+        name: "undefined_extra_member",
+        config: (failed: boolean) =>
+          makeConfig("r_evidence", "report", {
+            adapters: labelledAdapters(failed ? new Map([["kpi_blk", "failed"]]) : undefined, { label: undefined }),
           }),
         retrySnapshot: SAMPLE_KPI_SNAPSHOT_V2,
       },

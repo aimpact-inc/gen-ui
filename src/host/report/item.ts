@@ -9,7 +9,12 @@ import {
   resolveReportRoleSets,
   type TurnQuotaTracker,
 } from "../presentation/index.ts";
-import { snapshotValidatorKey, type HostBoundIdentity } from "../profile/index.ts";
+import {
+  snapshotValidatorKey,
+  type HostBoundIdentity,
+  type SnapshotValidationResult,
+  type SnapshotValidator,
+} from "../profile/index.ts";
 import {
   DEFAULT_STANDARD_CATALOG_ID,
   projectSurfaceForRenderer,
@@ -122,38 +127,91 @@ const SNAPSHOT_DIGEST_FORMAT = /^fnv1a64:[0-9a-f]{16}$/;
 /**
  * Maximum JSON nesting depth (containers, root = 1) of a value the Host persists: `uiInitial`,
  * a binding's `snapshotRoot` and, inside a record, each component. Fixtures, goldens and catalogs
- * nest at most 9 levels. The bound is checked iteratively before any hash, clone or
- * serialization, so every later recursive step stays shallow and restore accepts what create,
- * edit and retry commit on Node, Bun and workerd alike.
+ * nest at most 9 levels.
  */
 const MAX_PERSISTED_DEPTH = 64;
 
 type Unpersistable = { readonly pointer: string; readonly problem: string };
+type Projection =
+  | { readonly ok: true; readonly value: unknown }
+  | ({ readonly ok: false } & Unpersistable);
+type ProjectionFrame = {
+  readonly value: unknown;
+  readonly pointer: string;
+  readonly depth: number;
+  readonly into: object;
+  readonly key: string;
+};
 
 /**
- * First member the Host cannot persist unchanged: a container nested deeper than
- * `MAX_PERSISTED_DEPTH`, or a non-finite number, which `JSON.parse` yields for `1e400` and
- * `JSON.stringify` writes back as `null`.
+ * The persisted form of `root`, built by one iterative walk that runs no app code (no `toJSON`, no
+ * getter). It accepts only plain JSON data: `null`, booleans, strings, finite numbers, dense arrays
+ * and objects whose prototype is `Object.prototype` or `null`, nested at most
+ * `MAX_PERSISTED_DEPTH` deep (which also ends a cycle). An own `undefined` member is dropped and
+ * `-0` becomes `0`, so the result is exactly what `JSON.parse(JSON.stringify(...))` reads back.
+ * Anything else (accessors, non-enumerable or symbol members, functions, bigint, non-finite
+ * numbers, other prototypes) is rejected at its pointer.
  */
-function findUnpersistable(root: unknown, rootPointer: string): Unpersistable | null {
-  const stack: { readonly value: unknown; readonly pointer: string; readonly depth: number }[] = [
-    { value: root, pointer: rootPointer, depth: 1 },
+function projectPersisted(root: unknown, rootPointer: string): Projection {
+  const out: { value?: unknown } = {};
+  const stack: ProjectionFrame[] = [
+    { value: root, pointer: rootPointer, depth: 1, into: out, key: "value" },
   ];
+  const fail = (pointer: string, problem: string): Projection => ({ ok: false, pointer, problem });
+  const place = (into: object, key: string, value: unknown) =>
+    Object.defineProperty(into, key, { value, writable: true, enumerable: true, configurable: true });
   while (stack.length > 0) {
-    const { value, pointer, depth } = stack.pop()!;
-    if (typeof value === "number" && !Number.isFinite(value)) {
-      return { pointer, problem: "must be a finite number" };
+    const { value, pointer, depth, into, key } = stack.pop()!;
+    if (value === null || typeof value === "string" || typeof value === "boolean") {
+      place(into, key, value);
+      continue;
     }
-    if (typeof value === "bigint") return { pointer, problem: "must be a JSON value" };
-    if (value === null || typeof value !== "object") continue;
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) return fail(pointer, "must be a finite number");
+      place(into, key, value === 0 ? 0 : value);
+      continue;
+    }
+    if (typeof value !== "object") return fail(pointer, "must be a JSON value");
     if (depth > MAX_PERSISTED_DEPTH) {
-      return { pointer, problem: `nests deeper than ${MAX_PERSISTED_DEPTH} levels` };
+      return fail(pointer, `nests deeper than ${MAX_PERSISTED_DEPTH} levels`);
     }
-    for (const [key, child] of Object.entries(value)) {
-      stack.push({ value: child, pointer: joinPointer(pointer, key), depth: depth + 1 });
+    const isArray = Array.isArray(value);
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (isArray ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) {
+      return fail(pointer, "must be a plain object or array");
     }
+    const keys = Reflect.ownKeys(value);
+    if (isArray && keys.length !== (value as unknown[]).length + 1) {
+      return fail(pointer, "must be dense");
+    }
+    const target: object = isArray ? new Array((value as unknown[]).length) : {};
+    place(into, key, target);
+    const children: ProjectionFrame[] = [];
+    for (const member of keys) {
+      if (isArray && member === "length") continue;
+      if (typeof member === "symbol") return fail(pointer, "must not have symbol members");
+      const at = joinPointer(pointer, member);
+      const isItem = String(Number(member)) === member && Number(member) < (value as unknown[]).length;
+      if (isArray && !isItem) {
+        return fail(at, "is not an array item");
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(value, member)!;
+      if (!("value" in descriptor) || !descriptor.enumerable) {
+        return fail(at, "must be an enumerable data member");
+      }
+      if (descriptor.value === undefined && !isArray) continue;
+      children.push({
+        value: descriptor.value,
+        pointer: at,
+        depth: depth + 1,
+        into: target,
+        key: member,
+      });
+    }
+    // Reverse so members are placed, and the first offending one reported, in document order.
+    for (let i = children.length - 1; i >= 0; i -= 1) stack.push(children[i]!);
   }
-  return null;
+  return { ok: true, value: out.value };
 }
 
 function unpersistableError(
@@ -169,6 +227,10 @@ function unpersistableError(
  * `Number.MAX_VALUE` or add members; `record()` would then write rows `restore` rejects.
  */
 function findInvalidEvidence(evidence: unknown, pointer: string): Unpersistable | null {
+  // The walk first proves every member is a plain data member, so the row checks below read the
+  // rows as returned (an own `undefined` member still counts) without running app code.
+  const projected = projectPersisted(evidence, pointer);
+  if (!projected.ok) return projected;
   if (!Array.isArray(evidence)) return { pointer, problem: "must be an array" };
   for (const [index, row] of evidence.entries()) {
     const at = joinPointer(pointer, index);
@@ -205,24 +267,25 @@ function findUncommittableEvidence(
   return null;
 }
 
-/**
- * The JSON projection `record()` writes and `restore` reads: own `undefined` members dropped, `-0`
- * written as `0`, and no reference to the caller's value kept. Callers pass only a value that
- * passed `findUnpersistable` and its validator; a root `JSON.stringify` cannot write is returned
- * as is.
- */
-function projectJson(value: unknown): unknown {
-  const text = JSON.stringify(value);
-  return text === undefined ? value : JSON.parse(text);
+/** The adapter validator must accept a snapshot both as the app returned it and as projected. */
+function validateAsReturnedAndProjected(
+  validate: SnapshotValidator,
+  raw: unknown,
+  projected: unknown,
+): SnapshotValidationResult {
+  const asReturned = validate(raw);
+  if (!asReturned.ok) return asReturned;
+  const committed = validate(projected);
+  if (committed.ok) return committed;
+  return { ok: false, error: `Snapshot projection: ${committed.error ?? "failed closed validation"}` };
 }
 
 /**
- * The commit point create, edit and retry share. A snapshot commits only when the value as the
- * app returned it and its `projectJson` projection both pass `findUnpersistable` and the adapter
- * validator (else `snapshot_invalid`). Admission (create, edit) validates the resolved value and
- * then digests, stores and checks its projection; retry does the same itself. Extracted evidence
- * that passes the closed row check is number-checked and committed as its projection. Restore
- * validates the recorded value, which is already a projection.
+ * The commit point create, edit and retry share. A snapshot commits only when `projectPersisted`
+ * accepts it and the adapter validator accepts both the value as returned and that projection
+ * (else `snapshot_invalid`); the projection, computed once, is what is hashed, checked and
+ * committed. Admission (create, edit) does this through `projectSnapshot`; retry does it itself.
+ * Extracted evidence that passes the closed row check is committed as its projection.
  */
 function withCommittedProjection(
   config: HostItemConfig,
@@ -230,26 +293,24 @@ function withCommittedProjection(
   const adapters = new Map<string, DomainComponentAdapter>();
   for (const [key, adapter] of config.adapters) {
     adapters.set(key, {
-      validateSnapshot: (raw) => {
-        const found = findUnpersistable(raw, "");
-        if (found !== null) {
-          return { ok: false, error: `Snapshot ${found.pointer || "/"} ${found.problem}` };
-        }
-        const asReturned = adapter.validateSnapshot(raw);
-        if (!asReturned.ok) return asReturned;
-        const projected = adapter.validateSnapshot(projectJson(raw));
-        if (projected.ok) return projected;
-        const error = projected.error ?? "failed closed validation";
-        return { ok: false, error: `Snapshot JSON projection: ${error}` };
-      },
+      validateSnapshot: (raw) => adapter.validateSnapshot(raw),
       deriveStatus: (snapshot, context) => adapter.deriveStatus(snapshot, context),
       extractEvidence: (snapshot) => {
         const rows = adapter.extractEvidence(snapshot);
-        return findInvalidEvidence(rows, "") === null ? projectJson(rows) as EvidenceNumber[] : rows;
+        const projected = findInvalidEvidence(rows, "") === null ? projectPersisted(rows, "") : null;
+        return projected?.ok ? (projected.value as EvidenceNumber[]) : rows;
       },
     });
   }
-  return { ...config, adapters, projectSnapshot: projectJson };
+  return {
+    ...config,
+    adapters,
+    projectSnapshot: (raw) => {
+      const projected = projectPersisted(raw, "");
+      if (projected.ok) return projected;
+      return { ok: false, error: `Snapshot ${projected.pointer || "/"} ${projected.problem}` };
+    },
+  };
 }
 
 /** Closed `recordVersion: 1` shape check; every failure is `schema_invalid` at the offending pointer. */
@@ -431,8 +492,8 @@ function checkRecordedBinding(
   owner: HostBoundIdentity | undefined,
 ): ReportError | null {
   const pointer = joinPointer("/bindings", name);
-  const unpersistable = findUnpersistable(binding.snapshotRoot, joinPointer(pointer, "snapshotRoot"));
-  if (unpersistable !== null) return unpersistableError("snapshot_invalid", unpersistable);
+  const unpersistable = projectPersisted(binding.snapshotRoot, joinPointer(pointer, "snapshotRoot"));
+  if (!unpersistable.ok) return unpersistableError("snapshot_invalid", unpersistable);
   if (binding.digest !== snapshotDigest(binding.snapshotRoot)) {
     return {
       code: "snapshot_invalid",
@@ -542,8 +603,12 @@ export class HostSurfaceItem {
       readonly turnQuota?: TurnQuotaTracker;
     } = {},
   ): { readonly ok: true; readonly item: HostSurfaceItem } | { readonly ok: false; readonly errors: ReportError[] } {
-    const badUi = findUnpersistable(options.uiInitial ?? {}, "/uiInitial");
-    if (badUi !== null) return { ok: false, errors: [unpersistableError("schema_invalid", badUi)] };
+    const uiInitial = projectPersisted(options.uiInitial ?? {}, "/uiInitial");
+    if (!uiInitial.ok) return { ok: false, errors: [unpersistableError("schema_invalid", uiInitial)] };
+    if (!isPlainObject(uiInitial.value)) {
+      const message = "/uiInitial must be an object";
+      return { ok: false, errors: [{ code: "schema_invalid", pointer: "/uiInitial", message }] };
+    }
     const bounded = withCommittedProjection(config);
     const admitted = admitReportSubmission(submission, {
       ...bounded,
@@ -566,7 +631,7 @@ export class HostSurfaceItem {
       Array.from(admitted.hostBoundByComponentId.entries()).map(([k, v]) => [k, { ...v }]),
     );
     item.#statusByComponentId = copyStatusMap(admitted.statusByComponentId);
-    item.#uiInitial = cloneJson(options.uiInitial ?? {});
+    item.#uiInitial = uiInitial.value;
 
     // Quota is charged ONLY once create commits.
     options.turnQuota?.recordCreate(config.policy.presentation, admitted.newBindingCount);
@@ -592,11 +657,11 @@ export class HostSurfaceItem {
     const parsed = parseHostItemRecord(record);
     if (!parsed.ok) return parsed;
     const rec = parsed.record;
-    const badUi = findUnpersistable(rec.uiInitial, "/uiInitial");
-    if (badUi !== null) return { ok: false, errors: [unpersistableError("schema_invalid", badUi)] };
+    const badUi = projectPersisted(rec.uiInitial, "/uiInitial");
+    if (!badUi.ok) return { ok: false, errors: [unpersistableError("schema_invalid", badUi)] };
     for (const [index, component] of rec.components.entries()) {
-      const found = findUnpersistable(component, joinPointer("/components", index));
-      if (found !== null) return { ok: false, errors: [unpersistableError("schema_invalid", found)] };
+      const found = projectPersisted(component, joinPointer("/components", index));
+      if (!found.ok) return { ok: false, errors: [unpersistableError("schema_invalid", found)] };
     }
     const bounded = withCommittedProjection(config);
 
@@ -995,17 +1060,24 @@ export class HostSurfaceItem {
       };
     }
 
-    const valid = adapter.validateSnapshot(rerunResult.snapshotRoot);
-    if (!valid.ok) {
+    const projected = projectPersisted(rerunResult.snapshotRoot, "");
+    const valid: SnapshotValidationResult = projected.ok
+      ? validateAsReturnedAndProjected(
+          adapter.validateSnapshot,
+          rerunResult.snapshotRoot,
+          projected.value,
+        )
+      : { ok: false, error: `Snapshot ${projected.pointer || "/"} ${projected.problem}` };
+    if (!valid.ok || !projected.ok) {
       return this.#staleRetry(resumedRev, liveIdentity.bindingName) ?? {
         ok: false,
         code: "snapshot_invalid",
         currentRev: this.#rev,
-        message: valid.error ?? "Retry snapshot failed closed validation",
+        message: (!valid.ok && valid.error) || "Retry snapshot failed closed validation",
       };
     }
 
-    const snapshot = projectJson(rerunResult.snapshotRoot);
+    const snapshot = projected.value;
     const nextStatus = adapter.deriveStatus(snapshot, {
       componentId,
       bindingName: liveIdentity.bindingName,

@@ -19,6 +19,7 @@ import type {
   CatalogPolicy,
   CheckTextHook,
   HostBoundIdentity,
+  SnapshotProjectionResult,
   SnapshotValidator,
 } from "../profile/index.ts";
 import type { BlockStatus } from "../upgrade/index.ts";
@@ -160,7 +161,7 @@ export interface ReportAdmitOptions {
   readonly resolver?: BindingResolver;
   readonly trustedSources?: ReadonlySet<string>;
   /** Forwarded to profile admission; see `AdmitOptions.projectSnapshot`. */
-  readonly projectSnapshot?: (snapshotRoot: unknown) => unknown;
+  readonly projectSnapshot?: (snapshotRoot: unknown) => SnapshotProjectionResult;
   readonly checkText?: CheckTextHook;
   /** Optional custom number comparator hook; defaults to the generic comparator. */
   readonly numberComparator?: NumberCheckHook;

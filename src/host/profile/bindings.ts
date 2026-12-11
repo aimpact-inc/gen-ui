@@ -19,6 +19,7 @@ import type {
   BindingSourceRef,
   HostBoundIdentity,
   PriorSurfaceState,
+  SnapshotProjectionResult,
   SnapshotValidator,
 } from "./types.ts";
 
@@ -152,7 +153,7 @@ export interface ResolveBindingsParams {
   readonly resolver?: BindingResolver;
   readonly trustedSources?: ReadonlySet<string>;
   readonly snapshotValidators?: ReadonlyMap<string, SnapshotValidator>;
-  readonly projectSnapshot?: (snapshotRoot: unknown) => unknown;
+  readonly projectSnapshot?: (snapshotRoot: unknown) => SnapshotProjectionResult;
 }
 
 export interface ResolveBindingsResult {
@@ -401,20 +402,30 @@ export function resolveAndAdmitBindings(params: ResolveBindingsParams): ResolveB
         continue;
       }
 
-      const snapCheck = validator(resolved.snapshotRoot);
-      if (!snapCheck.ok) {
+      const projected = projectSnapshot?.(resolved.snapshotRoot);
+      if (projected && !projected.ok) {
         errors.push({
           code: "snapshot_invalid",
           pointer: joinPointer("/bindings", bindingName),
-          message: snapCheck.error ?? `Snapshot failed closed validation for ${entry.comp.component}`,
+          message: projected.error,
+        });
+        continue;
+      }
+      const snapCheck = validator(resolved.snapshotRoot);
+      const projectedCheck = snapCheck.ok && projected ? validator(projected.value) : snapCheck;
+      if (!projectedCheck.ok) {
+        const reason =
+          projectedCheck.error ?? `Snapshot failed closed validation for ${entry.comp.component}`;
+        errors.push({
+          code: "snapshot_invalid",
+          pointer: joinPointer("/bindings", bindingName),
+          message: snapCheck.ok ? `Snapshot projection: ${reason}` : reason,
         });
         continue;
       }
 
       // Store ONLY snapshotRoot (D3.3), never raw tool output.
-      const snapshotRoot = projectSnapshot
-        ? projectSnapshot(resolved.snapshotRoot)
-        : resolved.snapshotRoot;
+      const snapshotRoot = projected ? projected.value : resolved.snapshotRoot;
       bindingRecord = {
         bindingName,
         componentType: entry.comp.component,
