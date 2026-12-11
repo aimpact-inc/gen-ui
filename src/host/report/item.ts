@@ -283,6 +283,19 @@ function projectSubmittedComponents(
   return { ok: true, submission: { ...submission, components } };
 }
 
+/**
+ * `schema_invalid` when admission kept no component: with unknown elements allowed it drops every
+ * unrecognized one, and an empty component list cannot be restored.
+ */
+function emptyAdmittedList(components: readonly unknown[]): ReportError | null {
+  if (components.length > 0) return null;
+  return {
+    code: "schema_invalid",
+    pointer: "/components",
+    message: "Admission kept no component; an item needs at least one recognized component",
+  };
+}
+
 /** `AdmitOptions.projectSnapshot` for an item: the persisted projection, or why there is none. */
 function projectSnapshotRoot(raw: unknown): SnapshotProjectionResult {
   const projected = projectPersisted(raw, "");
@@ -627,6 +640,8 @@ export class HostSurfaceItem {
       quotaMode: "create",
     });
     if (!admitted.ok) return admitted;
+    const empty = emptyAdmittedList(admitted.components);
+    if (empty !== null) return { ok: false, errors: [empty] };
 
     const item = new HostSurfaceItem(bounded);
     item.#rev = 1;
@@ -713,6 +728,25 @@ export class HostSurfaceItem {
       retiredHostBoundIds: new Set(rec.retiredHostBoundIds),
     });
     if (!admitted.ok) return admitted;
+
+    // Admission drops unrecognized components when unknown elements are allowed; restoring would
+    // then silently shrink the recorded list, so a recorded component it omits is rejected.
+    const admittedIds = new Set(admitted.components.map((component) => component.id));
+    for (let index = 0; index < rec.components.length; index += 1) {
+      const recorded = rec.components[index] as { readonly id?: unknown };
+      if (!admittedIds.has(recorded.id as string)) {
+        return {
+          ok: false,
+          errors: [
+            {
+              code: "schema_invalid",
+              pointer: joinPointer("/components", index),
+              message: "Recorded component is not admitted under the current config",
+            },
+          ],
+        };
+      }
+    }
 
     // Admission drops unreferenced bindings and re-derives identities and statuses; a record whose
     // stored projections differ from that result is inconsistent and is rejected, not repaired.
@@ -904,6 +938,8 @@ export class HostSurfaceItem {
         errors: admitted.errors,
       };
     }
+    const empty = emptyAdmittedList(admitted.components);
+    if (empty !== null) return { ok: false, code: empty.code, currentRev: this.#rev, errors: [empty] };
 
     const nextRetired = new Set(this.#retiredHostBoundIds);
     for (const prevId of this.#hostBoundByComponentId.keys()) {

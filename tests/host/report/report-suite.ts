@@ -2409,6 +2409,37 @@ export async function runReportSuite(
     assertEqual(wideRestore.errors[0].code, wideCreate.errors[0].code, "restore and create report the same admission error");
     parityLog.push(`wide_citations=>${wideRestore.errors[0].code}:${wideRestore.errors.length}`);
 
+    // With unknown elements allowed, admission drops unrecognized components. create and edit
+    // never commit an empty component list, and restore rejects a record it would silently shrink.
+    const lenient = makeConfig("r_restore_neg", "report", { validationConfig: { allowUnknownElements: true } });
+    const unknownOnly = { components: [{ id: "root", component: "FutureWidget" }], bindings: {} };
+    const unknownCreate = HostSurfaceItem.create(lenient, unknownOnly);
+    assert(
+      !unknownCreate.ok && unknownCreate.errors.some((e) => e.code === "schema_invalid" && e.pointer === "/components"),
+      `create with only unknown components: ${JSON.stringify(unknownCreate)}`,
+    );
+    const lenientBase = HostSurfaceItem.create(lenient, {
+      components: fresh().components,
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(lenientBase.ok, `Create failed: ${JSON.stringify(lenientBase)}`);
+    const lenientBefore = JSON.stringify(lenientBase.item.record());
+    const unknownEdit = lenientBase.item.edit({ baseRev: 1, submission: unknownOnly });
+    assert(
+      !unknownEdit.ok && unknownEdit.code === "schema_invalid" && unknownEdit.errors.some((e) => e.pointer === "/components"),
+      `edit with only unknown components: ${JSON.stringify(unknownEdit)}`,
+    );
+    assertEqual(JSON.stringify(lenientBase.item.record()), lenientBefore, "rejected all-unknown edit changes nothing");
+    const mixedRecord = JSON.parse(lenientBefore);
+    mixedRecord.components.push({ id: "future", component: "FutureWidget" });
+    const mixedRestore = HostSurfaceItem.restore(lenient, mixedRecord);
+    const droppedPointer = `/components/${mixedRecord.components.length - 1}`;
+    assert(
+      !mixedRestore.ok && mixedRestore.errors.some((e) => e.code === "schema_invalid" && e.pointer === droppedPointer),
+      `restore that would drop an unknown component: ${JSON.stringify(mixedRestore)}`,
+    );
+    parityLog.push(`unknown_components=>${unknownCreate.ok}:${unknownEdit.ok}:${mixedRestore.ok}`);
+
     const withoutFinUi = new Map([...catalogs].filter(([id]) => id !== "aimpact-inc/fin-ui/v1"));
     const cases: readonly {
       readonly label: string;
