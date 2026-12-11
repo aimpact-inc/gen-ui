@@ -461,7 +461,7 @@ export async function runS0HostSuite(
     );
     assertHasErrorCode(partialCiteCreate, "citation_invalid", "report_cite_partial_block", parityLog);
 
-    const snapBefore = reportCreated.item.snapshot();
+    const snapBefore = reportCreated.item.record();
     const removeCitedEdit = reportCreated.item.edit({
       baseRev: snapBefore.rev,
       submission: {
@@ -537,7 +537,7 @@ export async function runS0HostSuite(
     });
     assertHasErrorCode(danglingHiddenCite, "citation_invalid", "report_dangling_hidden_citation", parityLog);
 
-    const snapAfter = reportCreated.item.snapshot();
+    const snapAfter = reportCreated.item.record();
     assertEqual(snapAfter.rev, snapBefore.rev, "rejected report edit rev unchanged");
     assertEqual(snapAfter.editsUsed, snapBefore.editsUsed, "rejected report edit quota unchanged");
     assertEqual(canonicalJson(snapAfter.components), canonicalJson(snapBefore.components), "rejected report edit components unchanged");
@@ -610,12 +610,12 @@ export async function runS0HostSuite(
     );
     assert(created.ok, `Retry test report create failed: ${JSON.stringify(created)}`);
     const item = created.item;
-    const initialSnap = item.snapshot();
-    const siblingDigestBefore = initialSnap.bindings.get("bazi_b")!.digest;
+    const initialSnap = item.record();
+    const siblingDigestBefore = initialSnap.bindings["bazi_b"]!.digest;
 
     const unavail = await item.retryBlock("kpi_blk", async () => ({ kind: "unavailable" }));
     assert(!unavail.ok && unavail.code === "binding_unavailable", `Expected binding_unavailable, got ${JSON.stringify(unavail)}`);
-    assertEqual(item.snapshot().rev, 1, "binding_unavailable leaves rev unchanged");
+    assertEqual(item.record().rev, 1, "binding_unavailable leaves rev unchanged");
 
     const okRetry = await item.retryBlock("kpi_blk", async () => ({
       kind: "snapshot",
@@ -623,8 +623,8 @@ export async function runS0HostSuite(
       sourceId: "mcp:findata-verified",
     }));
     assert(okRetry.ok && okRetry.rev === 2 && okRetry.status === "ready", `Expected retry success rev=2, got ${JSON.stringify(okRetry)}`);
-    const afterRetry = item.snapshot();
-    assertEqual(afterRetry.bindings.get("bazi_b")!.digest, siblingDigestBefore, "sibling digest untouched by retry");
+    const afterRetry = item.record();
+    assertEqual(afterRetry.bindings["bazi_b"]!.digest, siblingDigestBefore, "sibling digest untouched by retry");
     assertEqual(afterRetry.turnsOpened, initialSnap.turnsOpened, "retry must not open a Turn");
     assertEqual(afterRetry.modelCalls, initialSnap.modelCalls, "retry must not call model");
     assertEqual(afterRetry.editsUsed, initialSnap.editsUsed, "retry must not consume edit quota");
@@ -702,9 +702,9 @@ export async function runS0HostSuite(
       !raceOutcome.ok && raceOutcome.code === "block_replaced",
       `Expected block_replaced when block deleted/replaced mid-retry, got ${JSON.stringify(raceOutcome)}`,
     );
-    assertEqual(raceItem.snapshot().rev, 2, "discarded mid-retry result must not bump rev");
-    assert(!raceItem.snapshot().hostBoundByComponentId.has("kpi_blk"), "deleted block must not be resurrected");
-    assert(raceItem.snapshot().hostBoundByComponentId.has("kpi_blk_new"), "replacement block must stay intact");
+    assertEqual(raceItem.record().rev, 2, "discarded mid-retry result must not bump rev");
+    assert(!Object.hasOwn(raceItem.record().hostBoundByComponentId, "kpi_blk"), "deleted block must not be resurrected");
+    assert(Object.hasOwn(raceItem.record().hostBoundByComponentId, "kpi_blk_new"), "replacement block must stay intact");
 
     const sharedBindingCreate = HostSurfaceItem.create(baseConfig("r_shared_bind", "report"), {
       components: [
@@ -727,7 +727,7 @@ export async function runS0HostSuite(
     assertHasErrorCode(sharedBindingCreate, "binding_shape", "report_shared_binding_rejected_create", parityLog);
 
     const sharedBindingEdit = item.edit({
-      baseRev: item.snapshot().rev,
+      baseRev: item.record().rev,
       submission: {
         components: [
           { id: "root", component: "Column", children: ["kpi_blk", "kpi_dup", "bazi_blk"] },
@@ -801,10 +801,10 @@ export async function runS0HostSuite(
     assertEqual(overlapRerunCalls, 1, "overlapping retries for same block must coalesce to one rerun");
     assert(r1.ok && r1.rev === 2 && r1.attemptId === "a2", `First overlapping retry result: ${JSON.stringify(r1)}`);
     assert(r2.ok && r2.rev === 2 && r2.attemptId === "a2", `Coalesced overlapping retry result: ${JSON.stringify(r2)}`);
-    const overlapSnap = overlapItem.snapshot();
+    const overlapSnap = overlapItem.record();
     assertEqual(overlapSnap.rev, 2, "overlapping retries must bump rev exactly once");
     assertEqual(
-      canonicalJson(overlapSnap.bindings.get("kpi_b")!.attempts.map((a) => a.attemptId)),
+      canonicalJson(overlapSnap.bindings["kpi_b"]!.attempts.map((a) => a.attemptId)),
       canonicalJson(["a1", "a2"]),
       "persisted attempts must be strictly [a1, a2]",
     );
