@@ -50,6 +50,15 @@ jobs:
       tarball_name: ${{ steps.pack.outputs.tarball_name }}
       tarball_sha256: ${{ steps.digest.outputs.tarball_sha256 }}
     steps:
+      - name: Require main for a publishing run
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::a publishing run must start from refs/heads/main, not $GITHUB_REF"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -200,6 +209,7 @@ jobs:
     name: Publish the sealed tarball with npm provenance
     needs: build
     if: ${{ !inputs.dry_run }}
+    environment: npm-publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
