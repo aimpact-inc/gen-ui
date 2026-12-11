@@ -186,7 +186,12 @@ export interface HostItemConfig extends Omit<ReportAdmitOptions, "prior" | "turn
   readonly standardCatalogId?: string;
 }
 
-export interface HostItemSnapshot {
+/**
+ * JSON-serializable committed state of a `HostSurfaceItem` (ADR-068 D7): the app persists it and
+ * rebuilds the item with `HostSurfaceItem.restore`. In-flight edit and retry state is not recorded.
+ */
+export interface HostItemRecord {
+  readonly recordVersion: 1;
   readonly itemId: string;
   readonly presentation: Presentation;
   readonly defaultCatalogId: string;
@@ -195,10 +200,12 @@ export interface HostItemSnapshot {
   readonly turnsOpened: number;
   readonly modelCalls: number;
   readonly components: readonly ComponentInstance[];
-  readonly bindings: ReadonlyMap<string, ReportBindingRecord>;
-  readonly hostBoundByComponentId: ReadonlyMap<string, HostBoundIdentity>;
-  readonly retiredHostBoundIds: ReadonlySet<string>;
+  readonly bindings: Readonly<Record<string, ReportBindingRecord>>;
+  readonly hostBoundByComponentId: Readonly<Record<string, HostBoundIdentity>>;
+  /** Sorted ascending by UTF-16 code units. */
+  readonly retiredHostBoundIds: readonly string[];
   readonly statusByComponentId: Readonly<Record<string, BlockStatus>>;
+  readonly uiInitial: Readonly<Record<string, unknown>>;
 }
 
 export type EditResult =

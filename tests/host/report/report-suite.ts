@@ -621,7 +621,7 @@ export async function runReportSuite(
     });
     assertHasErrorCode(rejectedEdit, "text_rejected", "rejected_edit_no_quota", parityLog);
     assertEqual(turnQuota.usage("report").editsCommitted, 0, "rejected edit does not charge Turn quota");
-    assertEqual(reportOk.item.snapshot().editsUsed, 0, "rejected edit does not charge item editsUsed");
+    assertEqual(reportOk.item.record().editsUsed, 0, "rejected edit does not charge item editsUsed");
 
     // Valid edit without new bindings succeeds (0 new bindings even though maxNewBindingsPerTurn=2 is full).
     const committedEdit = reportOk.item.edit({
@@ -645,7 +645,7 @@ export async function runReportSuite(
     const overEditQuota = reportOk.item.edit({
       baseRev: 2,
       turnQuota,
-      submission: { components: reportOk.item.snapshot().components, bindings: {} },
+      submission: { components: reportOk.item.record().components, bindings: {} },
     });
     assertHasErrorCode(overEditQuota, "quota_exceeded", "report_edit_quota_exhausted", parityLog);
 
@@ -660,9 +660,9 @@ export async function runReportSuite(
     );
     assertEqual(turnQuota.usage("report").editsCommitted, 1, "retry does not touch Turn edit quota");
     assertEqual(turnQuota.usage("report").newBindingsResolved, 2, "retry does not touch Turn binding quota");
-    assertEqual(reportOk.item.snapshot().editsUsed, 1, "retry does not increment editsUsed");
-    assertEqual(reportOk.item.snapshot().turnsOpened, 1, "retry does not open a Turn");
-    assertEqual(reportOk.item.snapshot().modelCalls, 1, "retry does not call model");
+    assertEqual(reportOk.item.record().editsUsed, 1, "retry does not increment editsUsed");
+    assertEqual(reportOk.item.record().turnsOpened, 1, "retry does not open a Turn");
+    assertEqual(reportOk.item.record().modelCalls, 1, "retry does not call model");
   });
 
   // ---------------------------------------------------------------------------
@@ -906,7 +906,7 @@ export async function runReportSuite(
     assertHasErrorCode(crossBlockCite, "evidence_unsupported", "narrative_cannot_use_uncited_sibling", parityLog);
 
     // Removing cited evidence rejects even when the remaining text is filter-hidden, and mutates nothing.
-    const snapBefore = created.item.snapshot();
+    const snapBefore = created.item.record();
     const removeEvidenceHidden = created.item.edit({
       baseRev: snapBefore.rev,
       submission: {
@@ -932,7 +932,7 @@ export async function runReportSuite(
     });
     assertHasErrorCode(removeEvidenceHidden, "evidence_unsupported", "remove_cited_evidence_hidden_text", parityLog);
 
-    const snapAfter = created.item.snapshot();
+    const snapAfter = created.item.record();
     assertEqual(snapAfter.rev, snapBefore.rev, "rejected edit leaves rev unchanged");
     assertEqual(snapAfter.editsUsed, snapBefore.editsUsed, "rejected edit leaves editsUsed unchanged");
     assertEqual(canonicalJson(snapAfter.components), canonicalJson(snapBefore.components), "rejected edit leaves components unchanged");
@@ -962,9 +962,9 @@ export async function runReportSuite(
     assertEqual(resolveCounter.calls, 2, "two initial bindings resolved once");
 
     const item = created.item;
-    const snap1 = item.snapshot();
-    const baziDigest1 = snap1.bindings.get("bazi_b")!.digest;
-    const kpiDigest1 = snap1.bindings.get("kpi_b")!.digest;
+    const snap1 = item.record();
+    const baziDigest1 = snap1.bindings["bazi_b"]!.digest;
+    const kpiDigest1 = snap1.bindings["kpi_b"]!.digest;
 
     // Stale baseRev returns stale_base_rev + currentRev.
     const stale1 = item.edit({ baseRev: 99, submission: { components: snap1.components, bindings: {} } });
@@ -988,8 +988,8 @@ export async function runReportSuite(
     // Unavailable retry returns typed `binding_unavailable`, leaves rev and attempts unchanged.
     const unavail = await item.retryBlock("kpi_blk", async () => ({ kind: "unavailable" }));
     assert(!unavail.ok && unavail.code === "binding_unavailable", `Expected binding_unavailable, got ${JSON.stringify(unavail)}`);
-    assertEqual(item.snapshot().rev, 1, "binding_unavailable leaves rev unchanged");
-    assertEqual(item.snapshot().bindings.get("kpi_b")!.attempts.length, 1, "binding_unavailable records no attempt");
+    assertEqual(item.record().rev, 1, "binding_unavailable leaves rev unchanged");
+    assertEqual(item.record().bindings["kpi_b"]!.attempts.length, 1, "binding_unavailable records no attempt");
 
     // Untrusted retry source & invalid retry snapshot fail closed without bumping rev.
     const untrustedRetry = await item.retryBlock("kpi_blk", async () => ({
@@ -1004,7 +1004,7 @@ export async function runReportSuite(
       sourceId: "mcp:findata-verified",
     }));
     assert(!invalidSnapRetry.ok && invalidSnapRetry.code === "snapshot_invalid", "invalid retry snapshot rejected");
-    assertEqual(item.snapshot().rev, 1, "rejected retries leave rev unchanged");
+    assertEqual(item.record().rev, 1, "rejected retries leave rev unchanged");
 
     // Failed retry attempt records a2 (failed) and bumps rev -> 2.
     const failedAttempt = await item.retryBlock("kpi_blk", async () => ({
@@ -1025,9 +1025,9 @@ export async function runReportSuite(
       sourceId: "mcp:findata-verified",
     }));
     assert(okRetry.ok && okRetry.rev === 3 && okRetry.attemptId === "a3" && okRetry.status === "ready", "retry a3 succeeded");
-    const snap3 = item.snapshot();
-    assertEqual(snap3.bindings.get("bazi_b")!.digest, baziDigest1, "sibling digest untouched by retry");
-    assert(snap3.bindings.get("kpi_b")!.digest !== kpiDigest1, "retried block digest updated");
+    const snap3 = item.record();
+    assertEqual(snap3.bindings["bazi_b"]!.digest, baziDigest1, "sibling digest untouched by retry");
+    assert(snap3.bindings["kpi_b"]!.digest !== kpiDigest1, "retried block digest updated");
     assertEqual(snap3.turnsOpened, 1, "retry does not open Turn");
     assertEqual(snap3.modelCalls, 1, "retry does not call model");
     assertEqual(snap3.editsUsed, 0, "retry does not consume edit quota");
@@ -1056,9 +1056,9 @@ export async function runReportSuite(
     });
     assert(editAddNar.ok && editAddNar.rev === 4, `Edit using retried v2 evidence failed: ${JSON.stringify(editAddNar)}`);
     assertEqual(resolveCounter.calls, 2, "untouched bindings must NOT be re-resolved on edit");
-    const snap4 = item.snapshot();
-    assertEqual(snap4.bindings.get("bazi_b")!.digest, baziDigest1, "untouched binding keeps digest across edit");
-    assertEqual(snap4.bindings.get("kpi_b")!.attempts.length, 3, "untouched binding keeps full attempt history");
+    const snap4 = item.record();
+    assertEqual(snap4.bindings["bazi_b"]!.digest, baziDigest1, "untouched binding keeps digest across edit");
+    assertEqual(snap4.bindings["kpi_b"]!.attempts.length, 3, "untouched binding keeps full attempt history");
 
     // Delete kpi_blk at rev=4 -> rev=5, then attempt to reuse kpi_blk id -> identity_immutable!
     const delEdit = item.edit({
@@ -1128,9 +1128,9 @@ export async function runReportSuite(
     releaseRerun();
     const raceOutcome = await inFlight;
     assert(!raceOutcome.ok && raceOutcome.code === "block_replaced", `Expected block_replaced, got ${JSON.stringify(raceOutcome)}`);
-    assertEqual(raceItem.snapshot().rev, 2, "discarded retry must not bump rev");
-    assert(!raceItem.snapshot().hostBoundByComponentId.has("kpi_blk"), "deleted block must not reappear");
-    assert(raceItem.snapshot().hostBoundByComponentId.has("kpi_blk_v2"), "replacement block preserved");
+    assertEqual(raceItem.record().rev, 2, "discarded retry must not bump rev");
+    assert(!Object.hasOwn(raceItem.record().hostBoundByComponentId, "kpi_blk"), "deleted block must not reappear");
+    assert(Object.hasOwn(raceItem.record().hostBoundByComponentId, "kpi_blk_v2"), "replacement block preserved");
     parityLog.push("retry_race=>block_replaced");
 
     // 2. Concurrent overlapping retries coalesce to one rerun and one rev bump.
@@ -1166,7 +1166,7 @@ export async function runReportSuite(
     const [r1, r2] = await Promise.all([p1, p2]);
     assertEqual(rerunCalls, 1, "overlapping retries coalesce to one rerun");
     assert(r1.ok && r2.ok && r1.rev === 2 && r2.rev === 2 && r1.attemptId === "a2", "coalesced retry returns a2 rev=2");
-    assertEqual(overlapCreated.item.snapshot().rev, 2, "rev bumped once");
+    assertEqual(overlapCreated.item.record().rev, 2, "rev bumped once");
   });
 
   // ---------------------------------------------------------------------------
@@ -1518,7 +1518,7 @@ export async function runReportSuite(
         editMovesFilterUnderCond.errors.some((e) => e.code === "schema_invalid" && e.pointer === "/components/3"),
       `edit_filter_under_visibleWhen expected pointer /components/3, got ${JSON.stringify(editMovesFilterUnderCond)}`,
     );
-    assertEqual(filterUnconditionalParent.item.snapshot().rev, 1, "rejected filter nesting edit leaves rev unchanged");
+    assertEqual(filterUnconditionalParent.item.record().rev, 1, "rejected filter nesting edit leaves rev unchanged");
   });
 
   // ---------------------------------------------------------------------------
@@ -1781,7 +1781,7 @@ export async function runReportSuite(
     assert(nestedEditResult !== undefined, "reentrant edit callback must have fired");
     assertHasErrorCode(nestedEditResult, "stale_base_rev", "reentrant_edit_rejected", parityLog);
     assert(outerEdit.ok && outerEdit.rev === 2, `Outer edit should commit rev=2: ${JSON.stringify(outerEdit)}`);
-    assertEqual(liveItem.snapshot().editsUsed, 1, "reentrant edit must not charge editsUsed");
+    assertEqual(liveItem.record().editsUsed, 1, "reentrant edit must not charge editsUsed");
 
     // Prototype-safe status map for own `"__proto__"` component ID across create, read, and retry.
     const protoCreated = HostSurfaceItem.create(
@@ -1802,10 +1802,12 @@ export async function runReportSuite(
       },
     );
     assert(protoCreated.ok, `Proto component create failed: ${JSON.stringify(protoCreated)}`);
-    const protoSnap1 = protoCreated.item.snapshot();
-    assertEqual(Object.getPrototypeOf(protoSnap1.statusByComponentId), null, "snapshot status map has null prototype");
-    assert(Object.hasOwn(protoSnap1.statusByComponentId, "__proto__"), "snapshot status map has own __proto__");
-    assertEqual(protoSnap1.statusByComponentId["__proto__"], "failed", "initial __proto__ status is failed");
+    const protoRecord1 = protoCreated.item.record();
+    const protoRecordRoundTrip = JSON.parse(JSON.stringify(protoRecord1)) as typeof protoRecord1;
+    assert(Object.hasOwn(protoRecord1.statusByComponentId, "__proto__"), "record status map has own __proto__");
+    assert(Object.hasOwn(protoRecordRoundTrip.statusByComponentId, "__proto__"), "JSON round trip keeps own __proto__ status");
+    assert(Object.hasOwn(protoRecordRoundTrip.hostBoundByComponentId, "__proto__"), "JSON round trip keeps own __proto__ identity");
+    assertEqual(protoRecord1.statusByComponentId["__proto__"], "failed", "initial __proto__ status is failed");
 
     const protoRead1 = protoCreated.item.readForRenderer(
       new Set(["aimpact-inc/gen-ui/standard/v1", "aimpact-inc/fin-ui/v1"]),
@@ -1824,7 +1826,7 @@ export async function runReportSuite(
       sourceId: "mcp:findata-verified",
     }));
     assert(protoRetry.ok && protoRetry.status === "ready", `Proto retry failed: ${JSON.stringify(protoRetry)}`);
-    assertEqual(protoCreated.item.snapshot().statusByComponentId["__proto__"], "ready", "retried __proto__ status is ready");
+    assertEqual(protoCreated.item.record().statusByComponentId["__proto__"], "ready", "retried __proto__ status is ready");
     parityLog.push("proto_status=>ready");
   });
 

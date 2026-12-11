@@ -21,7 +21,7 @@ import { collectMountedComponentIds } from "./citations.ts";
 import type {
   EditResult,
   HostItemConfig,
-  HostItemSnapshot,
+  HostItemRecord,
   PriorReportSurfaceState,
   ReportBindingRecord,
   ReportError,
@@ -159,8 +159,14 @@ export class HostSurfaceItem {
     return { ok: true, item };
   }
 
-  snapshot(): HostItemSnapshot {
-    return {
+  /** JSON-serializable committed state; survives `JSON.parse(JSON.stringify(record))` unchanged. */
+  record(): HostItemRecord {
+    const bindings: Record<string, ReportBindingRecord> = Object.create(null);
+    for (const [name, rec] of this.#bindings) bindings[name] = rec;
+    const hostBoundByComponentId: Record<string, HostBoundIdentity> = Object.create(null);
+    for (const [compId, ident] of this.#hostBoundByComponentId) hostBoundByComponentId[compId] = ident;
+    return cloneJson({
+      recordVersion: 1,
       itemId: this.#config.itemId,
       presentation: this.#config.policy.presentation,
       defaultCatalogId: this.#config.defaultCatalogId,
@@ -168,16 +174,13 @@ export class HostSurfaceItem {
       editsUsed: this.#editsUsed,
       turnsOpened: this.#turnsOpened,
       modelCalls: this.#modelCalls,
-      components: cloneJson(this.#components),
-      bindings: new Map(
-        Array.from(this.#bindings.entries()).map(([k, v]) => [k, cloneBindingRecord(v)]),
-      ),
-      hostBoundByComponentId: new Map(
-        Array.from(this.#hostBoundByComponentId.entries()).map(([k, v]) => [k, { ...v }]),
-      ),
-      retiredHostBoundIds: new Set(this.#retiredHostBoundIds),
-      statusByComponentId: copyStatusMap(this.#statusByComponentId),
-    };
+      components: this.#components,
+      bindings,
+      hostBoundByComponentId,
+      retiredHostBoundIds: Array.from(this.#retiredHostBoundIds).sort(),
+      statusByComponentId: this.#statusByComponentId,
+      uiInitial: this.#uiInitial,
+    });
   }
 
   edit(params: {
