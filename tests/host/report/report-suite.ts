@@ -1445,6 +1445,81 @@ export async function runReportSuite(
     cachedRow.value = Infinity;
     assertEqual(caching.item.record().bindings.kpi_b!.evidence.at(-1)!.value, 7, "committed evidence ignores the cached row");
     roundTrips(cachingConfig, caching.item, "evidence after the cached row changed");
+    // 4. The checks run on the snapshot as the app returned it: an unexpected own key is
+    //    rejected even when it holds undefined, which the projection would drop.
+    const undefinedKey = { ...SAMPLE_KPI_SNAPSHOT, unexpected: undefined };
+    const undefinedConfig = (failed: boolean) =>
+      makeConfig("r_projection", "report", {
+        statusOverrides: failed ? new Map([["kpi_blk", "failed"]]) : undefined,
+        resolver: (entry, name) =>
+          !failed && entry.ref === "kpi-v1"
+            ? { ok: true, snapshotRoot: undefinedKey, sourceId: "mcp:findata-verified" }
+            : baseResolver(entry, name),
+      });
+    const undefinedCreate = HostSurfaceItem.create(undefinedConfig(false), {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assertHasErrorCode(undefinedCreate, "snapshot_invalid", "create_raw_unexpected_key", parityLog);
+    const undefinedEditBase = HostSurfaceItem.create(undefinedConfig(false), {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(undefinedEditBase.ok, `Create failed: ${JSON.stringify(undefinedEditBase)}`);
+    const undefinedEdit = undefinedEditBase.item.edit({
+      baseRev: 1,
+      submission: {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk", "kpi_blk"] }, baziBlock, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      },
+    });
+    assertHasErrorCode(undefinedEdit, "snapshot_invalid", "edit_raw_unexpected_key", parityLog);
+    assertEqual(undefinedEditBase.item.record().rev, 1, "rejected adding edit commits nothing");
+    const undefinedRetryBase = HostSurfaceItem.create(undefinedConfig(true), {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(undefinedRetryBase.ok, `Create failed: ${JSON.stringify(undefinedRetryBase)}`);
+    const undefinedRetry = await undefinedRetryBase.item.retryBlock("kpi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: undefinedKey,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(!undefinedRetry.ok && undefinedRetry.code === "snapshot_invalid", `Expected snapshot_invalid retry, got ${JSON.stringify(undefinedRetry)}`);
+    parityLog.push(`retry_raw_unexpected_key=>${undefinedRetry.code}`);
+
+    // 5. A scalar root is projected too: -0 is committed, derived from and extracted from as 0.
+    const seen: unknown[] = [];
+    const scalarAdapters = makeAdapters();
+    scalarAdapters.set("astrozi-ai/bazi-ui/v1#PaipanGrid", {
+      validateSnapshot: (raw) => (typeof raw === "number" ? { ok: true } : { ok: false, error: "number root expected" }),
+      deriveStatus: (snap) => {
+        seen.push(snap);
+        return "partial";
+      },
+      extractEvidence: (snap) => {
+        seen.push(snap);
+        return [];
+      },
+    });
+    const scalarConfig = makeConfig("r_projection", "report", {
+      adapters: scalarAdapters,
+      resolver: (entry, name) =>
+        entry.ref === "bazi-case-0" ? { ok: true, snapshotRoot: -0, sourceId: "engine:iching-bazi-v0.9" } : baseResolver(entry, name),
+    });
+    const scalar = HostSurfaceItem.create(scalarConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(scalar.ok, `Create with a -0 root failed: ${JSON.stringify(scalar)}`);
+    const scalarRetry = await scalar.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: -0,
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(scalarRetry.ok, `Retry with a -0 root failed: ${JSON.stringify(scalarRetry)}`);
+    assert(seen.length >= 2 && seen.every((v) => Object.is(v, 0)), `committed-state checks saw ${seen.map((v) => (Object.is(v, -0) ? "-0" : String(v))).join(", ")}`);
+    roundTrips(scalarConfig, scalar.item, "-0 snapshot root");
     parityLog.push("committed_json_projection=>ok");
   });
 
