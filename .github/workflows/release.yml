@@ -126,6 +126,12 @@ jobs:
           mkdir -p "$stage"
           cp "$report_bundle" "$stage/index.mjs"
           cp LICENSE NOTICE "$stage/"
+          node_modules/.bin/tsc -p tsconfig.release.json --outDir "$stage/types"
+          test -s "$stage/types/host/index.d.ts"
+          if [ -n "$(find "$stage/types" ! -type d ! -name '*.d.ts')" ]; then
+            echo "::error::types/ holds a file that is not a .d.ts declaration"
+            exit 1
+          fi
           STAGE="$stage" node --input-type=module -e '
             import { writeFileSync } from "node:fs";
             const { PKG_NAME, PKG_VERSION, STAGE, GITHUB_SERVER_URL, GITHUB_REPOSITORY } = process.env;
@@ -137,8 +143,9 @@ jobs:
               type: "module",
               sideEffects: false,
               main: "./index.mjs",
-              exports: { ".": "./index.mjs" },
-              files: ["index.mjs", "LICENSE", "NOTICE"],
+              types: "./types/host/index.d.ts",
+              exports: { ".": { types: "./types/host/index.d.ts", default: "./index.mjs" } },
+              files: ["index.mjs", "types", "LICENSE", "NOTICE"],
               repository: { type: "git", url: `git+${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git` },
             };
             writeFileSync(`${STAGE}/package.json`, JSON.stringify(manifest, null, 2) + "\n");
@@ -152,7 +159,7 @@ jobs:
           out="$RUNNER_TEMP/gen-ui-host-pack"
           rm -rf "$out"
           mkdir -p "$out"
-          expected=$'LICENSE\nNOTICE\nindex.mjs\npackage.json'
+          expected="$( (printf '%s\n' LICENSE NOTICE index.mjs package.json; cd "$stage" && find types -type f) | LC_ALL=C sort)"
           (cd "$stage" && npm pack --json --ignore-scripts --pack-destination "$out") > "$RUNNER_TEMP/pack.json"
           listed="$(node -e '
             const records = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
@@ -185,6 +192,42 @@ jobs:
             exit 1
           fi
           echo "tarball_name=$name" >> "$GITHUB_OUTPUT"
+
+      # The consumer has no NSH, DOM or Node types, so a declaration that leaks one fails here.
+      - name: Type-check a strict NodeNext consumer of the tarball
+        env:
+          PKG_NAME: ${{ inputs.package_name }}
+          TARBALL_NAME: ${{ steps.pack.outputs.tarball_name }}
+        run: |
+          set -euo pipefail
+          tsc="$PWD/node_modules/.bin/tsc"
+          consumer="$RUNNER_TEMP/gen-ui-host-consumer"
+          rm -rf "$consumer"
+          mkdir -p "$consumer"
+          cd "$consumer"
+          printf '%s\n' '{ "name": "gen-ui-host-consumer", "private": true, "type": "module" }' > package.json
+          npm install --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/gen-ui-host-pack/$TARBALL_NAME"
+          cat > tsconfig.json <<'JSON'
+          {
+            "compilerOptions": {
+              "strict": true,
+              "module": "nodenext",
+              "moduleResolution": "nodenext",
+              "target": "es2023",
+              "lib": ["es2023"],
+              "types": [],
+              "skipLibCheck": false,
+              "noEmit": true
+            },
+            "files": ["consumer.ts"]
+          }
+          JSON
+          cat > consumer.ts <<TS
+          import { admitModelSubmission, createNumberComparator, HostSurfaceItem, registerCatalog } from "$PKG_NAME";
+          export type Item = HostSurfaceItem;
+          export const api = [admitModelSubmission, createNumberComparator(), HostSurfaceItem.create, registerCatalog] as const;
+          TS
+          "$tsc" -p tsconfig.json
 
       - name: Record the tarball SHA-256
         id: digest
