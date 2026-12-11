@@ -1,6 +1,7 @@
 import { resolveSchemaRef, validateValueAgainstSchema } from "../../host/admission/schema-interpreter.ts";
 import type { CatalogDefinition, JsonSchema } from "../../host/admission/types.ts";
-import { coerceDynamicBoolean, ExpressionError } from "./expressions.ts";
+import { joinPointer } from "./data-model.ts";
+import { coerceDynamicBoolean, ExpressionError, isDataBinding, isFunctionCall } from "./expressions.ts";
 import { isPlainObject, type CompiledCatalog, type CompiledFunction } from "./types.ts";
 
 export interface FunctionCall {
@@ -27,6 +28,43 @@ export function checkCallPermission(fn: CompiledFunction, role: "renderer" | "ag
   }
   if (fn.requiresUserActivation && !userActivation) {
     invalidCall(`Function '${fn.name}' requires user activation context to execute.`);
+  }
+}
+
+const DYNAMIC_REFS: ReadonlySet<string> = new Set(
+  ["DynamicString", "DynamicNumber", "DynamicBoolean", "DynamicStringList", "DynamicValue"].map((name) => `common_types.json#/$defs/${name}`),
+);
+
+/**
+ * Checks arguments as the payload wrote them, before any expression runs: a literal in a
+ * `Dynamic*` position must match that type's wire schema. Bindings and calls are checked by
+ * `validateCallArgs` once resolved.
+ */
+export function validateWrittenArgs(fn: CompiledFunction, catalog: CompiledCatalog, args: Record<string, unknown>): void {
+  if (fn.argumentSchema) checkWrittenValue(fn.name, args, fn.argumentSchema, catalog.definition, "/args", 0);
+}
+
+function checkWrittenValue(name: string, value: unknown, schema: JsonSchema, catalog: CatalogDefinition, pointer: string, depth: number): void {
+  if (depth > 64 || value === undefined) return;
+  if (schema.$ref !== undefined && DYNAMIC_REFS.has(schema.$ref)) {
+    if (isDataBinding(value) || isFunctionCall(value)) return;
+    const [error] = validateValueAgainstSchema(value, schema, catalog, pointer);
+    if (error) invalidCall(`Invalid arguments for '${name}' at '${error.pointer}': ${error.message}`);
+    return;
+  }
+  if (schema.$ref !== undefined) {
+    const target = resolveSchemaRef(schema.$ref, catalog);
+    if (target) checkWrittenValue(name, value, target, catalog, pointer, depth + 1);
+  }
+  for (const part of schema.allOf ?? []) checkWrittenValue(name, value, part, catalog, pointer, depth + 1);
+  if (Array.isArray(value) && schema.items) {
+    const items = schema.items;
+    value.forEach((item, index) => checkWrittenValue(name, item, items, catalog, `${pointer}/${index}`, depth + 1));
+  }
+  if (isPlainObject(value) && schema.properties) {
+    for (const [key, field] of Object.entries(schema.properties)) {
+      if (Object.hasOwn(value, key)) checkWrittenValue(name, value[key], field, catalog, joinPointer(pointer, key), depth + 1);
+    }
   }
 }
 

@@ -1,6 +1,8 @@
 import { resolveDataPath } from "./data-model.ts";
 import { ExpressionError, isDataBinding, isFunctionCall, unescapeAtKey } from "./expressions.ts";
-import { checkCallPermission, isPromiseLike, mapCallResult, readCallArgs, settleValues, validateCallArgs, type FunctionCall } from "./function-call.ts";
+import {
+  checkCallPermission, isPromiseLike, mapCallResult, readCallArgs, settleValues, validateCallArgs, validateWrittenArgs, type FunctionCall,
+} from "./function-call.ts";
 import type { ManagedSurface } from "./surface.ts";
 import { isPlainObject, type CompiledCatalog, type FunctionContext } from "./types.ts";
 
@@ -58,7 +60,7 @@ export class RendererFunctions {
 
   evaluate(call: FunctionCall, scope: EvaluationScope): unknown {
     const args = readCallArgs(call);
-    const run = this.#prepare(call["@call"], this.surface.resolveCatalog(call.catalogId), scope, call.catalogId);
+    const run = this.#prepare(call["@call"], this.surface.resolveCatalog(call.catalogId), scope, call.catalogId, args);
     return mapCallResult(this.resolveValue(args, scope), (value) => run(value as Record<string, unknown>));
   }
 
@@ -83,7 +85,7 @@ export class RendererFunctions {
     return !this.surface.disposed && (scope.inputVersion === undefined || scope.inputVersion === this.surface.inputVersion);
   }
 
-  #prepare(name: string, catalog: CompiledCatalog | undefined, scope: EvaluationScope, catalogId?: string) {
+  #prepare(name: string, catalog: CompiledCatalog | undefined, scope: EvaluationScope, catalogId?: string, written?: Record<string, unknown>) {
     if (name === "@index") {
       if (scope.index === undefined) throw new ExpressionError("@index function can only be evaluated inside a collection template iteration scope.");
       const index = scope.index;
@@ -95,6 +97,7 @@ export class RendererFunctions {
     }
     const fn = catalog.functions.get(name);
     if (fn) checkCallPermission(fn, "renderer", scope.userActivation);
+    if (fn && written) validateWrittenArgs(fn, catalog, written);
     return (args: Record<string, unknown>): unknown => {
       if (!this.#isCurrent(scope)) return undefined;
       const validated = fn ? validateCallArgs(fn, catalog, args) : args;

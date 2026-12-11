@@ -619,6 +619,31 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(outbound[refused.length]).toEqual({ version: "1.0", rendererFunctionResponse: { functionCallId: "async-resolved", value: "Ada" } });
   });
 
+  test("agent RPC validates written arguments against their Dynamic wire schema before resolving them", () => {
+    const outbound: OutboundMessage[] = [];
+    const definition = {
+      catalogId: "test/truth/v1", protocolVersion: "1.0",
+      functions: { truth: { allowedCallers: "rendererOrAgent", properties: { args: {
+        type: "object", properties: { value: { $ref: "common_types.json#/$defs/DynamicBoolean" } }, required: ["value"],
+      } } } },
+    };
+    const { runtime } = makeBasicRuntime({
+      extraCatalogs: [{ definition, functions: [{ name: "truth", execute: (args) => args.value }] }],
+      outboundListener: (m) => outbound.push(m),
+    });
+    runtime.process([{ version: "1.0", createSurface: { surfaceId: "s_truth", catalogId: definition.catalogId, dataModel: { flag: "True" } } }]);
+    runtime.process([["string", "true"], ["literal", true], ["bound", { "@path": "/flag" }]].map(([functionCallId, value]) => ({
+      version: "1.0", callRendererFunction: { surfaceId: "s_truth", functionCallId, callFunction: {
+        "@call": "truth", catalogId: definition.catalogId, args: { value },
+      } },
+    })));
+    expect(outbound.map((m) => "rendererFunctionResponse" in m ? m.rendererFunctionResponse : m)).toMatchObject([
+      { functionCallId: "string", error: { code: "INVALID_FUNCTION_CALL" } },
+      { functionCallId: "literal", value: true },
+      { functionCallId: "bound", value: true },
+    ]);
+  });
+
   test("ordinary calls route through the surface catalog and refresh reactive RPC results", async () => {
     const outbound: OutboundMessage[] = [];
     const catalogId = "test/reactive/v1";

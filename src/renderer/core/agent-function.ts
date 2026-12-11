@@ -1,6 +1,8 @@
 import { resolveDataPath, SurfaceDataModel } from "./data-model.ts";
 import { ExpressionError, isDataBinding, isFunctionCall, unescapeAtKey } from "./expressions.ts";
-import { checkCallPermission, invalidCall, mapCallResult, readCallArgs, settleValues, validateCallArgs, type FunctionCall } from "./function-call.ts";
+import {
+  checkCallPermission, invalidCall, mapCallResult, readCallArgs, settleValues, validateCallArgs, validateWrittenArgs, type FunctionCall,
+} from "./function-call.ts";
 import type { ManagedSurface } from "./surface.ts";
 import { isPlainObject, type CompiledCatalog, type FunctionContext } from "./types.ts";
 
@@ -46,17 +48,18 @@ export function evaluateAgentCall(
   }
 
   function evaluate(targetCall: FunctionCall, target: CompiledCatalog | undefined, preflight = false): unknown {
-    const execute = prepare(targetCall["@call"], target);
     const rawArgs = readCallArgs(targetCall);
+    const execute = prepare(targetCall["@call"], target, rawArgs);
     if (preflight) checkNestedCalls(rawArgs);
     return mapCallResult(resolveValue(rawArgs), (args) => execute(args as Record<string, unknown>));
   }
 
-  function prepare(name: string, target: CompiledCatalog | undefined) {
+  function prepare(name: string, target: CompiledCatalog | undefined, written?: Record<string, unknown>) {
     if (name === "@index") throw new ExpressionError("@index function can only be evaluated inside a collection template iteration scope.");
     const fn = checkPermission(name, target);
     const impl = fn?.implementation;
     if (!target || !fn || !impl) invalidCall(`Function not found: ${name}`);
+    if (written) validateWrittenArgs(fn, target, written);
     const context: FunctionContext = {
       surfaceId: surface?.id ?? "",
       dataModel,
