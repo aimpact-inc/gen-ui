@@ -216,26 +216,34 @@ function projectJson(value: unknown): unknown {
 }
 
 /**
- * The commit point create, edit and retry share. A snapshot is checked as the app returned it
- * (`findUnpersistable`, then the adapter validator, failing as `snapshot_invalid`) and only then
- * hashed, derived from and committed as its `projectJson` projection. Extracted evidence that
- * passes the closed row check is number-checked and committed as its projection.
+ * The commit point create, edit and retry share. A snapshot commits only when the value as the
+ * app returned it and its `projectJson` projection both pass `findUnpersistable` and the adapter
+ * validator (else `snapshot_invalid`); it is then hashed, derived from and committed as the
+ * projection. Extracted evidence that passes the closed row check is number-checked and committed
+ * as its projection. Restore validates the recorded value, which is already a projection.
  */
 function withCommittedProjection(config: HostItemConfig): HostItemConfig {
-  // Admission validates, hashes and stores what the resolver returns, in that order. The resolver
-  // hands it the projection, and the validator looks the app's snapshot up again to check it. A
-  // scalar root cannot be a key; its only lossy value is `-0`, which its validator sees as `0`.
-  const rawByProjection = new WeakMap<object, unknown>();
+  // Admission calls the resolver and then validates, hashes and stores what it returned, one
+  // binding at a time. The resolver hands admission the projection and keeps the value it was
+  // given here, so the validator can check both; a scalar root cannot be looked up by identity.
+  let resolved: { readonly projected: unknown; readonly raw: unknown } | undefined;
   const adapters = new Map<string, DomainComponentAdapter>();
   for (const [key, adapter] of config.adapters) {
     adapters.set(key, {
       validateSnapshot: (value) => {
-        const raw = value !== null && typeof value === "object" && rawByProjection.has(value)
-          ? rawByProjection.get(value)
-          : value;
+        const fromResolver = resolved !== undefined && Object.is(resolved.projected, value);
+        const raw = fromResolver ? resolved!.raw : value;
+        resolved = undefined;
         const found = findUnpersistable(raw, "");
-        if (found === null) return adapter.validateSnapshot(raw);
-        return { ok: false, error: `Snapshot ${found.pointer || "/"} ${found.problem}` };
+        if (found !== null) {
+          return { ok: false, error: `Snapshot ${found.pointer || "/"} ${found.problem}` };
+        }
+        const asReturned = adapter.validateSnapshot(raw);
+        if (!asReturned.ok) return asReturned;
+        const projected = adapter.validateSnapshot(projectJson(raw));
+        if (projected.ok) return projected;
+        const error = projected.error ?? "failed closed validation";
+        return { ok: false, error: `Snapshot JSON projection: ${error}` };
       },
       deriveStatus: (snapshot, context) => adapter.deriveStatus(snapshot, context),
       extractEvidence: (snapshot) => {
@@ -251,13 +259,11 @@ function withCommittedProjection(config: HostItemConfig): HostItemConfig {
     resolver:
       resolver &&
       ((entry, bindingName) => {
-        const resolved = resolver(entry, bindingName);
-        if (!resolved.ok || findUnpersistable(resolved.snapshotRoot, "") !== null) return resolved;
-        const projected = projectJson(resolved.snapshotRoot);
-        if (projected !== null && typeof projected === "object") {
-          rawByProjection.set(projected, resolved.snapshotRoot);
-        }
-        return { ...resolved, snapshotRoot: projected };
+        const result = resolver(entry, bindingName);
+        resolved = undefined;
+        if (!result.ok || findUnpersistable(result.snapshotRoot, "") !== null) return result;
+        resolved = { projected: projectJson(result.snapshotRoot), raw: result.snapshotRoot };
+        return { ...result, snapshotRoot: resolved.projected };
       }),
   };
 }

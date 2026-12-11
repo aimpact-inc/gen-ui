@@ -1520,6 +1520,66 @@ export async function runReportSuite(
     assert(scalarRetry.ok, `Retry with a -0 root failed: ${JSON.stringify(scalarRetry)}`);
     assert(seen.length >= 2 && seen.every((v) => Object.is(v, 0)), `committed-state checks saw ${seen.map((v) => (Object.is(v, -0) ? "-0" : String(v))).join(", ")}`);
     roundTrips(scalarConfig, scalar.item, "-0 snapshot root");
+    // 6. Both the value as returned and its projection must pass the adapter validator.
+    const withPaipanValidator = (validateSnapshot: (raw: unknown) => { ok: true } | { ok: false; error: string }, root: unknown) => {
+      const adapters = makeAdapters();
+      adapters.set("astrozi-ai/bazi-ui/v1#PaipanGrid", {
+        validateSnapshot,
+        deriveStatus: () => "partial",
+        extractEvidence: () => [],
+      });
+      return makeConfig("r_projection", "report", {
+        adapters,
+        resolver: (entry, name) =>
+          entry.ref === "bazi-case-0" ? { ok: true, snapshotRoot: root, sourceId: "engine:iching-bazi-v0.9" } : baseResolver(entry, name),
+      });
+    };
+    const refuseSignedZero = (raw: unknown) =>
+      typeof raw === "number" && !Object.is(raw, -0) ? { ok: true as const } : { ok: false as const, error: "-0 is not a selection" };
+    const requireNote = (raw: unknown) =>
+      typeof raw === "object" && raw !== null && Object.hasOwn(raw, "note") ? { ok: true as const } : { ok: false as const, error: "note member required" };
+    const refuseZero = (raw: unknown) =>
+      typeof raw === "number" && !Object.is(raw, 0) ? { ok: true as const } : { ok: false as const, error: "0 is not a selection" };
+    for (const [label, validate, root] of [
+      ["raw_signed_zero", refuseSignedZero, -0],
+      ["projection_drops_required_member", requireNote, { note: undefined }],
+    ] as const) {
+      const config = withPaipanValidator(validate, root);
+      const createdBad = HostSurfaceItem.create(config, {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+        bindings: { bazi_b: { ref: "bazi-case-0" } },
+      });
+      assertHasErrorCode(createdBad, "snapshot_invalid", `create_${label}`, parityLog);
+      const base = HostSurfaceItem.create(config, {
+        components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assert(base.ok, `Create failed: ${JSON.stringify(base)}`);
+      const addEdit = base.item.edit({
+        baseRev: 1,
+        submission: {
+          components: [{ id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] }, kpiBlock, baziBlock],
+          bindings: { bazi_b: { ref: "bazi-case-0" } },
+        },
+      });
+      assertHasErrorCode(addEdit, "snapshot_invalid", `edit_${label}`, parityLog);
+      assertEqual(base.item.record().rev, 1, `rejected adding edit commits nothing (${label})`);
+    }
+    const zeroConfig = withPaipanValidator(refuseZero, 1);
+    const fromOne = HostSurfaceItem.create(zeroConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(fromOne.ok, `Create with root 1 failed: ${JSON.stringify(fromOne)}`);
+    const beforeZeroRetry = JSON.stringify(fromOne.item.record());
+    const toSignedZero = await fromOne.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: -0,
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(!toSignedZero.ok && toSignedZero.code === "snapshot_invalid", `Expected snapshot_invalid retry, got ${JSON.stringify(toSignedZero)}`);
+    assertEqual(JSON.stringify(fromOne.item.record()), beforeZeroRetry, "rejected -0 retry commits nothing");
+    parityLog.push(`retry_projection_rejected=>${toSignedZero.code}`);
     parityLog.push("committed_json_projection=>ok");
   });
 
