@@ -79,12 +79,35 @@ function findNestedChildRefKeys(
   const nestedKeys = new Set<string>();
   for (const [k, propSchema] of Object.entries(properties)) {
     if (!isPlainObject(propSchema)) continue;
-    const kind = resolveChildRefKind(propSchema, catalog);
-    if (kind !== null || isComponentIdArraySchema(propSchema, catalog)) {
-      nestedKeys.add(k);
-    }
+    if (childPropShape(propSchema, catalog, false) !== null) nestedKeys.add(k);
   }
   return nestedKeys.size > 0 ? nestedKeys : null;
+}
+
+type ChildPropShape = "single" | "list" | ReadonlySet<string>;
+
+// A property declared in several fragments arrives from collectEffectiveProperties as their
+// `allOf`. As in the renderer's plan merge, the first child shape wins and nested item keys
+// union. Child refs under an authored `allOf` never reach here: registration rejects them.
+function childPropShape(
+  schema: JsonSchema,
+  catalog: CatalogDefinition | undefined,
+  allowNested: boolean,
+): ChildPropShape | null {
+  const kind = resolveChildRefKind(schema, catalog);
+  let shape: ChildPropShape | null =
+    kind === "single" ? "single"
+    : kind === "list" || isComponentIdArraySchema(schema, catalog) ? "list"
+    : allowNested ? findNestedChildRefKeys(schema, catalog)
+    : null;
+  for (const branch of Array.isArray(schema.allOf) ? schema.allOf : []) {
+    if (!isPlainObject(branch)) continue;
+    const next = childPropShape(branch, catalog, allowNested);
+    if (next === null) continue;
+    if (shape === null) shape = next;
+    else if (typeof shape !== "string" && typeof next !== "string") shape = new Set([...shape, ...next]);
+  }
+  return shape;
 }
 
 /**
@@ -105,17 +128,12 @@ export function extractComponentChildRefs(
   const { properties } = collectEffectiveProperties(schema, catalog);
   for (const [propName, propSchema] of Object.entries(properties)) {
     if (propName === "id" || propName === "component" || !isPlainObject(propSchema)) continue;
-    const kind = resolveChildRefKind(propSchema, catalog);
-    if (kind === "single") {
+    const shape = childPropShape(propSchema, catalog, true);
+    if (shape === "single") {
       singleRefs.add(propName);
-    } else if (kind === "list" || isComponentIdArraySchema(propSchema, catalog)) {
+    } else if (shape !== null) {
       listRefs.add(propName);
-    } else {
-      const nested = findNestedChildRefKeys(propSchema, catalog);
-      if (nested) {
-        listRefs.add(propName);
-        nestedRefs[propName] = nested;
-      }
+      if (shape !== "list") nestedRefs[propName] = shape;
     }
   }
 

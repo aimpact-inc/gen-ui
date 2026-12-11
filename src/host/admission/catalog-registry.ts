@@ -1,5 +1,5 @@
 import { COMMON_TYPES_ABS_PREFIX, COMMON_TYPES_PREFIX } from "./common-types.ts";
-import { joinPointer } from "./pointer.ts";
+import { joinPointer, localDefName } from "./pointer.ts";
 import { collectEffectiveProperties, validateSupportedSchemaSubset } from "./schema-interpreter.ts";
 import { extractComponentChildRefs } from "./topology.ts";
 import {
@@ -61,13 +61,8 @@ const STRUCTURAL_CHILD_DEF_NAMES = new Set(["Child", "ChildList", "ComponentId"]
 
 function isStructuralChildRef(ref: string, catalog: CatalogDefinition): boolean {
   if (STRUCTURAL_CHILD_REFS.has(ref)) return true;
-  if (ref.startsWith("#/$defs/")) {
-    const defName = ref.slice("#/$defs/".length);
-    if (STRUCTURAL_CHILD_DEF_NAMES.has(defName) && !ownGet(catalog.$defs, defName)) {
-      return true;
-    }
-  }
-  return false;
+  const defName = localDefName(ref);
+  return defName !== null && STRUCTURAL_CHILD_DEF_NAMES.has(defName) && !ownGet(catalog.$defs, defName);
 }
 
 function rejectChildRefsUnderCombiners(
@@ -93,8 +88,8 @@ function rejectChildRefsUnderCombiners(
       }
       return;
     }
-    if (ref.startsWith("#/$defs/")) {
-      const defName = ref.slice("#/$defs/".length);
+    const defName = localDefName(ref);
+    if (defName !== null) {
       const visitKey = `${underCombiner ?? ""}:${defName}`;
       if (!seen.has(visitKey)) {
         seen.add(visitKey);
@@ -198,8 +193,8 @@ function rejectCheckRuleRefsInComponentSchema(
       });
       return;
     }
-    if (ref.startsWith("#/$defs/")) {
-      const defName = ref.slice("#/$defs/".length);
+    const defName = localDefName(ref);
+    if (defName !== null) {
       const target = ownGet(catalog.$defs, defName);
       if (target !== undefined) {
         rejectCheckRuleRefsInComponentSchema(target, catalog, pointer, errors, seen);

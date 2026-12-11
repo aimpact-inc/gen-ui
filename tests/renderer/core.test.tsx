@@ -486,6 +486,23 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     ] } }])).toEqual([]);
   });
 
+  test("a local $defs key escaped as an RFC 6901 token resolves to a child node", () => {
+    const definition = {
+      catalogId: "test/escaped-def/v1",
+      protocolVersion: "1.0",
+      $defs: { "slot/name": { $ref: "common_types.json#/$defs/ComponentId" } },
+      components: {
+        Holder: { type: "object", properties: { component: { const: "Holder" }, slot: { $ref: "#/$defs/slot~1name" } } },
+        Leaf: { type: "object", properties: { component: { const: "Leaf" } } },
+      },
+    };
+    const { runtime } = makeBasicRuntime({ extraCatalogs: [{ definition }], validationConfig: {} });
+    expect(runtime.process([{ version: "1.0", createSurface: { surfaceId: "s_escaped_def", catalogId: definition.catalogId, components: [
+      { id: "root", component: "Holder", slot: "leaf" },
+      { id: "leaf", component: "Leaf" },
+    ] } }])).toEqual([]);
+  });
+
   test("object and array prop plans merge fields from $ref, allOf and sibling keywords", () => {
     const child = { $ref: "common_types.json#/$defs/Child" };
     const definition = {
@@ -660,6 +677,41 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(outbound).toHaveLength(refused.length);
     await Promise.resolve();
     expect(outbound[refused.length]).toEqual({ version: "1.0", rendererFunctionResponse: { functionCallId: "async-resolved", value: "Ada" } });
+  });
+
+  test("agent RPC applies every fragment of function args split across $ref, allOf and sibling properties", () => {
+    const outbound: OutboundMessage[] = [];
+    const definition = {
+      catalogId: "test/split-args/v1", protocolVersion: "1.0",
+      $defs: { PickBase: { properties: { args: { type: "object", properties: { a: { type: "string" } }, required: ["a"] } } } },
+      functions: { pick: {
+        allowedCallers: "rendererOrAgent",
+        $ref: "#/$defs/PickBase",
+        allOf: [{ properties: { args: { properties: { b: { type: "number" } } } } }],
+        properties: { args: { properties: { c: { type: "string", maxLength: 3 } } } },
+      } },
+    };
+    const { runtime } = makeBasicRuntime({
+      extraCatalogs: [{ definition, functions: [{ name: "pick", execute: (args) => args.a }] }],
+      outboundListener: (m) => outbound.push(m),
+    });
+    runtime.process([{ version: "1.0", createSurface: { surfaceId: "s_split_args", catalogId: definition.catalogId } }]);
+    runtime.process(([
+      ["missing-a", { b: 1, c: "x" }],
+      ["bad-b", { a: "x", b: "no", c: "x" }],
+      ["bad-c", { a: "x", b: 1, c: "long" }],
+      ["ok", { a: "x", b: 1, c: "x" }],
+    ] as const).map(([functionCallId, args]) => ({
+      version: "1.0", callRendererFunction: { surfaceId: "s_split_args", functionCallId, callFunction: {
+        "@call": "pick", catalogId: definition.catalogId, args,
+      } },
+    })));
+    expect(outbound.map((m) => "rendererFunctionResponse" in m ? m.rendererFunctionResponse : m)).toMatchObject([
+      { functionCallId: "missing-a", error: { code: "INVALID_FUNCTION_CALL" } },
+      { functionCallId: "bad-b", error: { code: "INVALID_FUNCTION_CALL" } },
+      { functionCallId: "bad-c", error: { code: "INVALID_FUNCTION_CALL" } },
+      { functionCallId: "ok", value: "x" },
+    ]);
   });
 
   test("agent RPC validates written arguments against their Dynamic wire schema before resolving them", () => {

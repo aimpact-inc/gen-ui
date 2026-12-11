@@ -5,7 +5,7 @@ import {
   resolveCommonTypeRef,
   type CommonTypeName,
 } from "./common-types.ts";
-import { joinPointer } from "./pointer.ts";
+import { joinPointer, localDefName } from "./pointer.ts";
 import {
   describeUntrustedValue,
   isPlainObject,
@@ -123,8 +123,8 @@ export function resolveSchemaRef(
 ): JsonSchema | null {
   const common = resolveCommonTypeRef(ref);
   if (common) return common;
-  if (ref.startsWith("#/$defs/")) {
-    const defName = ref.slice("#/$defs/".length);
+  const defName = localDefName(ref);
+  if (defName !== null) {
     const hit =
       ownGet(catalog?.$defs, defName) ??
       ownGet(rootSchema?.$defs, defName) ??
@@ -1319,38 +1319,50 @@ export function validateCommonType(
 }
 
 /**
- * Collects all effective property schemas and required keys declared by a component schema
- * across its top-level `properties` and `allOf` branches.
+ * Collects all effective property schemas and required keys declared by a schema across its
+ * `$ref` target, `allOf` branches and own `properties`. A property declared once keeps its
+ * schema object; one declared in several fragments becomes `{ allOf: [...] }` of them in that
+ * order, since every fragment applies.
  */
 export function collectEffectiveProperties(
   schema: JsonSchema,
   catalog?: CatalogDefinition,
-  seen = new Set<JsonSchema>(),
 ): { properties: Record<string, JsonSchema>; required: Set<string> } {
-  const properties: Record<string, JsonSchema> = Object.create(null);
+  const fragments = new Map<string, JsonSchema[]>();
   const required = new Set<string>();
-  if (!isPlainObject(schema) || seen.has(schema)) return { properties, required };
+  collectPropertyFragments(schema, catalog, new Set(), fragments, required);
+  const properties: Record<string, JsonSchema> = Object.create(null);
+  for (const [key, list] of fragments) {
+    properties[key] = list.length === 1 ? list[0]! : { allOf: list };
+  }
+  return { properties, required };
+}
+
+function collectPropertyFragments(
+  schema: JsonSchema,
+  catalog: CatalogDefinition | undefined,
+  seen: Set<JsonSchema>,
+  fragments: Map<string, JsonSchema[]>,
+  required: Set<string>,
+): void {
+  if (!isPlainObject(schema) || seen.has(schema)) return;
   seen.add(schema);
 
   if (typeof schema.$ref === "string") {
     const target = resolveSchemaRef(schema.$ref, catalog);
-    if (target) {
-      const sub = collectEffectiveProperties(target, catalog, seen);
-      Object.assign(properties, sub.properties);
-      for (const r of sub.required) required.add(r);
-    }
+    if (target) collectPropertyFragments(target, catalog, seen, fragments, required);
   }
   if (Array.isArray(schema.allOf)) {
     for (const branch of schema.allOf) {
-      if (!isPlainObject(branch)) continue;
-      const sub = collectEffectiveProperties(branch, catalog, seen);
-      Object.assign(properties, sub.properties);
-      for (const r of sub.required) required.add(r);
+      collectPropertyFragments(branch, catalog, seen, fragments, required);
     }
   }
   if (isPlainObject(schema.properties)) {
     for (const [k, v] of Object.entries(schema.properties)) {
-      if (isPlainObject(v)) properties[k] = v as JsonSchema;
+      if (!isPlainObject(v)) continue;
+      const list = fragments.get(k);
+      if (!list) fragments.set(k, [v as JsonSchema]);
+      else if (!list.includes(v as JsonSchema)) list.push(v as JsonSchema);
     }
   }
   if (Array.isArray(schema.required)) {
@@ -1358,5 +1370,4 @@ export function collectEffectiveProperties(
       if (typeof r === "string") required.add(r);
     }
   }
-  return { properties, required };
 }

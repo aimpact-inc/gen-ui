@@ -11,6 +11,7 @@ import {
   type BareComponentMixinKey,
   type CatalogDefinition,
   type ComponentInstance,
+  type JsonSchema,
   type RegisteredComponent,
 } from "../admission/types.ts";
 import { isExactDataBindingSchema } from "./registration.ts";
@@ -209,9 +210,7 @@ export function checkComponentChannelRules(
   if (catalog) {
     const { properties } = collectEffectiveProperties(def.schema, catalog);
     for (const [propKey, propSchema] of Object.entries(properties)) {
-      if (isExactDataBindingSchema(propSchema, catalog)) {
-        inputProps.add(propKey);
-      }
+      if (holdsDataBinding(propSchema, catalog)) inputProps.add(propKey);
     }
   }
 
@@ -244,4 +243,11 @@ export function checkComponentChannelRules(
       }
     }
   }
+}
+
+// A property declared in several fragments arrives from collectEffectiveProperties as their
+// `allOf`; one exact DataBinding branch makes every valid value a binding.
+function holdsDataBinding(schema: JsonSchema, catalog: CatalogDefinition): boolean {
+  return isExactDataBindingSchema(schema, catalog) ||
+    (Array.isArray(schema.allOf) && schema.allOf.some((branch) => isPlainObject(branch) && holdsDataBinding(branch, catalog)));
 }
