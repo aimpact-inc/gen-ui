@@ -1,4 +1,5 @@
-import { Catalog, type ComponentApi, type FunctionImplementation } from "@a2ui/web_core";
+import { compileCatalog } from "../renderer/core/catalog-compile.ts";
+import type { CompiledCatalog, FunctionImplementation } from "../renderer/core/types.ts";
 import type { ComponentImplementation } from "../renderer/component.ts";
 import type { ComponentInstance } from "../renderer/types.ts";
 
@@ -31,7 +32,7 @@ export interface CatalogImplementation {
   readonly definition: CatalogDefinition;
   /** One implementation for each component the definition declares. */
   readonly components: Readonly<Record<string, ComponentImplementation>>;
-  /** Implementations of the definition's functions; they replace the schema-only entries by name. */
+  /** Implementations of the definition's functions; they replace schema-only entries by name. */
   readonly functions?: readonly FunctionImplementation[];
   readonly visibility?: VisibilityRule;
 }
@@ -45,7 +46,7 @@ export interface RegisteredComponent {
 
 /** The catalogs one renderer supports. Their ids are what the renderer declares to the Host at start. */
 export class CatalogRegistry {
-  readonly #catalogs = new Map<string, { readonly impl: CatalogImplementation; readonly a2ui: Catalog<ComponentApi, FunctionImplementation> }>();
+  readonly #catalogs = new Map<string, { readonly impl: CatalogImplementation; readonly compiled: CompiledCatalog }>();
 
   /** Registers a catalog; fails when the id is taken or declared components and implementations differ. */
   register(impl: CatalogImplementation): void {
@@ -73,7 +74,7 @@ export class CatalogRegistry {
           `missing or without render ${JSON.stringify(missing)}, undeclared ${JSON.stringify(undeclared)}`,
       );
     }
-    this.#catalogs.set(catalogId, { impl, a2ui: toA2uiCatalog(definition, impl.functions ?? []) });
+    this.#catalogs.set(catalogId, { impl, compiled: compileCatalog(definition, impl.functions ?? []) });
   }
 
   /** The `catalogId`s this renderer supports, in registration order. */
@@ -96,26 +97,8 @@ export class CatalogRegistry {
     return rules;
   }
 
-  /** The catalogs as `@a2ui/web_core` catalogs, for the message processor. */
-  a2uiCatalogs(): Catalog<ComponentApi, FunctionImplementation>[] {
-    return Array.from(this.#catalogs.values(), (entry) => entry.a2ui);
+  /** Compiled A2UI v1.0 catalog tables for the gen-ui renderer core. */
+  catalogs(): readonly CompiledCatalog[] {
+    return Array.from(this.#catalogs.values(), (entry) => entry.compiled);
   }
-}
-
-function toA2uiCatalog(
-  definition: CatalogDefinition,
-  functions: readonly FunctionImplementation[],
-): Catalog<ComponentApi, FunctionImplementation> {
-  const base = Catalog.fromJson(definition as unknown as Record<string, unknown>);
-  const byName = new Map<string, FunctionImplementation>();
-  for (const fn of base.functions.values()) byName.set(fn.name, fn as unknown as FunctionImplementation);
-  for (const fn of functions) byName.set(fn.name, fn);
-  return new Catalog<ComponentApi, FunctionImplementation>(
-    base.id,
-    definition.protocolVersion as string,
-    Array.from(base.components.values()),
-    Array.from(byName.values()),
-    base.themeSchema,
-    base.instructions,
-  );
 }

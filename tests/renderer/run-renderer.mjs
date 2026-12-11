@@ -5,6 +5,15 @@ import { fileURLToPath } from "node:url";
 import { ensureAllUpstreams, REPO_ROOT } from "../s0/setup-upstream.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+execFileSync("bun", ["-e", `
+  import assert from "node:assert/strict";
+  const lock = Bun.JSON5.parse(await Bun.file("bun.lock").text());
+  const root = lock.workspaces[""];
+  assert.equal(root.dependencies?.["@a2ui/web_core"], undefined);
+  assert.equal(root.devDependencies?.["@a2ui/web_core"], "0.17.0");
+  assert.equal(root.dependencies?.zod, undefined);
+  assert.equal(root.devDependencies?.zod, undefined);
+`], { cwd: REPO_ROOT, stdio: "inherit" });
 ensureAllUpstreams();
 
 const finCatalog = JSON.parse(

@@ -4,12 +4,13 @@
  */
 import { Text, View, type JSX } from "nsh";
 import { Button, Checkbox, Input, Slider, Tab, Tabs } from "nsh/base";
-import { isComponentNode, type ComponentNode } from "@a2ui/web_core";
 import {
+  isComponentNode,
   ModelText,
   type ComponentContext,
   type ComponentImplementation,
   type ComponentInstance,
+  type ComponentNode,
   type VisibilityRule,
 } from "../../../src/index.ts";
 

@@ -1,6 +1,6 @@
 import type { JSX } from "nsh";
-import type { ComponentNode } from "@a2ui/web_core";
 import type { TextFormat } from "../core/text/index.ts";
+import type { ComponentNode } from "./core/types.ts";
 import type { AcceptedAction, BlockStatus, ComponentInstance, RendererDiagnostic, WriteResult } from "./types.ts";
 
 /** Canonical A2UI v1.0 `@accessibility` attributes as native NSH accessibility props. */

@@ -1,6 +1,6 @@
-import type { ActionPayload } from "@a2ui/web_core";
 import type { CatalogRegistry } from "../registry/index.ts";
 import { ReaderStateStore } from "../reader-state/index.ts";
+import type { ActionPayload } from "./core/types.ts";
 import { SurfaceRuntime } from "./runtime.ts";
 import type {
   AcceptedAction,
