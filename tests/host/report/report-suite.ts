@@ -1687,6 +1687,7 @@ export async function runReportSuite(
           return { tree: Object.assign(tree, { x: 0 }) };
         },
       ],
+      ["sparse_array_with_minus_one_member", () => ({ tree: Object.assign(new Array(1), { "-1": 0 }) })],
     ];
     const outcome = async (run: () => unknown): Promise<unknown> => {
       try {

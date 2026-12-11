@@ -131,6 +131,8 @@ const SNAPSHOT_DIGEST_FORMAT = /^fnv1a64:[0-9a-f]{16}$/;
  */
 const MAX_PERSISTED_DEPTH = 64;
 
+const CANONICAL_INDEX = /^(?:0|[1-9][0-9]*)$/;
+
 type Unpersistable = { readonly pointer: string; readonly problem: string };
 type Projection =
   | { readonly ok: true; readonly value: unknown }
@@ -191,7 +193,9 @@ function projectPersisted(root: unknown, rootPointer: string): Projection {
       if (isArray && member === "length") continue;
       if (typeof member === "symbol") return fail(pointer, "must not have symbol members");
       const at = joinPointer(pointer, member);
-      const isItem = String(Number(member)) === member && Number(member) < (value as unknown[]).length;
+      // With the key count checked above, distinct canonical indices below length are exactly
+      // 0..length-1, so a hole cannot hide behind another own key such as "-1".
+      const isItem = CANONICAL_INDEX.test(member) && Number(member) < (value as unknown[]).length;
       if (isArray && !isItem) {
         return fail(at, "is not an array item");
       }
