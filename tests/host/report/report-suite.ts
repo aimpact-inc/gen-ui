@@ -1254,6 +1254,92 @@ export async function runReportSuite(
     }
   });
 
+  await runCase("report.retry_stale_revision_precedes_callback_failure", async () => {
+    // Each app callback a retry runs after its rerun resumes commits an edit replacing the block
+    // and then makes the retry fail; the stale revision must be reported, not the callback's failure.
+    const kpiKey = "aimpact-inc/fin-ui/v1#KpiStrip";
+    const hugeKpi: KpiSnapshot = {
+      ...SAMPLE_KPI_SNAPSHOT,
+      items: [{ id: "rev", label: "Revenue", kind: "amount", value: 1e303 }],
+    };
+    const points = [
+      "validateSnapshot",
+      "extractEvidence_scaled_to_infinity",
+      "extractEvidence_extra_member",
+      "checkText",
+      "numberComparator",
+    ] as const;
+    for (const point of points) {
+      let item: HostSurfaceItem | undefined;
+      let trap: (() => void) | undefined;
+      let fired = false;
+      const fireAt = (at: string): boolean => {
+        if (!point.startsWith(at) || !trap) return false;
+        const edit = trap;
+        trap = undefined;
+        fired = true;
+        edit();
+        return true;
+      };
+      const adapters = makeAdapters(new Map([["kpi_blk", "failed"]]));
+      const kpi = adapters.get(kpiKey)!;
+      adapters.set(kpiKey, {
+        validateSnapshot: (raw) =>
+          fireAt("validateSnapshot") ? { ok: false, error: "rejected after an edit" } : kpi.validateSnapshot(raw),
+        deriveStatus: (snap, ctx) => kpi.deriveStatus(snap, ctx),
+        extractEvidence: (snap) => {
+          const rows = kpi.extractEvidence(snap);
+          return fireAt("extractEvidence") && point === "extractEvidence_extra_member"
+            ? rows.map((row) => ({ ...row, label: "Revenue" }))
+            : rows;
+        },
+      });
+      const config = makeConfig(`r_retry_stale_${point}`, "report", {
+        adapters,
+        checkText: (input) => (fireAt("checkText") ? { ok: false, reason: "rejected after an edit" } : APP_CHECK_TEXT(input)),
+        numberComparator: (scope) => {
+          fireAt("numberComparator");
+          return FIN_UI_NUMBER_HOOK(scope);
+        },
+      });
+      const created = HostSurfaceItem.create(config, {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk"] },
+          { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", title: "Quarterly KPIs", snapshot: { "@path": "/bindings/kpi_b" } },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+      item = created.item;
+      const retry = await item.retryBlock("kpi_blk", async () => {
+        trap = () => {
+          const replaced = item!.edit({
+            baseRev: 1,
+            submission: {
+              components: [
+                { id: "root", component: "Column", children: ["nar1"] },
+                { id: "nar1", component: "Narrative", text: "Figures pending refresh." },
+              ],
+              bindings: {},
+            },
+          });
+          assert(replaced.ok, `Reentrant edit (${point}) did not commit: ${JSON.stringify(replaced)}`);
+        };
+        return {
+          kind: "snapshot",
+          snapshotRoot: point === "extractEvidence_scaled_to_infinity" ? hugeKpi : SAMPLE_KPI_SNAPSHOT_V2,
+          sourceId: "mcp:findata-verified",
+        };
+      });
+      assert(fired, `${point} was not called after the rerun resumed`);
+      assert(!retry.ok && retry.code === "block_replaced" && retry.currentRev === 2, `${point}: expected block_replaced at rev 2, got ${JSON.stringify(retry)}`);
+      const rec = item.record();
+      assertEqual(rec.rev, 2, `only the reentrant edit committed (${point})`);
+      assert(HostSurfaceItem.restore(config, JSON.parse(JSON.stringify(rec))).ok, `record after the discarded retry restores (${point})`);
+      parityLog.push(`retry_stale_${point}=>${retry.code}`);
+    }
+  });
+
   await runCase("report.persisted_depth_limit", async () => {
     // One JSON nesting bound (64 levels, root = 1) for uiInitial and every snapshot: depth 64
     // commits and round trips; depth 65 is rejected at create, retry and restore alike.

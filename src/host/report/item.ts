@@ -968,7 +968,7 @@ export class HostSurfaceItem {
 
     const valid = adapter.validateSnapshot(rerunResult.snapshotRoot);
     if (!valid.ok) {
-      return {
+      return this.#staleRetry(resumedRev, liveIdentity.bindingName) ?? {
         ok: false,
         code: "snapshot_invalid",
         currentRev: this.#rev,
@@ -985,7 +985,7 @@ export class HostSurfaceItem {
     const nextEvidence = nextStatus === "ready" ? [...adapter.extractEvidence(clonedSnapshot)] : [];
     const badEvidence = findInvalidEvidence(nextEvidence, "");
     if (badEvidence !== null) {
-      return {
+      return this.#staleRetry(resumedRev, liveIdentity.bindingName) ?? {
         ok: false,
         code: "snapshot_invalid",
         currentRev: this.#rev,
@@ -1029,14 +1029,8 @@ export class HostSurfaceItem {
       hostBoundIdentities: this.#hostBoundByComponentId,
       retiredHostBoundIds: this.#retiredHostBoundIds,
     });
-    if (this.#rev !== resumedRev) {
-      return {
-        ok: false,
-        code: "block_replaced",
-        currentRev: this.#rev,
-        message: `Retry ${candidate.bindingName} discarded: an edit committed rev ${this.#rev} after the rerun resumed at rev ${resumedRev}`,
-      };
-    }
+    const stale = this.#staleRetry(resumedRev, candidate.bindingName);
+    if (stale) return stale;
     if (admitted.ok) return null;
     const first = admitted.errors[0]!;
     return {
@@ -1044,6 +1038,22 @@ export class HostSurfaceItem {
       code: first.code,
       currentRev: this.#rev,
       message: `Retry ${candidate.bindingName} rejected at ${first.pointer || "/"}: ${first.message}`,
+    };
+  }
+
+  /**
+   * `block_replaced` when an app callback (adapter, `checkText`, `numberComparator`) committed an
+   * edit after the rerun resumed at `resumedRev`. Every retry exit after such a callback asks this
+   * first, so a stale candidate never reports its own failure instead.
+   */
+  #staleRetry(resumedRev: number, bindingName: string): RetryResult | null {
+    if (this.#rev === resumedRev) return null;
+    return {
+      ok: false,
+      code: "block_replaced",
+      currentRev: this.#rev,
+      message:
+        `Retry ${bindingName} discarded: an edit committed rev ${this.#rev} after the rerun resumed at rev ${resumedRev}`,
     };
   }
 
