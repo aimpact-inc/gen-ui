@@ -1,5 +1,5 @@
 import { jsonDeepEqual } from "../../host/admission/schema-interpreter.ts";
-import { prepareComponent, validateComponentGraph } from "./component-validation.ts";
+import { prepareComponent, validateComponentGraph, validateComposition } from "./component-validation.ts";
 import { SurfaceDataModel } from "./data-model.ts";
 import { freezeMetadata, isValidMetadataEnvelope } from "./metadata.ts";
 import {
@@ -31,6 +31,7 @@ export class ManagedSurface implements A2uiSurface {
   readonly onError = new EventChannel<SurfaceError>();
 
   readonly #catalogs: ReadonlyMap<string, CompiledCatalog>;
+  readonly #constrained: boolean;
   readonly #components = new Map<string, StoredComponent>();
   readonly #callAgent: AgentCallInvoker | undefined;
   readonly #nextVersion: () => number;
@@ -44,6 +45,8 @@ export class ManagedSurface implements A2uiSurface {
     readonly id: string;
     readonly catalog: CompiledCatalog | undefined;
     readonly catalogs: ReadonlyMap<string, CompiledCatalog>;
+    /** Whether any registered catalog declares allowedChildren or allowedParents. */
+    readonly constrained: boolean;
     readonly sendDataModel: boolean;
     readonly initialDataModel?: Readonly<Record<string, unknown>>;
     readonly metadata?: A2uiMetadata;
@@ -55,6 +58,7 @@ export class ManagedSurface implements A2uiSurface {
     this.catalogId = options.catalog?.id;
     this.catalog = options.catalog;
     this.#catalogs = options.catalogs;
+    this.#constrained = options.constrained;
     this.sendDataModel = options.sendDataModel;
     this.#metadata = freezeMetadata(options.metadata);
     this.#callAgent = options.callAgent;
@@ -124,7 +128,8 @@ export class ManagedSurface implements A2uiSurface {
       staged.set(component.id, component);
       paths.set(component.id, path);
     }
-    const error = validateComponentGraph(new Map([...this.#components, ...staged]), paths, lookup, config);
+    const error = (config && validateComponentGraph(new Map([...this.#components, ...staged]), paths, lookup, config)) ||
+      (this.#constrained && validateComposition((id) => staged.get(id) ?? this.#components.get(id), paths, lookup));
     if (error) return { ...error, surfaceId: this.id };
     for (const [id, component] of staged) this.#components.set(id, component);
     this.bumpVersion();

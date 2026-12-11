@@ -36,6 +36,7 @@ export class MessageEngine {
   readonly onSurfaceDeleted = new EventChannel<string>();
 
   readonly #catalogs = new Map<string, CompiledCatalog>();
+  readonly #constrained: boolean;
   readonly #surfaces = new Map<string, ManagedSurface>();
   readonly #pendingCalls = new Map<string, PendingAgentCall>();
   readonly #outboundListener: OutboundMessageListener | undefined;
@@ -56,6 +57,8 @@ export class MessageEngine {
     for (const catalog of options.catalogs) {
       this.#catalogs.set(catalog.id, catalog);
     }
+    this.#constrained = options.catalogs.some((catalog) => Array.from(catalog.components.values())
+      .some(({ schema }) => schema.allowedChildren !== undefined || schema.allowedParents !== undefined));
     this.#outboundListener = options.outboundListener;
     this.#onSurfaceMutation = options.onSurfaceMutation;
     this.#validationConfig = options.validationConfig;
@@ -168,6 +171,7 @@ export class MessageEngine {
       id: surfaceId,
       catalog,
       catalogs: this.#catalogs,
+      constrained: this.#constrained,
       sendDataModel: raw.sendDataModel === true,
       initialDataModel: raw.dataModel as Readonly<Record<string, unknown>> | undefined,
       metadata: raw.metadata as A2uiMetadata | undefined,

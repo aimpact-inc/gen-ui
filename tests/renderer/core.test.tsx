@@ -374,7 +374,7 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(relaxed.instance("s_progressive", "child")).toEqual(children[0]);
   });
 
-  test("enforces allowedChildren and allowedParents without a validation config", () => {
+  test("enforces allowedChildren and allowedParents on the root-reachable tree after each batch", () => {
     const leaf = (name: string, extra: Record<string, unknown> = {}) => ({
       type: "object", properties: { component: { const: name } }, ...extra,
     });
@@ -388,6 +388,11 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
         Holder: box("Holder"),
         Leaf: leaf("Leaf"),
         Picky: leaf("Picky", { allowedParents: ["Other"] }),
+        Page: box("Page"),
+        Slot: box("Slot", { allowedChildren: ["Label"] }),
+        Label: leaf("Label"),
+        Tag: leaf("Tag"),
+        Badge: leaf("Badge", { allowedParents: ["Page"] }),
       },
     };
     const { runtime } = makeBasicRuntime({ extraCatalogs: [{ definition }] });
@@ -404,6 +409,25 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(create("s_later", [{ id: "root", component: "Box", child: "later" }])).toEqual([]);
     expect(runtime.process([{ version: "1.0", updateComponents: { surfaceId: "s_later", components: [{ id: "later", component: "Leaf" }] } }]))
       .toMatchObject([{ error: { code: "UNALLOWED_CHILD", surfaceId: "s_later" } }]);
+
+    const update = (target: SurfaceRuntime, surfaceId: string, components: readonly Record<string, unknown>[]) =>
+      target.process([{ version: "1.0", updateComponents: { surfaceId, components } }]);
+    const tolerant = makeBasicRuntime({ extraCatalogs: [{ definition }], validationConfig: { allowOrphanComponents: true } }).runtime;
+    for (const target of [runtime, tolerant]) {
+      for (const [surfaceId, slot, replacement] of [["s_reparent_child", "Slot", "Tag"], ["s_reparent_parent", "Holder", "Badge"]] as const) {
+        expect(target.process([{ version: "1.0", createSurface: { surfaceId, catalogId: definition.catalogId, components: [
+          { id: "root", component: "Page", child: "old" }, { id: "old", component: slot, child: "item" }, { id: "item", component: "Label" },
+        ] } }])).toEqual([]);
+        expect(update(target, surfaceId, [{ id: "root", component: "Page", child: "item" }, { id: "item", component: replacement }])).toEqual([]);
+        expect(target.instance(surfaceId, "root")).toMatchObject({ child: "item" });
+        expect(target.instance(surfaceId, "item")).toMatchObject({ component: replacement });
+      }
+    }
+    const detached = [{ id: "root", component: "Page" }, { id: "slot", component: "Slot", child: "tag" }, { id: "tag", component: "Tag" }];
+    expect(create("s_attach", detached)).toEqual([]);
+    expect(update(runtime, "s_attach", [{ id: "root", component: "Page", child: "slot" }]))
+      .toMatchObject([{ error: { code: "UNALLOWED_CHILD", surfaceId: "s_attach" } }]);
+    expect(runtime.instance("s_attach", "root")).toEqual(detached[0]);
   });
 
   test("validates and retains createSurface metadata and reports its changes", () => {

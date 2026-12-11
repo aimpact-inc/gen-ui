@@ -87,49 +87,70 @@ function collectReferences(value: unknown, plan: PropPlan, path: string, out: Re
   }
 }
 
-// allowedChildren/allowedParents always hold; missing-root, dangling, orphan,
-// cycle and depth checks are topology policy and run only under a config, so a
-// surface can render progressively without one.
-export function validateComponentGraph(
-  components: ReadonlyMap<string, StoredComponent>, paths: ReadonlyMap<string, string>,
-  lookup: CatalogLookup, config: ValidationConfig | undefined,
-): SurfaceError | undefined {
-  const error = (message: string, path = "/components", code = "INTEGRITY_ERROR"): SurfaceError => ({ code, message, path });
-  if (components.size === 0) return undefined;
-  if (config && !config.allowMissingRoot && !components.has("root")) return error("Missing root component.");
+function referencesOf(component: StoredComponent, plans: ReadonlyMap<string, PropPlan> | undefined, path: string): Reference[] {
+  const refs: Reference[] = [];
+  if (plans) {
+    for (const [key, plan] of plans) collectReferences(component.properties[key], plan, joinPointer(path, key), refs);
+  }
+  return refs;
+}
 
-  const edges = new Map<string, Reference[]>();
-  const schemaOf = (comp: StoredComponent) => lookup(comp.catalogId)?.components.get(comp.type)?.schema;
-  for (const component of components.values()) {
-    const schema = schemaOf(component);
-    const path = paths.get(component.id) ?? "/components";
-    if (component.id === "root" && schema?.allowedParents && !schema.allowedParents.includes("Surface")) {
-      return error(`Root component '${component.type}' is not allowed under 'Surface'.`, path, "UNALLOWED_PARENT");
-    }
-    const refs: Reference[] = [];
-    const plans = lookup(component.catalogId)?.components.get(component.type)?.plans;
-    if (plans) {
-      for (const [key, plan] of plans) collectReferences(component.properties[key], plan, joinPointer(path, key), refs);
-    }
-    const children: Reference[] = [];
-    edges.set(component.id, children);
-    for (const ref of refs) {
-      const child = components.get(ref.id);
-      if (!child) {
-        if (config && !config.allowDanglingReferences) return error(`Dangling reference '${ref.id}' in component '${component.id}'.`, ref.path);
-        continue;
+// allowedChildren/allowedParents hold on every edge reachable from root once
+// the batch applies; a detached subtree is judged when it attaches. Committed
+// reachable edges already passed and constraints are fixed per catalog, so
+// walking the reachable tree rejects exactly the batches whose changed edges
+// violate a constraint. Cycles are legal without a validation config.
+export function validateComposition(
+  resolve: (id: string) => StoredComponent | undefined, paths: ReadonlyMap<string, string>, lookup: CatalogLookup,
+): SurfaceError | undefined {
+  const root = resolve("root");
+  if (!root) return undefined;
+  const compiledOf = (comp: StoredComponent) => lookup(comp.catalogId)?.components.get(comp.type);
+  const pathOf = (id: string) => paths.get(id) ?? "/components";
+  const rootParents = compiledOf(root)?.schema.allowedParents;
+  if (rootParents && !rootParents.includes("Surface")) {
+    return { code: "UNALLOWED_PARENT", path: pathOf("root"), message: `Root component '${root.type}' is not allowed under 'Surface'.` };
+  }
+  const seen = new Set(["root"]);
+  const pending = [root];
+  for (let parent = pending.pop(); parent; parent = pending.pop()) {
+    const compiled = compiledOf(parent);
+    for (const ref of referencesOf(parent, compiled?.plans, pathOf(parent.id))) {
+      const child = resolve(ref.id);
+      if (!child) continue;
+      if (compiled?.schema.allowedChildren && !compiled.schema.allowedChildren.includes(child.type)) {
+        return { code: "UNALLOWED_CHILD", path: ref.path, message: `Component '${parent.type}' cannot contain '${child.type}'.` };
       }
-      if (schema?.allowedChildren && !schema.allowedChildren.includes(child.type)) {
-        return error(`Component '${component.type}' cannot contain '${child.type}'.`, ref.path, "UNALLOWED_CHILD");
+      const parents = compiledOf(child)?.schema.allowedParents;
+      if (parents && !parents.includes(parent.type)) {
+        return { code: "UNALLOWED_PARENT", path: paths.get(child.id) ?? ref.path, message: `Component '${child.type}' is not allowed under '${parent.type}'.` };
       }
-      const parents = schemaOf(child)?.allowedParents;
-      if (parents && !parents.includes(component.type)) {
-        return error(`Component '${child.type}' is not allowed under '${component.type}'.`, paths.get(child.id) ?? ref.path, "UNALLOWED_PARENT");
+      if (!seen.has(child.id)) {
+        seen.add(child.id);
+        pending.push(child);
       }
-      children.push(ref);
     }
   }
-  if (!config) return undefined;
+}
+
+export function validateComponentGraph(
+  components: ReadonlyMap<string, StoredComponent>, paths: ReadonlyMap<string, string>,
+  lookup: CatalogLookup, config: ValidationConfig,
+): SurfaceError | undefined {
+  const error = (message: string, path = "/components"): SurfaceError => ({ code: "INTEGRITY_ERROR", message, path });
+  if (components.size === 0) return undefined;
+  if (!config.allowMissingRoot && !components.has("root")) return error("Missing root component.");
+
+  const edges = new Map<string, Reference[]>();
+  for (const component of components.values()) {
+    const path = paths.get(component.id) ?? "/components";
+    const children: Reference[] = [];
+    edges.set(component.id, children);
+    for (const ref of referencesOf(component, lookup(component.catalogId)?.components.get(component.type)?.plans, path)) {
+      if (components.has(ref.id)) children.push(ref);
+      else if (!config.allowDanglingReferences) return error(`Dangling reference '${ref.id}' in component '${component.id}'.`, ref.path);
+    }
+  }
 
   const heights = new Map<string, number>();
   const visiting = new Set<string>();
