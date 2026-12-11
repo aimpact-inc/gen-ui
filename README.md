@@ -112,7 +112,7 @@ Native NSH `accessibilityTree` assertions run on every accessibility case. Check
 
 ### Not Covered / Excluded From Conformance Claims
 
-- **Validation-category suites (pending, not skipped):** 215 v1.0 validation-category cases across 13 suites (`core/validator_v1_0.yaml` [50], `core/message_processor_v1_0.yaml` [83], `core/common_types.yaml` [12], plus 10 additional `validate`-action core suites [70]) belong to the UI-free Host admission harness (`conformance/validation/**`, tracked in [aimpact-inc/gen-ui#5](https://github.com/aimpact-inc/gen-ui/issues/5)). They are listed in `executed-case-record.json` as `pending` — never `skipped` — and are excluded from this release's conformance claim.
+- **Validation-category suites (Host validation harness):** The NSH harness executes no validation-category case. The UI-free Host validation harness (`conformance/validation/`, `npm run test:conformance:validation`, run by the `host-admission` CI job) executes the three primary v1.0 suites against the same pin and verifies them with upstream `check_executed_cases.py`: `core/validator_v1_0.yaml` 50 passed, `core/message_processor_v1_0.yaml` 79 passed and 5 skipped, `core/common_types.yaml` 12 passed and 11 skipped (141 passed, 16 skipped, 0 failed; skip reasons in `conformance/validation/allowed_skips.yaml`). The 70 `validate`-action cases in 10 other core suites are not executed and not claimed.
 - **Other upstream suites:** Pre-1.0 protocol suites (`v0.8`, `v0.9`, `v0.9.1`), agent inference suites (`conformance/agent/**`), E2E golden transcripts (`conformance/e2e/**`), and protocol extensions (`conformance/extensions/**`) are not executed and not claimed.
 
 ### Running the Conformance Harness Locally

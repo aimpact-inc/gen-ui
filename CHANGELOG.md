@@ -51,11 +51,54 @@ subpath exports and clean-checkout consumer packaging land in `#19` before the
     and `conformance/allowed_skips.yaml` enforcing upstream's schema and five
     listed design-skip reasons (`gen-ui-nsh: []`).
   - Explicit unsupported-check registry (`axeCore` DOM-only rules plus NSH 0.9.0
-    unobservable `accessibilityLiveRegion` and `accessibilityHiddenLabel`), pending
-    inventory for v1.0 validation-category suites (215 cases owned by `#5`), and
-    CI artifact upload (`a2ui-conformance-record`) on every run.
+    unobservable `accessibilityLiveRegion` and `accessibilityHiddenLabel`), and
+    CI artifact upload (`a2ui-conformance-record`) on every run. The NSH harness
+    executes no validation-category case; the Host validation harness below executes
+    the three primary v1.0 suites, and the 70 `validate`-action cases in 10 other core
+    suites are not executed and not claimed.
+- **UI-free Host entry, published as `@aimpact-inc/gen-ui-host` (`src/host/`, package export `./host`):**
+  Runs on Node, Bun and workerd with no NSH, DOM or Node built-in dependency and no runtime code generation.
+  - Strict A2UI v1.0 admission (`src/host/admission/`): a zero-codegen JSON Schema
+    Draft 2020-12 subset interpreter over catalog schemas and A2UI v1.0 `common_types`,
+    the catalog registry, component topology checks, and the stateful v1.0 message validator.
+  - Host-binding profile (`src/host/profile/`, `registerCatalog`, `admitModelSubmission`):
+    ADR-068 D3 registration checks over the closed `com_aimpact_genui` extension
+    (`schemas/com_aimpact_genui.json`), Host-bound data props, evidence and citations,
+    a closed error vocabulary, and `checkText` hooks. A `markdown-subset` text prop is
+    parsed by `src/core/text/` first, and `checkText` receives its plain-text projection;
+    markup the parser rejects returns `text_markup`.
+  - Report semantics (`src/host/report/`, `admitReportSubmission`, `HostSurfaceItem`):
+    citation and evidence checks, `filter_empty_container` through `src/core/select/`,
+    revisioned edits with `baseRev` and `stale_base_rev`, and Host-side block retry.
+  - `HostSurfaceItem.record()` returns one JSON-serializable `HostItemRecord`
+    (`recordVersion: 1`), and `HostSurfaceItem.restore(config, record)` rebuilds the item
+    without a resolver call or a Turn charge. `restore` fails closed on a malformed record,
+    a config mismatch, a snapshot digest mismatch, a catalog that is not installed, or
+    components that admission rejects. They replace `snapshot()` and `HostItemSnapshot`.
+  - Generic narrative number comparator (`createNumberComparator`,
+    `DEFAULT_NUMBER_COMPARATOR`) with no finance units or exemptions.
+  - Presentations (`src/host/presentation/`): component kind classification, `card` and
+    `report` presentation policies and limits, and the commit-only `TurnQuotaTracker`.
+  - Upgrade projection (`src/host/upgrade/`, `projectSurfaceForRenderer`): `unknown_item_catalog`,
+    `unknown_layout_catalog`, and in-place `UpgradeRequired` substitution for a renderer
+    that lacks a catalog.
+  - Hostless admission (`src/host/hostless.ts`, `HostlessAdmission`, `createHostlessRuntime`):
+    the same admission before a renderer mounts or updates a surface, with no Host.
+  - Validation conformance (`conformance/validation/`, `npm run test:conformance:validation`)
+    against pinned `a2ui@5086aa3`, verified by upstream `check_executed_cases.py`:
+    `core/validator_v1_0.yaml` 50 passed, `core/message_processor_v1_0.yaml` 79 passed and
+    5 skipped, `core/common_types.yaml` 12 passed and 11 skipped (141 passed, 16 skipped,
+    0 failed). `conformance/validation/allowed_skips.yaml` records each skip reason.
+- **Release workflow (`.github/workflows/release.yml`, `#27`):** owner-dispatched npm
+  publish of `@aimpact-inc/gen-ui-host` with provenance. The build job installs from
+  `bun.lock`, tests the Host entry on Node, Bun and workerd, packs the tested bundle with
+  its TypeScript declarations (`types/`), asserts the exact tarball file list, and
+  type-checks a strict NodeNext consumer of the tarball. `publish` takes only that
+  tarball, by artifact ID and SHA-256; `verify` reads back the version, provenance and
+  tarball. The version comes from `nsh.json`, and a publishing run requires the owner's
+  tag `v<version>` on the built commit.
 - **Release metadata:** `README.md`, `CHANGELOG.md`, Apache-2.0 `NOTICE`, and
-  `nsh.json` version `0.1.0`.
+  `nsh.json` version `0.1.0`, the only version source.
 
 ### Changed
 
@@ -84,3 +127,16 @@ subpath exports and clean-checkout consumer packaging land in `#19` before the
     - Replaced `@a2ui/web_core` type imports in `ComponentContext`, `SurfaceRuntimeOptions`,
       `SurfaceView`, `CatalogImplementation.functions`, and `catalogs/standard/nsh/catalog.tsx`
       with the gen-ui-owned types above.
+- **Host catalog schema handling (`#32`, `#38`):**
+  - `collectEffectiveProperties` returns, for each property, the list of schema fragments
+    that declare it (`$ref` target, `allOf` branches, own `properties`, in that order),
+    and drops its third parameter.
+  - Local `#/$defs/` references decode RFC 6901 tokens through the new `localDefName`
+    export. A raw `/` or a bad `~` escape in the token no longer resolves, and registration
+    rejects it.
+  - Registration rejects a component-local `$defs` key named `Child`, `ChildList`,
+    `ComponentId` or `CheckRule` (`schema_invalid`).
+  - Registration rejects 11 Host-bound property shapes that registered before: `$ref`
+    beside `allOf` (boolean, string enum, identifier array, plain string, `visibleWhen`,
+    DataBinding), and `$ref` beside `number`, `integer`, a numeric `enum`, a numeric
+    `const` or `@call` (`registration_numeric_prop`).
