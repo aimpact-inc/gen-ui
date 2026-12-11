@@ -159,6 +159,8 @@ export interface ReportAdmitOptions {
   readonly catalogPolicy?: CatalogPolicy;
   readonly resolver?: BindingResolver;
   readonly trustedSources?: ReadonlySet<string>;
+  /** Forwarded to profile admission; see `AdmitOptions.projectSnapshot`. */
+  readonly projectSnapshot?: (snapshotRoot: unknown) => unknown;
   readonly checkText?: CheckTextHook;
   /** Optional custom number comparator hook; defaults to the generic comparator. */
   readonly numberComparator?: NumberCheckHook;
@@ -181,7 +183,8 @@ export type ReportAdmitResult =
   | ReportAdmitSuccess
   | { readonly ok: false; readonly errors: ReportError[] };
 
-export interface HostItemConfig extends Omit<ReportAdmitOptions, "prior" | "turnQuota" | "quotaMode"> {
+export interface HostItemConfig
+  extends Omit<ReportAdmitOptions, "prior" | "turnQuota" | "quotaMode" | "projectSnapshot"> {
   readonly itemId: string;
   readonly standardCatalogId?: string;
 }

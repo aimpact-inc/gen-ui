@@ -28,6 +28,7 @@ import type {
   HostItemRecord,
   Presentation,
   PriorReportSurfaceState,
+  ReportAdmitOptions,
   ReportBindingRecord,
   ReportError,
   RerunHandler,
@@ -218,22 +219,18 @@ function projectJson(value: unknown): unknown {
 /**
  * The commit point create, edit and retry share. A snapshot commits only when the value as the
  * app returned it and its `projectJson` projection both pass `findUnpersistable` and the adapter
- * validator (else `snapshot_invalid`); it is then hashed, derived from and committed as the
- * projection. Extracted evidence that passes the closed row check is number-checked and committed
- * as its projection. Restore validates the recorded value, which is already a projection.
+ * validator (else `snapshot_invalid`). Admission (create, edit) validates the resolved value and
+ * then digests, stores and checks its projection; retry does the same itself. Extracted evidence
+ * that passes the closed row check is number-checked and committed as its projection. Restore
+ * validates the recorded value, which is already a projection.
  */
-function withCommittedProjection(config: HostItemConfig): HostItemConfig {
-  // Admission calls the resolver and then validates, hashes and stores what it returned, one
-  // binding at a time. The resolver hands admission the projection and keeps the value it was
-  // given here, so the validator can check both; a scalar root cannot be looked up by identity.
-  let resolved: { readonly projected: unknown; readonly raw: unknown } | undefined;
+function withCommittedProjection(
+  config: HostItemConfig,
+): HostItemConfig & Pick<ReportAdmitOptions, "projectSnapshot"> {
   const adapters = new Map<string, DomainComponentAdapter>();
   for (const [key, adapter] of config.adapters) {
     adapters.set(key, {
-      validateSnapshot: (value) => {
-        const fromResolver = resolved !== undefined && Object.is(resolved.projected, value);
-        const raw = fromResolver ? resolved!.raw : value;
-        resolved = undefined;
+      validateSnapshot: (raw) => {
         const found = findUnpersistable(raw, "");
         if (found !== null) {
           return { ok: false, error: `Snapshot ${found.pointer || "/"} ${found.problem}` };
@@ -252,20 +249,7 @@ function withCommittedProjection(config: HostItemConfig): HostItemConfig {
       },
     });
   }
-  const { resolver } = config;
-  return {
-    ...config,
-    adapters,
-    resolver:
-      resolver &&
-      ((entry, bindingName) => {
-        const result = resolver(entry, bindingName);
-        resolved = undefined;
-        if (!result.ok || findUnpersistable(result.snapshotRoot, "") !== null) return result;
-        resolved = { projected: projectJson(result.snapshotRoot), raw: result.snapshotRoot };
-        return { ...result, snapshotRoot: resolved.projected };
-      }),
-  };
+  return { ...config, adapters, projectSnapshot: projectJson };
 }
 
 /** Closed `recordVersion: 1` shape check; every failure is `schema_invalid` at the offending pointer. */

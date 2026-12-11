@@ -101,6 +101,11 @@ export interface AdmitOptions {
   readonly policy?: CatalogPolicy;
   readonly resolver?: BindingResolver;
   readonly trustedSources?: ReadonlySet<string>;
+  /**
+   * Maps a resolved snapshot, once its validator accepted it as resolved, to the value admission
+   * digests, stores and hands to every later check. Omitted: the resolved value itself.
+   */
+  readonly projectSnapshot?: (snapshotRoot: unknown) => unknown;
   readonly checkText?: CheckTextHook;
   /**
    * Optional callback invoked after schema, topology, and binding admission succeed and before

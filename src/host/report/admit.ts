@@ -239,6 +239,7 @@ export function admitReportSubmission(
     policy: options.catalogPolicy,
     resolver: options.resolver,
     trustedSources: options.trustedSources,
+    projectSnapshot: options.projectSnapshot,
     checkText: options.checkText,
     prior: corePrior,
     // Defer strict orphan rejection until after citation validation so citing an unmounted

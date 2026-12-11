@@ -1580,6 +1580,82 @@ export async function runReportSuite(
     assert(!toSignedZero.ok && toSignedZero.code === "snapshot_invalid", `Expected snapshot_invalid retry, got ${JSON.stringify(toSignedZero)}`);
     assertEqual(JSON.stringify(fromOne.item.record()), beforeZeroRetry, "rejected -0 retry commits nothing");
     parityLog.push(`retry_projection_rejected=>${toSignedZero.code}`);
+    // 7. A resolution's value and projection belong to that resolution alone: a rejected
+    //    resolution (untrusted, so never validated) leaves nothing a later operation can read.
+    const plusZeroOnly = (raw: unknown) =>
+      typeof raw === "number" && !Object.is(raw, -0) ? { ok: true as const } : { ok: false as const, error: "-0 is not a selection" };
+    const scopedAdapters = makeAdapters();
+    scopedAdapters.set("astrozi-ai/bazi-ui/v1#PaipanGrid", {
+      validateSnapshot: plusZeroOnly,
+      deriveStatus: () => "partial",
+      extractEvidence: () => [],
+    });
+    const scopedRoots: Readonly<Record<string, { readonly root: number; readonly sourceId: string }>> = {
+      "bazi-case-0": { root: 1, sourceId: "engine:iching-bazi-v0.9" },
+      "untrusted-neg": { root: -0, sourceId: "untrusted:feed" },
+      "trusted-zero": { root: 0, sourceId: "engine:iching-bazi-v0.9" },
+    };
+    const scopedConfig = makeConfig("r_projection", "report", {
+      adapters: scopedAdapters,
+      resolver: (entry) => {
+        const hit = scopedRoots[entry.ref as string];
+        return hit ? { ok: true, snapshotRoot: hit.root, sourceId: hit.sourceId } : { ok: false };
+      },
+    });
+    const secondBazi = { id: "bazi_two", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_c" } };
+    const addSecond = (ref: string) => ({
+      components: [{ id: "root", component: "Column", children: ["bazi_blk", "bazi_two"] }, baziBlock, secondBazi],
+      bindings: { bazi_c: { ref } },
+    });
+    const scoped = HostSurfaceItem.create(scopedConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(scoped.ok, `Create failed: ${JSON.stringify(scoped)}`);
+    const untrustedEdit = scoped.item.edit({ baseRev: 1, submission: addSecond("untrusted-neg") });
+    assertHasErrorCode(untrustedEdit, "source_untrusted", "edit_untrusted_signed_zero", parityLog);
+    const zeroRetry = await scoped.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: 0,
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(zeroRetry.ok && zeroRetry.rev === 2, `Retry with +0 after a rejected edit failed: ${JSON.stringify(zeroRetry)}`);
+
+    const untrustedCreate = HostSurfaceItem.create(scopedConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "untrusted-neg" } },
+    });
+    assertHasErrorCode(untrustedCreate, "source_untrusted", "create_untrusted_signed_zero", parityLog);
+    const afterRejectedCreate = HostSurfaceItem.create(scopedConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(afterRejectedCreate.ok, `Create failed: ${JSON.stringify(afterRejectedCreate)}`);
+    const zeroEdit = afterRejectedCreate.item.edit({ baseRev: 1, submission: addSecond("trusted-zero") });
+    assert(zeroEdit.ok && zeroEdit.rev === 2, `Adding edit with +0 after a rejected create failed: ${JSON.stringify(zeroEdit)}`);
+
+    // 8. checkText reads the committed projection at create and at restore alike.
+    const signedKpiSnapshot = { ...SAMPLE_KPI_SNAPSHOT, items: [{ id: "rev", label: "Revenue", kind: "amount", value: -0 }] };
+    const sawSignedZero: boolean[] = [];
+    const signTextConfig = makeConfig("r_projection", "report", {
+      resolver: (entry, name) =>
+        entry.ref === "kpi-v1" ? { ok: true, snapshotRoot: signedKpiSnapshot, sourceId: "mcp:findata-verified" } : baseResolver(entry, name),
+      checkText: (input) => {
+        if (input.ownBinding) sawSignedZero.push(Object.is((input.ownBinding.snapshotRoot as KpiSnapshot).items[0]!.value, -0));
+        return APP_CHECK_TEXT(input);
+      },
+    });
+    const signText = HostSurfaceItem.create(signTextConfig, {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(signText.ok, `Create failed: ${JSON.stringify(signText)}`);
+    const atCreate = sawSignedZero.splice(0);
+    roundTrips(signTextConfig, signText.item, "checkText over a -0 member");
+    assert(
+      atCreate.length > 0 && sawSignedZero.length > 0 && [...atCreate, ...sawSignedZero].every((seen) => !seen),
+      `checkText saw -0 at create ${JSON.stringify(atCreate)} and at restore ${JSON.stringify(sawSignedZero)}`,
+    );
     parityLog.push("committed_json_projection=>ok");
   });
 

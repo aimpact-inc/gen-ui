@@ -261,6 +261,7 @@ export function admitModelSubmission(
         resolver: options.resolver,
         trustedSources: options.trustedSources,
         snapshotValidators: options.snapshotValidators,
+        projectSnapshot: options.projectSnapshot,
       })
     : {
         bindings: new Map(),

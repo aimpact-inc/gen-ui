@@ -152,6 +152,7 @@ export interface ResolveBindingsParams {
   readonly resolver?: BindingResolver;
   readonly trustedSources?: ReadonlySet<string>;
   readonly snapshotValidators?: ReadonlyMap<string, SnapshotValidator>;
+  readonly projectSnapshot?: (snapshotRoot: unknown) => unknown;
 }
 
 export interface ResolveBindingsResult {
@@ -173,6 +174,7 @@ export function resolveAndAdmitBindings(params: ResolveBindingsParams): ResolveB
     resolver,
     trustedSources,
     snapshotValidators,
+    projectSnapshot,
   } = params;
 
   const errors: AdmissionError[] = [];
@@ -410,13 +412,16 @@ export function resolveAndAdmitBindings(params: ResolveBindingsParams): ResolveB
       }
 
       // Store ONLY snapshotRoot (D3.3), never raw tool output.
+      const snapshotRoot = projectSnapshot
+        ? projectSnapshot(resolved.snapshotRoot)
+        : resolved.snapshotRoot;
       bindingRecord = {
         bindingName,
         componentType: entry.comp.component,
         catalogId: entry.catalog.catalogId,
         sourceId: resolved.sourceId,
-        snapshotRoot: resolved.snapshotRoot,
-        digest: snapshotDigest(resolved.snapshotRoot),
+        snapshotRoot,
+        digest: snapshotDigest(snapshotRoot),
       };
       nextBindings.set(bindingName, bindingRecord);
     }
