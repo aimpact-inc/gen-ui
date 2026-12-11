@@ -90,7 +90,7 @@ function compileComponent(
   schema: unknown,
   defs: Record<string, unknown>,
 ): CompiledComponent {
-  const properties = new Map<string, unknown>();
+  const properties = new Map<string, unknown[]>();
   let checkable = false;
 
   const visitComponentSchema = (node: unknown, seen: Set<string>): void => {
@@ -104,7 +104,11 @@ function compileComponent(
     if (isPlainObject(node.properties)) {
       for (const [key, propSchema] of Object.entries(node.properties)) {
         if (key === "@checks") checkable = true;
-        else if (key !== "component" && key !== "id") properties.set(key, propSchema);
+        else if (key !== "component" && key !== "id") {
+          const schemas = properties.get(key);
+          if (schemas) schemas.push(propSchema);
+          else properties.set(key, [propSchema]);
+        }
       }
     }
     if (Array.isArray(node.allOf)) {
@@ -115,72 +119,76 @@ function compileComponent(
   visitComponentSchema(schema, new Set());
 
   const plans = new Map<string, PropPlan>();
-  for (const [propName, propSchema] of properties) {
-    const plan = buildPropPlan(propSchema, defs, new Set());
+  for (const [propName, schemas] of properties) {
+    const plan = buildPropPlan(schemas.length === 1 ? schemas[0] : { allOf: schemas }, defs, new Set());
     if (plan) plans.set(propName, plan);
   }
 
   return { name, plans, checkable, schema: schema as JsonSchema };
 }
 
+// A schema node is the conjunction of its $ref, allOf branches and sibling keywords,
+// so their plans merge; oneOf/anyOf are alternatives and contribute their first
+// structural match.
 function buildPropPlan(
   schema: unknown,
   defs: Record<string, unknown>,
   seen: Set<string>,
 ): PropPlan | undefined {
   if (!isPlainObject(schema)) return undefined;
+  const plans: PropPlan[] = [];
+  const add = (plan: PropPlan | undefined): void => {
+    if (plan) plans.push(plan);
+  };
 
-  if (typeof schema.$ref === "string") {
-    const ref = schema.$ref;
-    if (isCommonRef(ref, "Child") || isCommonRef(ref, "ComponentId")) return { kind: "child" };
-    if (isCommonRef(ref, "ChildList")) return { kind: "childList" };
-    if (isCommonRef(ref, "Action")) return { kind: "action" };
-    if (isCommonRef(ref, "DynamicBoolean")) return { kind: "boolean" };
-    const resolved = resolveLocalRef(ref, defs, seen);
-    if (resolved) return buildPropPlan(resolved.target, defs, resolved.seen);
-    return undefined;
-  }
-
-  if (schema.type === "boolean") return { kind: "boolean" };
-
+  if (typeof schema.$ref === "string") add(buildRefPlan(schema.$ref, defs, seen));
+  if (schema.type === "boolean") add({ kind: "boolean" });
   if (Array.isArray(schema.allOf)) {
-    for (const branch of schema.allOf) {
-      const plan = buildPropPlan(branch, defs, seen);
-      if (plan) return plan;
-    }
+    for (const branch of schema.allOf) add(buildPropPlan(branch, defs, seen));
   }
-  if (Array.isArray(schema.oneOf)) {
-    for (const branch of schema.oneOf) {
-      const plan = buildPropPlan(branch, defs, seen);
-      if (plan && (plan.kind === "child" || plan.kind === "childList" || plan.kind === "action" || plan.kind === "boolean")) {
-        return plan;
-      }
-    }
+  for (const alternatives of [schema.oneOf, schema.anyOf]) {
+    if (!Array.isArray(alternatives)) continue;
+    add(alternatives.map((branch) => buildPropPlan(branch, defs, seen)).find((plan) =>
+      plan && (plan.kind === "child" || plan.kind === "childList" || plan.kind === "action" || plan.kind === "boolean")));
   }
-  if (Array.isArray(schema.anyOf)) {
-    for (const branch of schema.anyOf) {
-      const plan = buildPropPlan(branch, defs, seen);
-      if (plan && (plan.kind === "child" || plan.kind === "childList" || plan.kind === "action" || plan.kind === "boolean")) {
-        return plan;
-      }
-    }
-  }
-
   if (schema.type === "array" && schema.items !== undefined) {
     const itemPlan = buildPropPlan(schema.items, defs, seen);
-    if (itemPlan) return { kind: "array", item: itemPlan };
+    if (itemPlan) add({ kind: "array", item: itemPlan });
   }
-
   if (isPlainObject(schema.properties)) {
     const fields = new Map<string, PropPlan>();
     for (const [key, fieldSchema] of Object.entries(schema.properties)) {
       const fieldPlan = buildPropPlan(fieldSchema, defs, seen);
       if (fieldPlan) fields.set(key, fieldPlan);
     }
-    if (fields.size > 0) return { kind: "object", fields };
+    if (fields.size > 0) add({ kind: "object", fields });
   }
 
-  return undefined;
+  return plans.length === 0 ? undefined : plans.reduce(mergePlans);
+}
+
+function buildRefPlan(ref: string, defs: Record<string, unknown>, seen: Set<string>): PropPlan | undefined {
+  if (isCommonRef(ref, "Child") || isCommonRef(ref, "ComponentId")) return { kind: "child" };
+  if (isCommonRef(ref, "ChildList")) return { kind: "childList" };
+  if (isCommonRef(ref, "Action")) return { kind: "action" };
+  if (isCommonRef(ref, "DynamicBoolean")) return { kind: "boolean" };
+  const resolved = resolveLocalRef(ref, defs, seen);
+  return resolved ? buildPropPlan(resolved.target, defs, resolved.seen) : undefined;
+}
+
+// Object fields and array items combine recursively; any other pair keeps the
+// first plan, since a value cannot satisfy two different terminal kinds at once.
+function mergePlans(first: PropPlan, second: PropPlan): PropPlan {
+  if (first.kind === "object" && second.kind === "object") {
+    const fields = new Map(first.fields);
+    for (const [key, plan] of second.fields) {
+      const existing = fields.get(key);
+      fields.set(key, existing ? mergePlans(existing, plan) : plan);
+    }
+    return { kind: "object", fields };
+  }
+  if (first.kind === "array" && second.kind === "array") return { kind: "array", item: mergePlans(first.item, second.item) };
+  return first;
 }
 
 function validateReferences(node: unknown): void {

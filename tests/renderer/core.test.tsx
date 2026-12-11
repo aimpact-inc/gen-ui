@@ -383,6 +383,64 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     ] } }])).toEqual([]);
   });
 
+  test("a property declared by several allOf branches keeps the child schema of every branch", () => {
+    const definition = {
+      catalogId: "test/split-allof/v1",
+      protocolVersion: "1.0",
+      $defs: {
+        Base: { type: "object", properties: { slot: { type: "string" } } },
+        WithChild: { allOf: [{ $ref: "#/$defs/Base" }, { type: "object", properties: { slot: { $ref: "common_types.json#/$defs/Child" } } }] },
+        WithCaption: { allOf: [{ $ref: "#/$defs/Base" }, { type: "object", properties: { caption: { type: "string" } } }] },
+      },
+      components: {
+        Split: { allOf: [
+          { type: "object", properties: { component: { const: "Split" } } },
+          { $ref: "#/$defs/WithChild" },
+          { $ref: "#/$defs/WithCaption" },
+        ] },
+        Leaf: { type: "object", properties: { component: { const: "Leaf" } } },
+      },
+    };
+    const { runtime } = makeBasicRuntime({ extraCatalogs: [{ definition }], validationConfig: {} });
+    expect(runtime.process([{ version: "1.0", createSurface: { surfaceId: "s_split_allof", catalogId: definition.catalogId, components: [
+      { id: "root", component: "Split", slot: "leaf", caption: "ok" },
+      { id: "leaf", component: "Leaf" },
+    ] } }])).toEqual([]);
+  });
+
+  test("object and array prop plans merge fields from $ref, allOf and sibling keywords", () => {
+    const child = { $ref: "common_types.json#/$defs/Child" };
+    const definition = {
+      catalogId: "test/grid-merge/v1",
+      protocolVersion: "1.0",
+      $defs: {
+        Top: { type: "object", properties: { top: child } },
+        Base: { type: "object", properties: {
+          panes: { type: "object", properties: { left: child } },
+          rows: { type: "array", items: { type: "object", properties: { a: child } } },
+        } },
+        Extension: { type: "object", properties: {
+          panes: { $ref: "#/$defs/Top", allOf: [{ type: "object", properties: { bottom: child } }], properties: { right: child } },
+          rows: { type: "array", items: { type: "object", properties: { b: child } } },
+        } },
+      },
+      components: {
+        Grid: { allOf: [
+          { type: "object", properties: { component: { const: "Grid" } } },
+          { $ref: "#/$defs/Base" },
+          { $ref: "#/$defs/Extension" },
+        ] },
+        Leaf: { type: "object", properties: { component: { const: "Leaf" } } },
+      },
+    };
+    const { runtime } = makeBasicRuntime({ extraCatalogs: [{ definition }], validationConfig: {} });
+    const leaves = ["l", "t", "bo", "r", "a", "b"];
+    expect(runtime.process([{ version: "1.0", createSurface: { surfaceId: "s_grid_merge", catalogId: definition.catalogId, components: [
+      { id: "root", component: "Grid", panes: { left: "l", top: "t", bottom: "bo", right: "r" }, rows: [{ a: "a", b: "b" }] },
+      ...leaves.map((id) => ({ id, component: "Leaf" })),
+    ] } }])).toEqual([]);
+  });
+
   test("checks prefer the result message and fall back to the rule message", () => {
     const { runtime } = makeBasicRuntime({ extraFunctions: [{
       name: "checkMessage",
