@@ -1424,6 +1424,13 @@ export async function runReportSuite(
     const originalEdit = signed.item.edit(sameEdit);
     const restoredEdit = signedRestored.edit(sameEdit);
     assert(originalEdit.ok && restoredEdit.ok, `original and restored item judge the edit alike: ${JSON.stringify([originalEdit, restoredEdit])}`);
+    // JSON.parse reads "-0" as -0; restore commits and checks the projection, as create does.
+    const signedText = JSON.stringify(signed.item.record()).replaceAll('{"value":0,"unit":"plain"}', '{"value":-0,"unit":"plain"}');
+    assert(signedText.includes('"value":-0'), "record text carries a signed zero");
+    const fromSignedText = HostSurfaceItem.restore(signedConfig, JSON.parse(signedText));
+    assert(fromSignedText.ok, `Restore with -0 evidence failed: ${JSON.stringify(fromSignedText)}`);
+    const signedTextEdit = fromSignedText.item.edit({ ...sameEdit, baseRev: fromSignedText.item.record().rev });
+    assert(signedTextEdit.ok, `Restored item judges -0 evidence as committed 0: ${JSON.stringify(signedTextEdit)}`);
 
     // 3. The item keeps no reference to an evidence row the extractor caches.
     const cachedRow = { value: 7, unit: "plain" as const };
@@ -1942,6 +1949,18 @@ export async function runReportSuite(
       items: [{ id: "rev", label: "Revenue", kind: "amount", value: 1e303 }],
     };
     const baseResolver = makeResolver();
+    const taggedRowsAdapters = (statusOverrides?: ReadonlyMap<string, BlockStatus>) => {
+      // A tagged array fails the projection; admission must reject it, not spread the tag away
+      // and commit (and compare against) the unprojected -0 rows.
+      const adapters = makeAdapters(statusOverrides);
+      const kpi = adapters.get("aimpact-inc/fin-ui/v1#KpiStrip")!;
+      adapters.set("aimpact-inc/fin-ui/v1#KpiStrip", {
+        ...kpi,
+        extractEvidence: (snap) =>
+          Object.assign(kpi.extractEvidence(snap).map((row) => ({ ...row, value: -0 })), { tag: "rows" }),
+      });
+      return adapters;
+    };
     const labelledAdapters = (
       statusOverrides?: ReadonlyMap<string, BlockStatus>,
       extra: Record<string, unknown> = { label: "Revenue" },
@@ -1955,6 +1974,14 @@ export async function runReportSuite(
       return adapters;
     };
     const variants = [
+      {
+        name: "tagged_rows",
+        config: (failed: boolean) =>
+          makeConfig("r_evidence", "report", {
+            adapters: taggedRowsAdapters(failed ? new Map([["kpi_blk", "failed"]]) : undefined),
+          }),
+        retrySnapshot: SAMPLE_KPI_SNAPSHOT_V2,
+      },
       {
         name: "scaled_to_infinity",
         config: (failed: boolean) =>

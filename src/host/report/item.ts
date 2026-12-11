@@ -25,7 +25,6 @@ import { admitReportSubmission } from "./admit.ts";
 import { collectMountedComponentIds } from "./citations.ts";
 import type {
   BlockAttemptRecord,
-  DomainComponentAdapter,
   EditResult,
   EvidenceNumber,
   EvidenceUnit,
@@ -226,49 +225,36 @@ function unpersistableError(
 }
 
 /**
- * First way `evidence` departs from the closed v1 row shape (`value` a finite number, `unit` a
- * known unit, no other member). An adapter's extractor can scale a finite snapshot value past
- * `Number.MAX_VALUE` or add members; `record()` would then write rows `restore` rejects.
+ * The persisted form of `evidence`, or the first way it departs from the closed v1 row shape
+ * (`value` a finite number, `unit` a known unit, no other member). An adapter's extractor can
+ * scale a finite snapshot value past `Number.MAX_VALUE` or add members; `record()` would then
+ * write rows `restore` rejects.
  */
-function findInvalidEvidence(evidence: unknown, pointer: string): Unpersistable | null {
+function projectEvidence(
+  evidence: unknown,
+  pointer: string,
+):
+  | { readonly ok: true; readonly value: readonly EvidenceNumber[] }
+  | ({ readonly ok: false } & Unpersistable) {
   // The walk first proves every member is a plain data member, so the row checks below read the
   // rows as returned (an own `undefined` member still counts) without running app code.
   const projected = projectPersisted(evidence, pointer);
   if (!projected.ok) return projected;
-  if (!Array.isArray(evidence)) return { pointer, problem: "must be an array" };
+  const fail = (at: string, problem: string) => ({ ok: false as const, pointer: at, problem });
+  if (!Array.isArray(evidence)) return fail(pointer, "must be an array");
   for (const [index, row] of evidence.entries()) {
     const at = joinPointer(pointer, index);
-    if (!isPlainObject(row)) return { pointer: at, problem: "must be an object" };
+    if (!isPlainObject(row)) return fail(at, "must be an object");
     const extra = Object.keys(row).find((key) => !(EVIDENCE_KEYS as readonly string[]).includes(key));
-    if (extra !== undefined) {
-      return { pointer: joinPointer(at, extra), problem: "is not an evidence member" };
-    }
+    if (extra !== undefined) return fail(joinPointer(at, extra), "is not an evidence member");
     if (typeof row.value !== "number" || !Number.isFinite(row.value)) {
-      return { pointer: joinPointer(at, "value"), problem: "must be a finite number" };
+      return fail(joinPointer(at, "value"), "must be a finite number");
     }
     if (typeof row.unit !== "string" || !Object.hasOwn(EVIDENCE_UNITS, row.unit)) {
-      const units = Object.keys(EVIDENCE_UNITS).join(", ");
-      return { pointer: joinPointer(at, "unit"), problem: `must be one of ${units}` };
+      return fail(joinPointer(at, "unit"), `must be one of ${Object.keys(EVIDENCE_UNITS).join(", ")}`);
     }
   }
-  return null;
-}
-
-/** `snapshot_invalid` for the first admitted binding whose extracted evidence cannot be committed. */
-function findUncommittableEvidence(
-  bindings: ReadonlyMap<string, ReportBindingRecord>,
-): ReportError | null {
-  for (const [name, binding] of bindings) {
-    const found = findInvalidEvidence(binding.evidence, "");
-    if (found !== null) {
-      return {
-        code: "snapshot_invalid",
-        pointer: joinPointer("/bindings", name),
-        message: `Binding "${name}" evidence ${found.pointer || "/"} ${found.problem}`,
-      };
-    }
-  }
-  return null;
+  return { ok: true, value: projected.value as EvidenceNumber[] };
 }
 
 /** The adapter validator must accept a snapshot both as the app returned it and as projected. */
@@ -289,30 +275,23 @@ function validateAsReturnedAndProjected(
  * accepts it and the adapter validator accepts both the value as returned and that projection
  * (else `snapshot_invalid`); the projection, computed once, is what is hashed, checked and
  * committed. Admission (create, edit) does this through `projectSnapshot`; retry does it itself.
- * Extracted evidence that passes the closed row check is committed as its projection.
+ * Extracted evidence is checked against the closed row shape and committed as its projection;
+ * rows that fail reject the binding, so the comparator only sees what would be committed.
  */
 function withCommittedProjection(
   config: HostItemConfig,
-): HostItemConfig & Pick<ReportAdmitOptions, "projectSnapshot"> {
-  const adapters = new Map<string, DomainComponentAdapter>();
-  for (const [key, adapter] of config.adapters) {
-    adapters.set(key, {
-      validateSnapshot: (raw) => adapter.validateSnapshot(raw),
-      deriveStatus: (snapshot, context) => adapter.deriveStatus(snapshot, context),
-      extractEvidence: (snapshot) => {
-        const rows = adapter.extractEvidence(snapshot);
-        const projected = findInvalidEvidence(rows, "") === null ? projectPersisted(rows, "") : null;
-        return projected?.ok ? (projected.value as EvidenceNumber[]) : rows;
-      },
-    });
-  }
+): HostItemConfig & Pick<ReportAdmitOptions, "projectSnapshot" | "projectEvidence"> {
   return {
     ...config,
-    adapters,
     projectSnapshot: (raw) => {
       const projected = projectPersisted(raw, "");
       if (projected.ok) return projected;
       return { ok: false, error: `Snapshot ${projected.pointer || "/"} ${projected.problem}` };
+    },
+    projectEvidence: (rows) => {
+      const projected = projectEvidence(rows, "");
+      if (projected.ok) return projected;
+      return { ok: false, error: `${projected.pointer || "/"} ${projected.problem}` };
     },
   };
 }
@@ -451,8 +430,8 @@ function parseHostItemRecord(
         if (Object.hasOwn(attempt, key)) string(attempt[key], joinPointer(attemptPointer, key));
       }
     });
-    const badEvidence = findInvalidEvidence(binding.evidence, joinPointer(pointer, "evidence"));
-    if (badEvidence !== null) fail(badEvidence.pointer, badEvidence.problem);
+    const evidence = projectEvidence(binding.evidence, joinPointer(pointer, "evidence"));
+    if (!evidence.ok) fail(evidence.pointer, evidence.problem);
     checkAttemptHistory(binding, pointer);
   });
   eachEntry(raw.hostBoundByComponentId, "/hostBoundByComponentId", (identity, pointer) => {
@@ -489,50 +468,60 @@ function readmitCommittedState(config: HostItemConfig, state: PriorReportSurface
   );
 }
 
-function checkRecordedBinding(
+/**
+ * The recorded binding as committed state (its snapshot and evidence replaced by their
+ * projections, as create, edit and retry commit them), or the first check it fails.
+ */
+function admitRecordedBinding(
   config: HostItemConfig,
   name: string,
   binding: ReportBindingRecord,
   owner: HostBoundIdentity | undefined,
-): ReportError | null {
+):
+  | { readonly ok: true; readonly binding: ReportBindingRecord }
+  | { readonly ok: false; readonly error: ReportError } {
+  const reject = (error: ReportError) => ({ ok: false as const, error });
   const pointer = joinPointer("/bindings", name);
-  const unpersistable = projectPersisted(binding.snapshotRoot, joinPointer(pointer, "snapshotRoot"));
-  if (!unpersistable.ok) return unpersistableError("snapshot_invalid", unpersistable);
-  if (binding.digest !== snapshotDigest(binding.snapshotRoot)) {
-    return {
+  const snapshot = projectPersisted(binding.snapshotRoot, joinPointer(pointer, "snapshotRoot"));
+  if (!snapshot.ok) return reject(unpersistableError("snapshot_invalid", snapshot));
+  const evidence = projectEvidence(binding.evidence, joinPointer(pointer, "evidence"));
+  if (!evidence.ok) return reject(unpersistableError("schema_invalid", evidence));
+  if (binding.digest !== snapshotDigest(snapshot.value)) {
+    return reject({
       code: "snapshot_invalid",
       pointer: joinPointer(pointer, "digest"),
       message: `Binding "${name}" digest does not match its recorded snapshotRoot`,
-    };
+    });
   }
   if (owner && (owner.component !== binding.componentType || owner.catalogId !== binding.catalogId)) {
-    return {
+    return reject({
       code: "schema_invalid",
       pointer: joinPointer(pointer, owner.component !== binding.componentType ? "componentType" : "catalogId"),
       message: `Binding "${name}" type ${binding.catalogId}#${binding.componentType} differs from its owner ${owner.catalogId}#${owner.component}`,
-    };
+    });
   }
   if (!config.trustedSources?.has(binding.sourceId)) {
-    return {
+    return reject({
       code: "source_untrusted",
       pointer: joinPointer(pointer, "sourceId"),
       message: `Source "${binding.sourceId}" is not in the application's trust policy`,
-    };
+    });
   }
   const key = snapshotValidatorKey(binding.catalogId, binding.componentType);
   const adapter = config.adapters.get(key);
   if (!adapter) {
-    return { code: "snapshot_invalid", pointer, message: `No domain adapter registered for ${key}` };
+    const message = `No domain adapter registered for ${key}`;
+    return reject({ code: "snapshot_invalid", pointer, message });
   }
-  const valid = adapter.validateSnapshot(binding.snapshotRoot);
+  const valid = adapter.validateSnapshot(snapshot.value);
   if (!valid.ok) {
-    return {
+    return reject({
       code: "snapshot_invalid",
       pointer: joinPointer(pointer, "snapshotRoot"),
       message: valid.error ?? `Recorded snapshot failed closed validation for ${key}`,
-    };
+    });
   }
-  return null;
+  return { ok: true, binding: { ...binding, snapshotRoot: snapshot.value, evidence: evidence.value } };
 }
 
 function sameIdentity(a: HostBoundIdentity | undefined, b: HostBoundIdentity): boolean {
@@ -620,8 +609,6 @@ export class HostSurfaceItem {
       quotaMode: "create",
     });
     if (!admitted.ok) return admitted;
-    const badEvidence = findUncommittableEvidence(admitted.bindings);
-    if (badEvidence !== null) return { ok: false, errors: [badEvidence] };
 
     const item = new HostSurfaceItem(bounded);
     item.#rev = 1;
@@ -692,13 +679,14 @@ export class HostSurfaceItem {
       Object.values(rec.hostBoundByComponentId).map((ident) => [ident.bindingName, ident]),
     );
     const bindingErrors: ReportError[] = [];
+    const recordedBindings = new Map<string, ReportBindingRecord>();
     for (const [name, binding] of Object.entries(rec.bindings)) {
-      const error = checkRecordedBinding(bounded, name, binding, ownerByBinding.get(name));
-      if (error) bindingErrors.push(error);
+      const admittedBinding = admitRecordedBinding(bounded, name, binding, ownerByBinding.get(name));
+      if (admittedBinding.ok) recordedBindings.set(name, admittedBinding.binding);
+      else bindingErrors.push(admittedBinding.error);
     }
     if (bindingErrors.length > 0) return { ok: false, errors: bindingErrors };
 
-    const recordedBindings = new Map(Object.entries(rec.bindings));
     const recordedIdentities = new Map(Object.entries(rec.hostBoundByComponentId));
     const admitted = readmitCommittedState(bounded, {
       components: rec.components,
@@ -892,10 +880,6 @@ export class HostSurfaceItem {
         errors: admitted.errors,
       };
     }
-    const badEvidence = findUncommittableEvidence(admitted.bindings);
-    if (badEvidence !== null) {
-      return { ok: false, code: badEvidence.code, currentRev: this.#rev, errors: [badEvidence] };
-    }
 
     const nextRetired = new Set(this.#retiredHostBoundIds);
     for (const prevId of this.#hostBoundByComponentId.keys()) {
@@ -1087,16 +1071,17 @@ export class HostSurfaceItem {
       bindingName: liveIdentity.bindingName,
     });
     const nextDigest = snapshotDigest(snapshot);
-    const nextEvidence = nextStatus === "ready" ? [...adapter.extractEvidence(snapshot)] : [];
-    const badEvidence = findInvalidEvidence(nextEvidence, "");
-    if (badEvidence !== null) {
+    const rows = nextStatus === "ready" ? adapter.extractEvidence(snapshot) : [];
+    const extracted = projectEvidence(rows, "");
+    if (!extracted.ok) {
       return this.#staleRetry(resumedRev, liveIdentity.bindingName) ?? {
         ok: false,
         code: "snapshot_invalid",
         currentRev: this.#rev,
-        message: `Retry evidence at ${badEvidence.pointer || "/"} ${badEvidence.problem}`,
+        message: `Retry evidence at ${extracted.pointer || "/"} ${extracted.problem}`,
       };
     }
+    const nextEvidence = extracted.value;
 
     const updatedBinding: ReportBindingRecord = {
       ...liveBinding,

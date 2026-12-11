@@ -151,6 +151,11 @@ export interface PriorReportSurfaceState {
   readonly retiredHostBoundIds: ReadonlySet<string>;
 }
 
+/** Result of `ReportAdmitOptions.projectEvidence`. */
+export type EvidenceProjectionResult =
+  | { readonly ok: true; readonly value: readonly EvidenceNumber[] }
+  | { readonly ok: false; readonly error: string };
+
 export interface ReportAdmitOptions {
   readonly defaultCatalogId: string;
   readonly catalogs: ReadonlyMap<string, RegisteredCatalog>;
@@ -162,6 +167,11 @@ export interface ReportAdmitOptions {
   readonly trustedSources?: ReadonlySet<string>;
   /** Forwarded to profile admission; see `AdmitOptions.projectSnapshot`. */
   readonly projectSnapshot?: (snapshotRoot: unknown) => SnapshotProjectionResult;
+  /**
+   * Maps the evidence extracted for a new ready binding to the rows admission checks numbers
+   * against and stores, or rejects the binding (`snapshot_invalid`). Omitted: a copy of the rows.
+   */
+  readonly projectEvidence?: (evidence: readonly EvidenceNumber[]) => EvidenceProjectionResult;
   readonly checkText?: CheckTextHook;
   /** Optional custom number comparator hook; defaults to the generic comparator. */
   readonly numberComparator?: NumberCheckHook;
@@ -185,7 +195,10 @@ export type ReportAdmitResult =
   | { readonly ok: false; readonly errors: ReportError[] };
 
 export interface HostItemConfig
-  extends Omit<ReportAdmitOptions, "prior" | "turnQuota" | "quotaMode" | "projectSnapshot"> {
+  extends Omit<
+    ReportAdmitOptions,
+    "prior" | "turnQuota" | "quotaMode" | "projectSnapshot" | "projectEvidence"
+  > {
   readonly itemId: string;
   readonly standardCatalogId?: string;
 }

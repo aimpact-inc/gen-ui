@@ -25,6 +25,8 @@ import {
 } from "./filter-select.ts";
 import type {
   BlockStatus,
+  EvidenceNumber,
+  EvidenceProjectionResult,
   ReportAdmitOptions,
   ReportAdmitResult,
   ReportBindingRecord,
@@ -329,7 +331,26 @@ export function admitReportSubmission(
         componentId: compId,
         bindingName: ident.bindingName,
       });
-      const evidence = status === "ready" ? [...adapter.extractEvidence(coreRec.snapshotRoot)] : [];
+      let evidence: readonly EvidenceNumber[] = [];
+      if (status === "ready") {
+        const rows = adapter.extractEvidence(coreRec.snapshotRoot);
+        const projected: EvidenceProjectionResult = options.projectEvidence
+          ? options.projectEvidence(rows)
+          : { ok: true, value: [...rows] };
+        if (!projected.ok) {
+          return {
+            ok: false,
+            errors: [
+              {
+                code: "snapshot_invalid",
+                pointer: `/bindings/${ident.bindingName}`,
+                message: `Binding "${ident.bindingName}" evidence ${projected.error}`,
+              },
+            ],
+          };
+        }
+        evidence = projected.value;
+      }
       const record: ReportBindingRecord = {
         ...coreRec,
         status,
