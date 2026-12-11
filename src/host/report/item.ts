@@ -125,15 +125,26 @@ const IDENTITY_KEYS: readonly (keyof HostBoundIdentity)[] = ["component", "catal
  */
 const MAX_PERSISTED_DEPTH = 64;
 
-/** Pointer of the first container nested deeper than `MAX_PERSISTED_DEPTH`, or `null`. */
-function findTooDeep(root: unknown, rootPointer: string): string | null {
+type Unpersistable = { readonly pointer: string; readonly problem: string };
+
+/**
+ * First member the Host cannot persist unchanged: a container nested deeper than
+ * `MAX_PERSISTED_DEPTH`, or a non-finite number, which `JSON.parse` yields for `1e400` and
+ * `JSON.stringify` writes back as `null`.
+ */
+function findUnpersistable(root: unknown, rootPointer: string): Unpersistable | null {
   const stack: { readonly value: unknown; readonly pointer: string; readonly depth: number }[] = [
     { value: root, pointer: rootPointer, depth: 1 },
   ];
   while (stack.length > 0) {
     const { value, pointer, depth } = stack.pop()!;
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      return { pointer, problem: "must be a finite number" };
+    }
     if (value === null || typeof value !== "object") continue;
-    if (depth > MAX_PERSISTED_DEPTH) return pointer;
+    if (depth > MAX_PERSISTED_DEPTH) {
+      return { pointer, problem: `nests deeper than ${MAX_PERSISTED_DEPTH} levels` };
+    }
     for (const [key, child] of Object.entries(value)) {
       stack.push({ value: child, pointer: joinPointer(pointer, key), depth: depth + 1 });
     }
@@ -141,23 +152,25 @@ function findTooDeep(root: unknown, rootPointer: string): string | null {
   return null;
 }
 
-function tooDeepError(code: "schema_invalid" | "snapshot_invalid", pointer: string): ReportError {
-  return { code, pointer, message: `${pointer} nests deeper than ${MAX_PERSISTED_DEPTH} levels` };
+function unpersistableError(
+  code: "schema_invalid" | "snapshot_invalid",
+  found: Unpersistable,
+): ReportError {
+  return { code, pointer: found.pointer, message: `${found.pointer || "/"} ${found.problem}` };
 }
 
 /**
- * Bounds every snapshot validator by `MAX_PERSISTED_DEPTH`. Admission (create, edit) and retry
- * validate a snapshot before hashing or cloning it, so a too-deep one fails as `snapshot_invalid`.
+ * Holds every snapshot validator to `findUnpersistable`. Admission (create, edit) and retry
+ * validate a snapshot before hashing or cloning it, so such a snapshot fails as `snapshot_invalid`.
  */
-function withSnapshotDepthBound(config: HostItemConfig): HostItemConfig {
+function withPersistableSnapshots(config: HostItemConfig): HostItemConfig {
   const adapters = new Map<string, DomainComponentAdapter>();
   for (const [key, adapter] of config.adapters) {
     adapters.set(key, {
       validateSnapshot: (raw) => {
-        const at = findTooDeep(raw, "");
-        if (at === null) return adapter.validateSnapshot(raw);
-        const error = `Snapshot ${at || "/"} nests deeper than ${MAX_PERSISTED_DEPTH} levels`;
-        return { ok: false, error };
+        const found = findUnpersistable(raw, "");
+        if (found === null) return adapter.validateSnapshot(raw);
+        return { ok: false, error: `Snapshot ${found.pointer || "/"} ${found.problem}` };
       },
       deriveStatus: (snapshot, context) => adapter.deriveStatus(snapshot, context),
       extractEvidence: (snapshot) => adapter.extractEvidence(snapshot),
@@ -347,8 +360,8 @@ function checkRecordedBinding(
   owner: HostBoundIdentity | undefined,
 ): ReportError | null {
   const pointer = joinPointer("/bindings", name);
-  const tooDeep = findTooDeep(binding.snapshotRoot, joinPointer(pointer, "snapshotRoot"));
-  if (tooDeep !== null) return tooDeepError("snapshot_invalid", tooDeep);
+  const unpersistable = findUnpersistable(binding.snapshotRoot, joinPointer(pointer, "snapshotRoot"));
+  if (unpersistable !== null) return unpersistableError("snapshot_invalid", unpersistable);
   if (binding.digest !== snapshotDigest(binding.snapshotRoot)) {
     return {
       code: "snapshot_invalid",
@@ -458,9 +471,9 @@ export class HostSurfaceItem {
       readonly turnQuota?: TurnQuotaTracker;
     } = {},
   ): { readonly ok: true; readonly item: HostSurfaceItem } | { readonly ok: false; readonly errors: ReportError[] } {
-    const uiTooDeep = findTooDeep(options.uiInitial ?? {}, "/uiInitial");
-    if (uiTooDeep !== null) return { ok: false, errors: [tooDeepError("schema_invalid", uiTooDeep)] };
-    const bounded = withSnapshotDepthBound(config);
+    const badUi = findUnpersistable(options.uiInitial ?? {}, "/uiInitial");
+    if (badUi !== null) return { ok: false, errors: [unpersistableError("schema_invalid", badUi)] };
+    const bounded = withPersistableSnapshots(config);
     const admitted = admitReportSubmission(submission, {
       ...bounded,
       turnQuota: options.turnQuota,
@@ -506,13 +519,13 @@ export class HostSurfaceItem {
     const parsed = parseHostItemRecord(record);
     if (!parsed.ok) return parsed;
     const rec = parsed.record;
-    const uiTooDeep = findTooDeep(rec.uiInitial, "/uiInitial");
-    if (uiTooDeep !== null) return { ok: false, errors: [tooDeepError("schema_invalid", uiTooDeep)] };
+    const badUi = findUnpersistable(rec.uiInitial, "/uiInitial");
+    if (badUi !== null) return { ok: false, errors: [unpersistableError("schema_invalid", badUi)] };
     for (const [index, component] of rec.components.entries()) {
-      const at = findTooDeep(component, joinPointer("/components", index));
-      if (at !== null) return { ok: false, errors: [tooDeepError("schema_invalid", at)] };
+      const found = findUnpersistable(component, joinPointer("/components", index));
+      if (found !== null) return { ok: false, errors: [unpersistableError("schema_invalid", found)] };
     }
-    const bounded = withSnapshotDepthBound(config);
+    const bounded = withPersistableSnapshots(config);
 
     const configErrors: ReportError[] = [];
     const expected = [

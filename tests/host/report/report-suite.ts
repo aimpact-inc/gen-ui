@@ -1367,6 +1367,59 @@ export async function runReportSuite(
     parityLog.push(`retry_snapshot_too_deep=>${deepRetry.code}`);
   });
 
+  await runCase("report.non_finite_numbers_rejected_at_every_persist_point", async () => {
+    // JSON.parse yields Infinity for 1e400 and JSON.stringify writes it back as null, so create,
+    // retry and restore all reject a non-finite number instead of committing a value record() loses.
+    const submission = {
+      components: [
+        { id: "root", component: "Column", children: ["bazi_blk"] },
+        { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/panel" } },
+      ],
+      bindings: { panel: { ref: "bazi-case-0" } },
+    };
+    const nonFiniteSelection = () => ({ ...fixtures.baziSelection, interactions: JSON.parse("-1e400") as number });
+    const failedConfig = () => makeConfig("r_nonfinite", "report", { statusOverrides: new Map([["bazi_blk", "failed"]]) });
+    const config = failedConfig();
+    const created = HostSurfaceItem.create(config, submission);
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    const stored = JSON.stringify(created.item.record());
+
+    const createUi = HostSurfaceItem.create(failedConfig(), submission, { uiInitial: { limit: JSON.parse("1e400") as number } });
+    const createSnapshot = HostSurfaceItem.create(
+      makeConfig("r_nonfinite", "report", {
+        resolver: () => ({ ok: true, snapshotRoot: nonFiniteSelection(), sourceId: "engine:iching-bazi-v0.9" }),
+      }),
+      submission,
+    );
+    const restoreUi = HostSurfaceItem.restore(config, JSON.parse(stored.replace(`"uiInitial":{}`, `"uiInitial":{"limit":1e400}`)));
+    const snapshotRecord = JSON.parse(stored);
+    snapshotRecord.bindings.panel.snapshotRoot = nonFiniteSelection();
+    snapshotRecord.bindings.panel.digest = snapshotDigest(snapshotRecord.bindings.panel.snapshotRoot);
+    snapshotRecord.bindings.panel.attempts.at(-1).digest = snapshotRecord.bindings.panel.digest;
+    const restoreSnapshot = HostSurfaceItem.restore(config, snapshotRecord);
+    const rejected = [
+      ["create_ui_non_finite", createUi, "schema_invalid", "/uiInitial/limit"],
+      ["create_snapshot_non_finite", createSnapshot, "snapshot_invalid", "/bindings/panel"],
+      ["restore_ui_non_finite", restoreUi, "schema_invalid", "/uiInitial/limit"],
+      ["restore_snapshot_non_finite", restoreSnapshot, "snapshot_invalid", "/bindings/panel/snapshotRoot/interactions"],
+    ] as const;
+    for (const [label, res, code, pointer] of rejected) {
+      assertHasErrorCode(res, code, label, parityLog);
+      assert(
+        !res.ok && res.errors.some((e) => e.code === code && e.pointer === pointer),
+        `${label}: expected ${code}@${pointer}, got ${JSON.stringify(res).slice(0, 300)}`,
+      );
+    }
+    const retry = await created.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: nonFiniteSelection(),
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(!retry.ok && retry.code === "snapshot_invalid", `Expected snapshot_invalid retry, got ${JSON.stringify(retry)}`);
+    assertEqual(JSON.stringify(created.item.record()), stored, "rejected non-finite retry commits nothing");
+    parityLog.push(`retry_snapshot_non_finite=>${retry.code}`);
+  });
+
   await runCase("report.restore_fails_closed", () => {
     const config = makeConfig("r_restore_neg", "report");
     const created = HostSurfaceItem.create(config, {
