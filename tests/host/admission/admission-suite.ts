@@ -1510,10 +1510,23 @@ export async function runAdmissionSuite(
     // Profile predicates classify the conjunction of a split prop: an untyped fragment
     // (`minLength` here) keeps the shape another fragment declares; a typed one must have it too.
     const DB = { $ref: "common_types.json#/$defs/DataBinding" };
+    const VW = {
+      type: "object",
+      properties: { filter: { type: "string" }, in: { type: "array", items: { type: "string" } } },
+      required: ["filter", "in"],
+      additionalProperties: false,
+    };
     const profileSplit = (prop: string, own: JsonSchema, hostBound: boolean, textFormat: boolean, frag: JsonSchema = { minLength: 1 }) =>
       registerCatalog({
         catalogId: "test/split-profile/v1",
         protocolVersion: "1.0",
+        $defs: {
+          Flag: { type: "boolean" },
+          Tone: { type: "string", enum: ["a", "b"] },
+          Ids: { type: "array", items: { type: "string" } },
+          Label: { type: "string" },
+          VW: VW as unknown as JsonSchema,
+        },
         components: {
           C: {
             type: "object",
@@ -1533,12 +1546,7 @@ export async function runAdmissionSuite(
       ["split_dynamic_string_markdown", "body", { $ref: "common_types.json#/$defs/DynamicString" }, false, true],
       ["split_host_bound_markdown", "body", { type: "string" }, true, true],
       ["split_host_bound_required_data_binding", "data", DB, true, false],
-      ["split_host_bound_visible_when", "visibleWhen", {
-        type: "object",
-        properties: { filter: { type: "string" }, in: { type: "array", items: { type: "string" } } },
-        required: ["filter", "in"],
-        additionalProperties: false,
-      }, true, false],
+      ["split_host_bound_visible_when", "visibleWhen", VW, true, false],
       ["split_host_bound_aux_boolean", "flag", { type: "boolean" }, true, false],
       ["split_host_bound_aux_string_enum", "tone", { type: "string", enum: ["a", "b"] }, true, false],
       ["split_host_bound_aux_identifier_array", "ids", { type: "array", items: { type: "string" } }, true, false],
@@ -1554,6 +1562,31 @@ export async function runAdmissionSuite(
       parityLog,
       "/components/C/metadata/extensions/com_aimpact_genui/textFormat/body",
     );
+    // A shape predicate reads a `$ref` target, so the siblings of that `$ref` are checked too:
+    // an authored `allOf` and a numeric or function schema stay rejected on a Host-bound prop.
+    const ref = (name: string) => ({ $ref: `#/$defs/${name}` });
+    const extraAllOf = { allOf: [{ maxLength: 20 }] };
+    for (const [label, prop, own, code] of [
+      ["split_host_bound_allof_boolean", "flag", { ...ref("Flag"), ...extraAllOf }, "registration_prop_type"],
+      ["split_host_bound_allof_string_enum", "tone", { ...ref("Tone"), ...extraAllOf }, "registration_prop_type"],
+      ["split_host_bound_allof_identifier_array", "ids", { ...ref("Ids"), ...extraAllOf }, "registration_prop_type"],
+      ["split_host_bound_allof_plain_string", "label", { ...ref("Label"), ...extraAllOf }, "registration_prop_type"],
+      ["split_host_bound_allof_visible_when", "visibleWhen", { ...ref("VW"), ...extraAllOf }, "registration_prop_type"],
+      ["split_host_bound_allof_data_binding", "data", { ...DB, ...extraAllOf }, "registration_data_prop"],
+      ["split_host_bound_ref_sibling_number", "label", { ...ref("Label"), type: "number" }, "registration_numeric_prop"],
+      ["split_host_bound_ref_sibling_integer", "label", { ...ref("Label"), type: "integer" }, "registration_numeric_prop"],
+      ["split_host_bound_ref_sibling_numeric_enum", "label", { ...ref("Label"), enum: [1] }, "registration_numeric_prop"],
+      ["split_host_bound_ref_sibling_numeric_const", "label", { ...ref("Label"), const: 1 }, "registration_numeric_prop"],
+      ["split_host_bound_ref_sibling_call", "label", { ...ref("Label"), properties: { "@call": { type: "string" } } }, "registration_numeric_prop"],
+    ] as const) {
+      assertHasErrorCode(
+        profileSplit(prop, own as unknown as JsonSchema, true, false),
+        code,
+        label,
+        parityLog,
+        `/components/C/properties/${prop}`,
+      );
+    }
   });
 
   // ---------------------------------------------------------------------------

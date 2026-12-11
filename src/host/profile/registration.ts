@@ -135,7 +135,7 @@ function containsNumericOrFunctionSchema(
   if (schema.$ref !== undefined) {
     if (NUMERIC_OR_FUNCTION_REFS.has(schema.$ref)) return true;
     const target = resolveSchemaRef(schema.$ref, catalog);
-    return target ? containsNumericOrFunctionSchema(target, catalog, seen) : false;
+    if (target && containsNumericOrFunctionSchema(target, catalog, seen)) return true;
   }
   const types = Array.isArray(schema.type) ? schema.type : schema.type ? [schema.type] : [];
   if (types.includes("number") || types.includes("integer")) return true;
@@ -205,6 +205,19 @@ function isStringTextPropSchema(
     return target ? isStringTextPropSchema(target, catalog) : false;
   }
   return propSchema.type === "string" && propSchema.enum === undefined && propSchema.const === undefined;
+}
+
+// The shape predicates read a `$ref` node's target and skip its siblings, so an authored `allOf`
+// beside a `$ref`, or on any target the chain follows, is found here before shape matching.
+function refChainHasAllOf(schema: JsonSchema, catalog: CatalogDefinition): boolean {
+  const seen = new Set<JsonSchema>();
+  let current: JsonSchema | null = schema;
+  while (current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (current.allOf !== undefined) return true;
+    current = typeof current.$ref === "string" ? resolveSchemaRef(current.$ref, catalog) : null;
+  }
+  return false;
 }
 
 // Keywords that set a schema's JSON type or value set. A fragment without any of them only
@@ -569,6 +582,8 @@ function validateComponentProfileRegistration(
     const dataPropFragments = ownGet(props, decl.dataProp);
     if (
       !dataPropFragments ||
+      dataPropFragments.some((fragment) =>
+        refChainHasAllOf(fragment, catalog) || containsNumericOrFunctionSchema(fragment, catalog)) ||
       !conjunctionHas(dataPropFragments, (fragment) => isExactDataBindingSchema(fragment, catalog))
     ) {
       errors.push({
@@ -605,7 +620,10 @@ function validateComponentProfileRegistration(
         });
         continue;
       }
-      if (!conjunctionHas(fragments, (fragment) => isAllowedAuxiliaryPropForHostBound(propName, fragment, catalog))) {
+      if (
+        fragments.some((fragment) => refChainHasAllOf(fragment, catalog)) ||
+        !conjunctionHas(fragments, (fragment) => isAllowedAuxiliaryPropForHostBound(propName, fragment, catalog))
+      ) {
         errors.push({
           code: "registration_prop_type",
           pointer: propPtr,
