@@ -1,5 +1,6 @@
 import {
   isPlainObject,
+  joinPointer,
   snapshotDigest,
   unescapePointerToken,
   type ComponentInstance,
@@ -19,9 +20,13 @@ import {
 import { admitReportSubmission } from "./admit.ts";
 import { collectMountedComponentIds } from "./citations.ts";
 import type {
+  BlockAttemptRecord,
   EditResult,
+  EvidenceNumber,
+  EvidenceUnit,
   HostItemConfig,
   HostItemRecord,
+  Presentation,
   PriorReportSurfaceState,
   ReportBindingRecord,
   ReportError,
@@ -67,6 +72,178 @@ function cloneBindingRecord(rec: ReportBindingRecord): ReportBindingRecord {
     attempts: rec.attempts.map((a) => ({ ...a })),
     evidence: rec.evidence.map((e) => ({ ...e })),
   };
+}
+
+const PRESENTATIONS: Readonly<Record<Presentation, true>> = { card: true, report: true };
+const BLOCK_STATUSES: Readonly<Record<BlockStatus, true>> = {
+  ready: true,
+  partial: true,
+  empty: true,
+  degraded: true,
+  failed: true,
+};
+const EVIDENCE_UNITS: Readonly<Record<EvidenceUnit, true>> = { plain: true, percent: true, ratio: true };
+
+const RECORD_KEYS: readonly (keyof HostItemRecord)[] = [
+  "recordVersion",
+  "itemId",
+  "presentation",
+  "defaultCatalogId",
+  "rev",
+  "editsUsed",
+  "turnsOpened",
+  "modelCalls",
+  "components",
+  "bindings",
+  "hostBoundByComponentId",
+  "retiredHostBoundIds",
+  "statusByComponentId",
+  "uiInitial",
+];
+const BINDING_KEYS: readonly (keyof ReportBindingRecord)[] = [
+  "bindingName",
+  "componentType",
+  "catalogId",
+  "sourceId",
+  "snapshotRoot",
+  "digest",
+  "status",
+  "attempts",
+  "evidence",
+];
+const ATTEMPT_KEYS: readonly (keyof BlockAttemptRecord)[] = ["attemptId", "status"];
+const ATTEMPT_OPTIONAL_KEYS: readonly (keyof BlockAttemptRecord)[] = ["digest", "failureCode"];
+const EVIDENCE_KEYS: readonly (keyof EvidenceNumber)[] = ["value", "unit"];
+const IDENTITY_KEYS: readonly (keyof HostBoundIdentity)[] = ["component", "catalogId", "bindingName"];
+
+/** Closed `recordVersion: 1` shape check; every failure is `schema_invalid` at the offending pointer. */
+function parseHostItemRecord(
+  raw: unknown,
+): { readonly ok: true; readonly record: HostItemRecord } | { readonly ok: false; readonly errors: ReportError[] } {
+  const errors: ReportError[] = [];
+  const fail = (pointer: string, message: string): void => {
+    errors.push({ code: "schema_invalid", pointer, message: `HostItemRecord ${pointer || "/"} ${message}` });
+  };
+  const closedObject = (
+    value: unknown,
+    pointer: string,
+    required: readonly string[],
+    optional: readonly string[] = [],
+  ): value is Record<string, unknown> => {
+    if (!isPlainObject(value)) {
+      fail(pointer, "must be an object");
+      return false;
+    }
+    const before = errors.length;
+    for (const key of required) {
+      if (!Object.hasOwn(value, key)) fail(joinPointer(pointer, key), "is required");
+    }
+    for (const key of Object.keys(value)) {
+      if (!required.includes(key) && !optional.includes(key)) {
+        fail(joinPointer(pointer, key), "is not a recordVersion 1 member");
+      }
+    }
+    return errors.length === before;
+  };
+  const string = (value: unknown, pointer: string): void => {
+    if (typeof value !== "string") fail(pointer, "must be a string");
+  };
+  const integer = (value: unknown, pointer: string, min: number): void => {
+    if (!Number.isSafeInteger(value) || (value as number) < min) {
+      fail(pointer, `must be an integer >= ${min}`);
+    }
+  };
+  const member = (value: unknown, pointer: string, allowed: Readonly<Record<string, true>>): void => {
+    if (typeof value !== "string" || !Object.hasOwn(allowed, value)) {
+      fail(pointer, `must be one of ${Object.keys(allowed).join(", ")}`);
+    }
+  };
+  const eachEntry = (
+    value: unknown,
+    pointer: string,
+    visit: (entry: unknown, entryPointer: string, key: string) => void,
+  ): void => {
+    if (!isPlainObject(value)) {
+      fail(pointer, "must be an object");
+      return;
+    }
+    for (const key of Object.keys(value)) visit(value[key], joinPointer(pointer, key), key);
+  };
+  const eachItem = (
+    value: unknown,
+    pointer: string,
+    visit: (entry: unknown, entryPointer: string, index: number, all: readonly unknown[]) => void,
+  ): void => {
+    if (!Array.isArray(value)) {
+      fail(pointer, "must be an array");
+      return;
+    }
+    value.forEach((entry, index) => visit(entry, joinPointer(pointer, index), index, value));
+  };
+
+  if (!closedObject(raw, "", RECORD_KEYS)) return { ok: false, errors };
+  if (raw.recordVersion !== 1) fail("/recordVersion", "must be 1");
+  string(raw.itemId, "/itemId");
+  member(raw.presentation, "/presentation", PRESENTATIONS);
+  string(raw.defaultCatalogId, "/defaultCatalogId");
+  integer(raw.rev, "/rev", 1);
+  integer(raw.editsUsed, "/editsUsed", 0);
+  integer(raw.turnsOpened, "/turnsOpened", 0);
+  integer(raw.modelCalls, "/modelCalls", 0);
+  eachItem(raw.components, "/components", (component, pointer) => {
+    if (!isPlainObject(component)) fail(pointer, "must be an object");
+  });
+  eachEntry(raw.bindings, "/bindings", (binding, pointer, name) => {
+    if (!closedObject(binding, pointer, BINDING_KEYS)) return;
+    if (binding.bindingName !== name) fail(joinPointer(pointer, "bindingName"), "must equal its key");
+    for (const key of ["componentType", "catalogId", "sourceId", "digest"] as const) {
+      string(binding[key], joinPointer(pointer, key));
+    }
+    if (binding.snapshotRoot === undefined) fail(joinPointer(pointer, "snapshotRoot"), "must be JSON");
+    member(binding.status, joinPointer(pointer, "status"), BLOCK_STATUSES);
+    eachItem(binding.attempts, joinPointer(pointer, "attempts"), (attempt, attemptPointer) => {
+      if (!closedObject(attempt, attemptPointer, ATTEMPT_KEYS, ATTEMPT_OPTIONAL_KEYS)) return;
+      string(attempt.attemptId, joinPointer(attemptPointer, "attemptId"));
+      member(attempt.status, joinPointer(attemptPointer, "status"), BLOCK_STATUSES);
+      for (const key of ATTEMPT_OPTIONAL_KEYS) {
+        if (Object.hasOwn(attempt, key)) string(attempt[key], joinPointer(attemptPointer, key));
+      }
+    });
+    eachItem(binding.evidence, joinPointer(pointer, "evidence"), (evidence, evidencePointer) => {
+      if (!closedObject(evidence, evidencePointer, EVIDENCE_KEYS)) return;
+      if (typeof evidence.value !== "number" || !Number.isFinite(evidence.value)) {
+        fail(joinPointer(evidencePointer, "value"), "must be a finite number");
+      }
+      member(evidence.unit, joinPointer(evidencePointer, "unit"), EVIDENCE_UNITS);
+    });
+  });
+  eachEntry(raw.hostBoundByComponentId, "/hostBoundByComponentId", (identity, pointer) => {
+    if (!closedObject(identity, pointer, IDENTITY_KEYS)) return;
+    for (const key of IDENTITY_KEYS) string(identity[key], joinPointer(pointer, key));
+  });
+  eachItem(raw.retiredHostBoundIds, "/retiredHostBoundIds", (id, pointer, index, all) => {
+    if (typeof id !== "string") {
+      fail(pointer, "must be a string");
+    } else if (index > 0 && !((all[index - 1] as string) < id)) {
+      fail(pointer, "must be sorted ascending without duplicates");
+    }
+  });
+  eachEntry(raw.statusByComponentId, "/statusByComponentId", (status, pointer) => {
+    member(status, pointer, BLOCK_STATUSES);
+  });
+  if (!isPlainObject(raw.uiInitial)) fail("/uiInitial", "must be an object");
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, record: raw as unknown as HostItemRecord };
+}
+
+function sameIdentity(a: HostBoundIdentity | undefined, b: HostBoundIdentity): boolean {
+  return (
+    a !== undefined &&
+    a.component === b.component &&
+    a.catalogId === b.catalogId &&
+    a.bindingName === b.bindingName
+  );
 }
 
 function getJsonPointerValue(root: unknown, pointer: string): unknown {
@@ -156,6 +333,121 @@ export class HostSurfaceItem {
     // Quota is charged ONLY once create commits.
     options.turnQuota?.recordCreate(config.policy.presentation, admitted.newBindingCount);
 
+    return { ok: true, item };
+  }
+
+  /**
+   * Rebuilds an item from a `record()` (ADR-068 D7). Fails closed on a record that is not the
+   * `recordVersion: 1` shape, belongs to another item config, carries a digest that does not match
+   * its `snapshotRoot`, or holds components that admission rejects today. Re-admission reuses every
+   * recorded binding as prior state, so no resolver runs and no Turn quota is charged; `rev`,
+   * `editsUsed`, `turnsOpened` and `modelCalls` keep their recorded values.
+   */
+  static restore(
+    config: HostItemConfig,
+    record: unknown,
+  ): { readonly ok: true; readonly item: HostSurfaceItem } | { readonly ok: false; readonly errors: ReportError[] } {
+    const parsed = parseHostItemRecord(record);
+    if (!parsed.ok) return parsed;
+    const rec = parsed.record;
+
+    const configErrors: ReportError[] = [];
+    const expected = [
+      ["itemId", rec.itemId, config.itemId],
+      ["presentation", rec.presentation, config.policy.presentation],
+      ["defaultCatalogId", rec.defaultCatalogId, config.defaultCatalogId],
+    ] as const;
+    for (const [key, recorded, configured] of expected) {
+      if (recorded !== configured) {
+        configErrors.push({
+          code: "schema_invalid",
+          pointer: `/${key}`,
+          message: `Recorded ${key} "${recorded}" does not match the item config ("${configured}")`,
+        });
+      }
+    }
+    if (configErrors.length > 0) return { ok: false, errors: configErrors };
+
+    const digestErrors: ReportError[] = [];
+    for (const [name, binding] of Object.entries(rec.bindings)) {
+      if (binding.digest !== snapshotDigest(binding.snapshotRoot)) {
+        digestErrors.push({
+          code: "snapshot_invalid",
+          pointer: joinPointer(joinPointer("/bindings", name), "digest"),
+          message: `Binding "${name}" digest does not match its recorded snapshotRoot`,
+        });
+      }
+    }
+    if (digestErrors.length > 0) return { ok: false, errors: digestErrors };
+
+    const recordedBindings = new Map(Object.entries(rec.bindings));
+    const recordedIdentities = new Map(Object.entries(rec.hostBoundByComponentId));
+    const admitted = admitReportSubmission(
+      { components: rec.components, bindings: {} },
+      {
+        ...config,
+        resolver: undefined,
+        prior: {
+          components: rec.components,
+          bindings: recordedBindings,
+          hostBoundIdentities: recordedIdentities,
+          retiredHostBoundIds: new Set(rec.retiredHostBoundIds),
+        },
+      },
+    );
+    if (!admitted.ok) return admitted;
+
+    // Admission drops unreferenced bindings and re-derives identities and statuses; a record whose
+    // stored projections differ from that result is inconsistent and is rejected, not repaired.
+    const projectionMismatch = (pointer: string, message: string) => ({
+      ok: false as const,
+      errors: [{ code: "schema_invalid" as const, pointer, message }],
+    });
+    if (
+      admitted.hostBoundByComponentId.size !== recordedIdentities.size ||
+      Array.from(admitted.hostBoundByComponentId).some(
+        ([id, ident]) => !sameIdentity(recordedIdentities.get(id), ident),
+      )
+    ) {
+      return projectionMismatch(
+        "/hostBoundByComponentId",
+        "Recorded Host-bound identities do not match the admitted components",
+      );
+    }
+    if (admitted.bindings.size !== recordedBindings.size) {
+      return projectionMismatch("/bindings", "Record holds bindings that no Host-bound component references");
+    }
+    const recordedStatusIds = Object.keys(rec.statusByComponentId);
+    const admittedStatusIds = Object.keys(admitted.statusByComponentId);
+    if (
+      recordedStatusIds.length !== admittedStatusIds.length ||
+      admittedStatusIds.some(
+        (id) =>
+          !Object.hasOwn(rec.statusByComponentId, id) ||
+          rec.statusByComponentId[id] !== admitted.statusByComponentId[id],
+      )
+    ) {
+      return projectionMismatch(
+        "/statusByComponentId",
+        "Recorded block statuses do not match the recorded binding statuses",
+      );
+    }
+
+    const item = new HostSurfaceItem(config);
+    item.#rev = rec.rev;
+    item.#editsUsed = rec.editsUsed;
+    item.#turnsOpened = rec.turnsOpened;
+    item.#modelCalls = rec.modelCalls;
+    item.#components = cloneJson([...admitted.components]);
+    item.#bindings = new Map(
+      Array.from(admitted.bindings.entries()).map(([k, v]) => [k, cloneBindingRecord(v)]),
+    );
+    item.#hostBoundByComponentId = new Map(
+      Array.from(admitted.hostBoundByComponentId.entries()).map(([k, v]) => [k, { ...v }]),
+    );
+    item.#retiredHostBoundIds = new Set(rec.retiredHostBoundIds);
+    item.#statusByComponentId = copyStatusMap(admitted.statusByComponentId);
+    item.#uiInitial = cloneJson(rec.uiInitial);
     return { ok: true, item };
   }
 

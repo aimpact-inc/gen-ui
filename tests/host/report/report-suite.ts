@@ -1087,6 +1087,181 @@ export async function runReportSuite(
     assertHasErrorCode(reuseId, "identity_immutable", "reused_host_bound_id_rejected", parityLog);
   });
 
+  await runCase("report.record_restore_round_trip_edit_and_retry", async () => {
+    const resolveCounter = { calls: 0 };
+    const config = makeConfig("r_restore", "report", {
+      statusOverrides: new Map([["kpi_blk", "failed"]]),
+      resolveCounter,
+    });
+    const created = HostSurfaceItem.create(
+      config,
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] },
+          { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } },
+          { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" }, bazi_b: { ref: "bazi-case-0" } },
+      },
+      { uiInitial: { theme: "dark" } },
+    );
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    const original = created.item;
+    // Deleting bazi_blk retires its id, so the record carries a non-empty retired list.
+    const delEdit = original.edit({
+      baseRev: 1,
+      submission: {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk", "nar1"] },
+          { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } },
+          { id: "nar1", component: "Narrative", text: "Figures pending refresh." },
+        ],
+        bindings: {},
+      },
+    });
+    assert(delEdit.ok && delEdit.rev === 2, `Delete edit failed: ${JSON.stringify(delEdit)}`);
+
+    const stored = JSON.stringify(original.record());
+    const parsed = JSON.parse(stored) as ReturnType<HostSurfaceItem["record"]>;
+    assertEqual(JSON.stringify(parsed), stored, "record survives a JSON round trip unchanged");
+    assertEqual(canonicalJson(parsed.retiredHostBoundIds), canonicalJson(["bazi_blk"]), "record lists retired ids");
+
+    const callsBeforeRestore = resolveCounter.calls;
+    const restoredResult = HostSurfaceItem.restore(config, parsed);
+    assert(restoredResult.ok, `Restore failed: ${JSON.stringify(restoredResult)}`);
+    const restored = restoredResult.item;
+    assertEqual(resolveCounter.calls, callsBeforeRestore, "restore calls no resolver");
+    assertEqual(JSON.stringify(restored.record()), stored, "restored item records the same state");
+
+    const supported = new Set(["aimpact-inc/gen-ui/standard/v1", "aimpact-inc/fin-ui/v1", "astrozi-ai/bazi-ui/v1"]);
+    assertEqual(
+      JSON.stringify(restored.readForRenderer(supported)),
+      JSON.stringify(original.readForRenderer(supported)),
+      "restored readForRenderer matches the original",
+    );
+    assertEqual(
+      JSON.stringify(restored.summaryEnvelope()),
+      JSON.stringify(original.summaryEnvelope()),
+      "restored summaryEnvelope matches the original",
+    );
+
+    const staleEdit = restored.edit({ baseRev: 1, submission: { components: parsed.components, bindings: {} } });
+    assertHasErrorCode(staleEdit, "stale_base_rev", "restored_stale_base_rev", parityLog);
+    assertEqual(staleEdit.ok ? -1 : staleEdit.currentRev, 2, "stale edit after restore reports the recorded rev");
+
+    const recordedRevEdit = restored.edit({ baseRev: 2, submission: { components: parsed.components, bindings: {} } });
+    assert(recordedRevEdit.ok && recordedRevEdit.rev === 3, `Edit at recorded rev failed: ${JSON.stringify(recordedRevEdit)}`);
+
+    const retry = await restored.retryBlock("kpi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(retry.ok && retry.rev === 4 && retry.attemptId === "a2" && retry.status === "ready", `Retry after restore failed: ${JSON.stringify(retry)}`);
+    const afterRetry = restored.record();
+    assertEqual(resolveCounter.calls, callsBeforeRestore, "edit and retry after restore call no resolver");
+    assertEqual(afterRetry.editsUsed, parsed.editsUsed + 1, "only the edit charges editsUsed");
+    assertEqual(afterRetry.turnsOpened, parsed.turnsOpened, "restore and retry open no Turn");
+    assertEqual(afterRetry.modelCalls, parsed.modelCalls, "restore and retry call no model");
+  });
+
+  await runCase("report.restore_fails_closed", () => {
+    const config = makeConfig("r_restore_neg", "report");
+    const created = HostSurfaceItem.create(config, {
+      components: [
+        { id: "root", component: "Column", children: ["kpi_blk"] },
+        { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } },
+      ],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    type MutableRecord = Record<string, any>;
+    const fresh = (): MutableRecord => JSON.parse(JSON.stringify(created.item.record())) as MutableRecord;
+
+    const danglingCitation = (): MutableRecord => {
+      const rec = fresh();
+      rec.components[0].children.push("nar_bad");
+      rec.components.push({ id: "nar_bad", component: "Narrative", text: "See block.", citations: ["ghost_blk"] });
+      return rec;
+    };
+    const createWithDangling = HostSurfaceItem.create(makeConfig("r_restore_neg", "report"), {
+      components: danglingCitation().components,
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(!createWithDangling.ok, "create rejects a dangling citation");
+    const admissionError = createWithDangling.errors[0]!;
+
+    const withoutFinUi = new Map([...catalogs].filter(([id]) => id !== "aimpact-inc/fin-ui/v1"));
+    const cases: readonly {
+      readonly label: string;
+      readonly record: MutableRecord;
+      readonly config?: HostItemConfig;
+      readonly code: string;
+      readonly pointer: string;
+    }[] = [
+      { label: "restore_record_version", record: { ...fresh(), recordVersion: 2 }, code: "schema_invalid", pointer: "/recordVersion" },
+      { label: "restore_item_id_mismatch", record: fresh(), config: makeConfig("r_other", "report"), code: "schema_invalid", pointer: "/itemId" },
+      { label: "restore_presentation_mismatch", record: fresh(), config: makeConfig("r_restore_neg", "card"), code: "schema_invalid", pointer: "/presentation" },
+      {
+        label: "restore_digest_mismatch",
+        record: (() => {
+          const rec = fresh();
+          rec.bindings.kpi_b.snapshotRoot.asOf = "2027-01-01";
+          return rec;
+        })(),
+        code: "snapshot_invalid",
+        pointer: "/bindings/kpi_b/digest",
+      },
+      {
+        label: "restore_catalog_not_installed",
+        record: fresh(),
+        config: makeConfig("r_restore_neg", "report", { catalogs: withoutFinUi }),
+        code: "catalog_not_installed",
+        pointer: "/components/1/@catalogId",
+      },
+      { label: "restore_admission_rule", record: danglingCitation(), code: admissionError.code, pointer: admissionError.pointer },
+      {
+        label: "restore_unreferenced_binding",
+        record: (() => {
+          const rec = fresh();
+          rec.bindings.extra_b = { ...rec.bindings.kpi_b, bindingName: "extra_b" };
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: "/bindings",
+      },
+      {
+        label: "restore_identity_mismatch",
+        record: (() => {
+          const rec = fresh();
+          rec.hostBoundByComponentId.ghost_blk = { ...rec.hostBoundByComponentId.kpi_blk, bindingName: "ghost_b" };
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: "/hostBoundByComponentId",
+      },
+      {
+        label: "restore_status_mismatch",
+        record: (() => {
+          const rec = fresh();
+          rec.statusByComponentId.kpi_blk = "failed";
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: "/statusByComponentId",
+      },
+    ];
+    assertEqual(admissionError.code, "citation_invalid", "dangling citation is an admission rule, not a shape error");
+    for (const c of cases) {
+      const res = HostSurfaceItem.restore(c.config ?? config, c.record);
+      assertHasErrorCode(res, c.code, c.label, parityLog);
+      assert(
+        !res.ok && res.errors.some((e) => e.code === c.code && e.pointer === c.pointer),
+        `${c.label}: expected ${c.code}@${c.pointer}, got ${JSON.stringify(res)}`,
+      );
+    }
+  });
+
   await runCase("report.retry_coalescing_and_mid_retry_block_replaced", async () => {
     // 1. Mid-retry deletion/replacement discards retry result (`block_replaced`).
     const raceCreated = HostSurfaceItem.create(
@@ -1784,10 +1959,11 @@ export async function runReportSuite(
     assertEqual(liveItem.record().editsUsed, 1, "reentrant edit must not charge editsUsed");
 
     // Prototype-safe status map for own `"__proto__"` component ID across create, read, and retry.
+    const protoConfig = makeConfig("r_proto", "report", {
+      statusOverrides: new Map([["__proto__", "failed"]]),
+    });
     const protoCreated = HostSurfaceItem.create(
-      makeConfig("r_proto", "report", {
-        statusOverrides: new Map([["__proto__", "failed"]]),
-      }),
+      protoConfig,
       {
         components: [
           { id: "root", component: "Column", children: ["__proto__"] },
@@ -1808,6 +1984,9 @@ export async function runReportSuite(
     assert(Object.hasOwn(protoRecordRoundTrip.statusByComponentId, "__proto__"), "JSON round trip keeps own __proto__ status");
     assert(Object.hasOwn(protoRecordRoundTrip.hostBoundByComponentId, "__proto__"), "JSON round trip keeps own __proto__ identity");
     assertEqual(protoRecord1.statusByComponentId["__proto__"], "failed", "initial __proto__ status is failed");
+    const protoRestored = HostSurfaceItem.restore(protoConfig, protoRecordRoundTrip);
+    assert(protoRestored.ok, `Proto record restore failed: ${JSON.stringify(protoRestored)}`);
+    assertEqual(JSON.stringify(protoRestored.item.record()), JSON.stringify(protoRecord1), "restored __proto__ item records the same state");
 
     const protoRead1 = protoCreated.item.readForRenderer(
       new Set(["aimpact-inc/gen-ui/standard/v1", "aimpact-inc/fin-ui/v1"]),
