@@ -2774,6 +2774,42 @@ export async function runReportSuite(
     );
     assertHasErrorCode(emptyRoot, "filter_empty_container", "filter_empty_root_only_filterbar", parityLog);
 
+    // A root with 140000 references to one filtered leaf: the visibility walk collects child ids
+    // one by one, so create and restore report the empty container instead of throwing.
+    const wideLayout = () => [
+      { id: "root", component: "Column", children: ["flt", ...Array<string>(140000).fill("nar")] },
+      {
+        id: "flt",
+        component: "FilterBar",
+        filterId: "period",
+        label: "Period",
+        defaultValue: "annual",
+        options: [
+          { value: "annual", label: "Annual" },
+          { value: "quarterly", label: "Quarterly" },
+        ],
+      },
+      { id: "nar", component: "Narrative", text: "Annual view.", visibleWhen: { filter: "period", in: ["annual"] } },
+    ];
+    const wideConfig = makeConfig("r_wide_filter", "report");
+    const catching = (run: () => unknown): any => {
+      try {
+        return run();
+      } catch (error) {
+        return { thrown: String(error) };
+      }
+    };
+    const wideCreate = catching(() => HostSurfaceItem.create(wideConfig, { components: wideLayout(), bindings: {} }));
+    assertHasErrorCode(wideCreate, "filter_empty_container", "filter_empty_wide_child_list_create", parityLog);
+    const narrowItem = HostSurfaceItem.create(wideConfig, {
+      components: [{ id: "root", component: "Column", children: ["nar"] }, { id: "nar", component: "Narrative", text: "Annual view." }],
+      bindings: {},
+    });
+    assert(narrowItem.ok, `Create failed: ${JSON.stringify(narrowItem)}`);
+    const wideRecord = { ...JSON.parse(JSON.stringify(narrowItem.item.record())), components: wideLayout() };
+    const wideRestore = catching(() => HostSurfaceItem.restore(wideConfig, JSON.parse(JSON.stringify(wideRecord))));
+    assertHasErrorCode(wideRestore, "filter_empty_container", "filter_empty_wide_child_list_restore", parityLog);
+
     // Container hidden under the same filter as its child stays valid.
     const hiddenContainerValid = admitReportSubmission(
       {
