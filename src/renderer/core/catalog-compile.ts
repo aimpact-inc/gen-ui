@@ -1,3 +1,4 @@
+import { localDefName } from "../../host/admission/pointer.ts";
 import { collectEffectiveProperties } from "../../host/admission/schema-interpreter.ts";
 import type { CatalogDefinition as SchemaCatalog, JsonSchema } from "../../host/admission/types.ts";
 import type { CatalogDefinition } from "../../registry/index.ts";
@@ -217,10 +218,7 @@ function resolveLocalRef(
   defs: Record<string, unknown>,
   seen: ReadonlySet<string>,
 ): { target: unknown; seen: Set<string> } | undefined {
-  const localRef = ref.startsWith("catalog.json#") ? ref.slice("catalog.json".length) : ref;
-  if (!localRef.startsWith("#/$defs/")) return undefined;
-  const defKey = localRef.slice("#/$defs/".length).replaceAll("~1", "/").replaceAll("~0", "~");
-  if (seen.has(defKey)) return undefined;
-  if (!Object.hasOwn(defs, defKey)) return undefined;
+  const defKey = localDefName(ref.startsWith("catalog.json#") ? ref.slice("catalog.json".length) : ref);
+  if (defKey === null || seen.has(defKey) || !Object.hasOwn(defs, defKey)) return undefined;
   return { target: defs[defKey], seen: new Set(seen).add(defKey) };
 }

@@ -28,6 +28,19 @@ export function unescapePointerToken(token: string): string {
   return token.replaceAll("~1", "/").replaceAll("~0", "~");
 }
 
+const LOCAL_DEFS_PREFIX = "#/$defs/";
+const POINTER_TOKEN_RE = /^(?:[^~/]|~[01])*$/;
+
+/**
+ * Decoded `$defs` key named by a local `#/$defs/<token>` reference, or `null` when the
+ * remainder is not exactly one RFC 6901 reference token (an unescaped `/` or a bad `~` escape).
+ */
+export function localDefName(ref: string): string | null {
+  if (!ref.startsWith(LOCAL_DEFS_PREFIX)) return null;
+  const token = ref.slice(LOCAL_DEFS_PREFIX.length);
+  return POINTER_TOKEN_RE.test(token) ? unescapePointerToken(token) : null;
+}
+
 export function joinPointer(base: string, token: string | number): string {
   return `${base}/${escapePointerToken(String(token))}`;
 }

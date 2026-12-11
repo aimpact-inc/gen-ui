@@ -1076,6 +1076,37 @@ export async function runAdmissionSuite(
       );
     }
 
+    // A local `$defs` reference is one RFC 6901 token: the registration guards follow the
+    // decoded key like the validator does, and an unescaped `/` names no key.
+    for (const [label, defKey, ref, propSchemaPtr] of [
+      ["cat_escaped_def_child_under_anyof", "opt/child", "#/$defs/opt~1child", "anyOf/0/$ref"],
+      ["cat_escaped_def_checkrule_alias", "rule/alias", "#/$defs/rule~1alias", "properties/r/$ref"],
+      ["cat_unescaped_slash_def_ref", "opt/child", "#/$defs/opt/child", "$ref"],
+    ] as const) {
+      assertHasErrorCode(
+        registerCatalog({
+          catalogId: `test/${label}/v1`,
+          protocolVersion: "1.0",
+          $defs: {
+            [defKey]: defKey === "rule/alias"
+              ? { type: "object", properties: { r: { $ref: "common_types.json#/$defs/CheckRule" } } }
+              : { anyOf: [{ $ref: "common_types.json#/$defs/Child" }, { type: "null" }] },
+          },
+          components: {
+            Bad: {
+              type: "object",
+              properties: { component: { const: "Bad" }, slot: { $ref: ref } },
+              required: ["component"],
+            },
+          },
+        }),
+        "schema_invalid",
+        label,
+        parityLog,
+        `/components/Bad/properties/slot/${propSchemaPtr}`,
+      );
+    }
+
     // Supported keywords `minimum`, `maximum`, and `format` MUST be actively enforced at runtime.
     const strictKeywordsReg = registerCatalog({
       catalogId: "test/strict-keywords/v1",
@@ -1310,6 +1341,74 @@ export async function runAdmissionSuite(
       !chain6000Res.ok && chain6000Res.errors.some((e) => /depth/i.test(e.message)),
       `6,000-node direct Child chain must fail with a depth error, got ${JSON.stringify(chain6000Res)}`,
     );
+  });
+
+  await runCase("admission.registration.property_split_across_fragments_applies_every_fragment", () => {
+    const child = { $ref: "common_types.json#/$defs/Child" };
+    const splitReg = registerCatalog({
+      catalogId: "test/split-props/v1",
+      protocolVersion: "1.0",
+      $defs: {
+        "slot/name": { $ref: "common_types.json#/$defs/ComponentId" },
+        Base: {
+          type: "object",
+          properties: {
+            title: { type: "string", maxLength: 8 },
+            slot: { $ref: "#/$defs/slot~1name" },
+            value: { $ref: "common_types.json#/$defs/DataBinding" },
+            rows: { type: "array", items: { type: "object", properties: { a: child } } },
+          },
+          required: ["title"],
+        },
+      },
+      components: {
+        Split: {
+          $ref: "#/$defs/Base",
+          allOf: [{
+            type: "object",
+            properties: {
+              title: { pattern: "^[A-Z]" },
+              rows: { type: "array", items: { type: "object", properties: { b: child } } },
+            },
+          }],
+          properties: {
+            component: { const: "Split" },
+            title: { type: "string" },
+            slot: { type: "string" },
+            value: { type: "object" },
+          },
+          required: ["component"],
+        },
+        Leaf: { type: "object", properties: { component: { const: "Leaf" } }, required: ["component"] },
+      },
+    });
+    assert(splitReg.ok, `split-props catalog failed: ${JSON.stringify(splitReg)}`);
+    const splitOpts = {
+      defaultCatalogId: splitReg.catalog.catalogId,
+      catalogs: new Map<string, RegisteredCatalog>([[splitReg.catalog.catalogId, splitReg.catalog]]),
+      presentation: "card" as const,
+      profileEnabled: true,
+      checkText: () => ({ ok: true as const }),
+    };
+    const leaves = ["s", "a", "b"].map((id) => ({ id, component: "Leaf" }));
+    const split = (props: Record<string, unknown>) =>
+      admitModelSubmission(JSON.parse(JSON.stringify({ components: [
+        { id: "root", component: "Split", title: "Ok", slot: "s", rows: [{ a: "a", b: "b" }], ...props },
+        ...leaves,
+      ] })), splitOpts);
+
+    const valid = split({});
+    assert(valid.ok, `children reached through every fragment must be admitted: ${JSON.stringify(valid)}`);
+    for (const [label, props, code, pointer] of [
+      ["split_missing_first_fragment_required", { title: undefined }, "schema_invalid", "/components/0/title"],
+      ["split_first_fragment_maxlength", { title: "Overlong title" }, "schema_invalid", "/components/0/title"],
+      ["split_allof_fragment_pattern", { title: "ok" }, "schema_invalid", "/components/0/title"],
+      ["split_escaped_def_child_dangling", { slot: "missing" }, "schema_invalid", "/components/0/slot"],
+      ["split_first_fragment_nested_child_dangling", { rows: [{ a: "missing", b: "b" }] }, "schema_invalid", "/components/0/rows/0/a"],
+      ["split_first_fragment_input_binding", { value: { "@path": "/other/x" } }, "input_path_outside_ui", "/components/0/value/@path"],
+    ] as const) {
+      assertHasErrorCode(split(props), code, label, parityLog, pointer);
+    }
   });
 
   // ---------------------------------------------------------------------------
