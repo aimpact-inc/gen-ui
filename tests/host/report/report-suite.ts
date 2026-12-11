@@ -1,5 +1,6 @@
 import {
   canonicalJson,
+  snapshotDigest,
   type CatalogDefinition,
   type ComponentInstance,
   type RegisteredCatalog,
@@ -621,7 +622,7 @@ export async function runReportSuite(
     });
     assertHasErrorCode(rejectedEdit, "text_rejected", "rejected_edit_no_quota", parityLog);
     assertEqual(turnQuota.usage("report").editsCommitted, 0, "rejected edit does not charge Turn quota");
-    assertEqual(reportOk.item.snapshot().editsUsed, 0, "rejected edit does not charge item editsUsed");
+    assertEqual(reportOk.item.record().editsUsed, 0, "rejected edit does not charge item editsUsed");
 
     // Valid edit without new bindings succeeds (0 new bindings even though maxNewBindingsPerTurn=2 is full).
     const committedEdit = reportOk.item.edit({
@@ -645,7 +646,7 @@ export async function runReportSuite(
     const overEditQuota = reportOk.item.edit({
       baseRev: 2,
       turnQuota,
-      submission: { components: reportOk.item.snapshot().components, bindings: {} },
+      submission: { components: reportOk.item.record().components, bindings: {} },
     });
     assertHasErrorCode(overEditQuota, "quota_exceeded", "report_edit_quota_exhausted", parityLog);
 
@@ -660,9 +661,9 @@ export async function runReportSuite(
     );
     assertEqual(turnQuota.usage("report").editsCommitted, 1, "retry does not touch Turn edit quota");
     assertEqual(turnQuota.usage("report").newBindingsResolved, 2, "retry does not touch Turn binding quota");
-    assertEqual(reportOk.item.snapshot().editsUsed, 1, "retry does not increment editsUsed");
-    assertEqual(reportOk.item.snapshot().turnsOpened, 1, "retry does not open a Turn");
-    assertEqual(reportOk.item.snapshot().modelCalls, 1, "retry does not call model");
+    assertEqual(reportOk.item.record().editsUsed, 1, "retry does not increment editsUsed");
+    assertEqual(reportOk.item.record().turnsOpened, 1, "retry does not open a Turn");
+    assertEqual(reportOk.item.record().modelCalls, 1, "retry does not call model");
   });
 
   // ---------------------------------------------------------------------------
@@ -906,7 +907,7 @@ export async function runReportSuite(
     assertHasErrorCode(crossBlockCite, "evidence_unsupported", "narrative_cannot_use_uncited_sibling", parityLog);
 
     // Removing cited evidence rejects even when the remaining text is filter-hidden, and mutates nothing.
-    const snapBefore = created.item.snapshot();
+    const snapBefore = created.item.record();
     const removeEvidenceHidden = created.item.edit({
       baseRev: snapBefore.rev,
       submission: {
@@ -932,7 +933,7 @@ export async function runReportSuite(
     });
     assertHasErrorCode(removeEvidenceHidden, "evidence_unsupported", "remove_cited_evidence_hidden_text", parityLog);
 
-    const snapAfter = created.item.snapshot();
+    const snapAfter = created.item.record();
     assertEqual(snapAfter.rev, snapBefore.rev, "rejected edit leaves rev unchanged");
     assertEqual(snapAfter.editsUsed, snapBefore.editsUsed, "rejected edit leaves editsUsed unchanged");
     assertEqual(canonicalJson(snapAfter.components), canonicalJson(snapBefore.components), "rejected edit leaves components unchanged");
@@ -962,9 +963,9 @@ export async function runReportSuite(
     assertEqual(resolveCounter.calls, 2, "two initial bindings resolved once");
 
     const item = created.item;
-    const snap1 = item.snapshot();
-    const baziDigest1 = snap1.bindings.get("bazi_b")!.digest;
-    const kpiDigest1 = snap1.bindings.get("kpi_b")!.digest;
+    const snap1 = item.record();
+    const baziDigest1 = snap1.bindings["bazi_b"]!.digest;
+    const kpiDigest1 = snap1.bindings["kpi_b"]!.digest;
 
     // Stale baseRev returns stale_base_rev + currentRev.
     const stale1 = item.edit({ baseRev: 99, submission: { components: snap1.components, bindings: {} } });
@@ -988,8 +989,8 @@ export async function runReportSuite(
     // Unavailable retry returns typed `binding_unavailable`, leaves rev and attempts unchanged.
     const unavail = await item.retryBlock("kpi_blk", async () => ({ kind: "unavailable" }));
     assert(!unavail.ok && unavail.code === "binding_unavailable", `Expected binding_unavailable, got ${JSON.stringify(unavail)}`);
-    assertEqual(item.snapshot().rev, 1, "binding_unavailable leaves rev unchanged");
-    assertEqual(item.snapshot().bindings.get("kpi_b")!.attempts.length, 1, "binding_unavailable records no attempt");
+    assertEqual(item.record().rev, 1, "binding_unavailable leaves rev unchanged");
+    assertEqual(item.record().bindings["kpi_b"]!.attempts.length, 1, "binding_unavailable records no attempt");
 
     // Untrusted retry source & invalid retry snapshot fail closed without bumping rev.
     const untrustedRetry = await item.retryBlock("kpi_blk", async () => ({
@@ -1004,7 +1005,7 @@ export async function runReportSuite(
       sourceId: "mcp:findata-verified",
     }));
     assert(!invalidSnapRetry.ok && invalidSnapRetry.code === "snapshot_invalid", "invalid retry snapshot rejected");
-    assertEqual(item.snapshot().rev, 1, "rejected retries leave rev unchanged");
+    assertEqual(item.record().rev, 1, "rejected retries leave rev unchanged");
 
     // Failed retry attempt records a2 (failed) and bumps rev -> 2.
     const failedAttempt = await item.retryBlock("kpi_blk", async () => ({
@@ -1025,9 +1026,9 @@ export async function runReportSuite(
       sourceId: "mcp:findata-verified",
     }));
     assert(okRetry.ok && okRetry.rev === 3 && okRetry.attemptId === "a3" && okRetry.status === "ready", "retry a3 succeeded");
-    const snap3 = item.snapshot();
-    assertEqual(snap3.bindings.get("bazi_b")!.digest, baziDigest1, "sibling digest untouched by retry");
-    assert(snap3.bindings.get("kpi_b")!.digest !== kpiDigest1, "retried block digest updated");
+    const snap3 = item.record();
+    assertEqual(snap3.bindings["bazi_b"]!.digest, baziDigest1, "sibling digest untouched by retry");
+    assert(snap3.bindings["kpi_b"]!.digest !== kpiDigest1, "retried block digest updated");
     assertEqual(snap3.turnsOpened, 1, "retry does not open Turn");
     assertEqual(snap3.modelCalls, 1, "retry does not call model");
     assertEqual(snap3.editsUsed, 0, "retry does not consume edit quota");
@@ -1056,9 +1057,9 @@ export async function runReportSuite(
     });
     assert(editAddNar.ok && editAddNar.rev === 4, `Edit using retried v2 evidence failed: ${JSON.stringify(editAddNar)}`);
     assertEqual(resolveCounter.calls, 2, "untouched bindings must NOT be re-resolved on edit");
-    const snap4 = item.snapshot();
-    assertEqual(snap4.bindings.get("bazi_b")!.digest, baziDigest1, "untouched binding keeps digest across edit");
-    assertEqual(snap4.bindings.get("kpi_b")!.attempts.length, 3, "untouched binding keeps full attempt history");
+    const snap4 = item.record();
+    assertEqual(snap4.bindings["bazi_b"]!.digest, baziDigest1, "untouched binding keeps digest across edit");
+    assertEqual(snap4.bindings["kpi_b"]!.attempts.length, 3, "untouched binding keeps full attempt history");
 
     // Delete kpi_blk at rev=4 -> rev=5, then attempt to reuse kpi_blk id -> identity_immutable!
     const delEdit = item.edit({
@@ -1085,6 +1086,1547 @@ export async function runReportSuite(
       },
     });
     assertHasErrorCode(reuseId, "identity_immutable", "reused_host_bound_id_rejected", parityLog);
+  });
+
+  await runCase("report.record_restore_round_trip_edit_and_retry", async () => {
+    const resolveCounter = { calls: 0 };
+    const config = makeConfig("r_restore", "report", {
+      statusOverrides: new Map([["kpi_blk", "failed"]]),
+      resolveCounter,
+    });
+    const created = HostSurfaceItem.create(
+      config,
+      {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] },
+          { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } },
+          { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" }, bazi_b: { ref: "bazi-case-0" } },
+      },
+      { uiInitial: { theme: "dark" } },
+    );
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    const original = created.item;
+    // Deleting bazi_blk retires its id, so the record carries a non-empty retired list.
+    const delEdit = original.edit({
+      baseRev: 1,
+      submission: {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk", "nar1"] },
+          { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } },
+          { id: "nar1", component: "Narrative", text: "Figures pending refresh." },
+        ],
+        bindings: {},
+      },
+    });
+    assert(delEdit.ok && delEdit.rev === 2, `Delete edit failed: ${JSON.stringify(delEdit)}`);
+
+    const stored = JSON.stringify(original.record());
+    const parsed = JSON.parse(stored) as ReturnType<HostSurfaceItem["record"]>;
+    assertEqual(JSON.stringify(parsed), stored, "record survives a JSON round trip unchanged");
+    assertEqual(canonicalJson(parsed.retiredHostBoundIds), canonicalJson(["bazi_blk"]), "record lists retired ids");
+
+    const callsBeforeRestore = resolveCounter.calls;
+    const restoredResult = HostSurfaceItem.restore(config, parsed);
+    assert(restoredResult.ok, `Restore failed: ${JSON.stringify(restoredResult)}`);
+    const restored = restoredResult.item;
+    assertEqual(resolveCounter.calls, callsBeforeRestore, "restore calls no resolver");
+    assertEqual(JSON.stringify(restored.record()), stored, "restored item records the same state");
+
+    const supported = new Set(["aimpact-inc/gen-ui/standard/v1", "aimpact-inc/fin-ui/v1", "astrozi-ai/bazi-ui/v1"]);
+    assertEqual(
+      JSON.stringify(restored.readForRenderer(supported)),
+      JSON.stringify(original.readForRenderer(supported)),
+      "restored readForRenderer matches the original",
+    );
+    assertEqual(
+      JSON.stringify(restored.summaryEnvelope()),
+      JSON.stringify(original.summaryEnvelope()),
+      "restored summaryEnvelope matches the original",
+    );
+
+    const staleEdit = restored.edit({ baseRev: 1, submission: { components: parsed.components, bindings: {} } });
+    assertHasErrorCode(staleEdit, "stale_base_rev", "restored_stale_base_rev", parityLog);
+    assertEqual(staleEdit.ok ? -1 : staleEdit.currentRev, 2, "stale edit after restore reports the recorded rev");
+
+    const recordedRevEdit = restored.edit({ baseRev: 2, submission: { components: parsed.components, bindings: {} } });
+    assert(recordedRevEdit.ok && recordedRevEdit.rev === 3, `Edit at recorded rev failed: ${JSON.stringify(recordedRevEdit)}`);
+
+    const retry = await restored.retryBlock("kpi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(retry.ok && retry.rev === 4 && retry.attemptId === "a2" && retry.status === "ready", `Retry after restore failed: ${JSON.stringify(retry)}`);
+    const afterRetry = restored.record();
+    assertEqual(resolveCounter.calls, callsBeforeRestore, "edit and retry after restore call no resolver");
+    assertEqual(afterRetry.editsUsed, parsed.editsUsed + 1, "only the edit charges editsUsed");
+    assertEqual(afterRetry.turnsOpened, parsed.turnsOpened, "restore and retry open no Turn");
+    assertEqual(afterRetry.modelCalls, parsed.modelCalls, "restore and retry call no model");
+  });
+
+  await runCase("report.retry_rejected_by_text_check_commits_nothing", async () => {
+    // The app accepts a KPI title only for the 2026-12-09 observation; a retry that pins a
+    // later snapshot must fail the same check admission runs, or its record could not restore.
+    const config = makeConfig("r_retry_text", "report", {
+      statusOverrides: new Map([["kpi_blk", "failed"]]),
+      checkText: (input) =>
+        input.ownBinding && (input.ownBinding.snapshotRoot as KpiSnapshot).asOf !== "2026-12-09"
+          ? { ok: false, reason: "title is only valid for the 2026-12-09 observation" }
+          : APP_CHECK_TEXT(input),
+    });
+    const created = HostSurfaceItem.create(config, {
+      components: [
+        { id: "root", component: "Column", children: ["kpi_blk"] },
+        { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", title: "Quarterly KPIs", snapshot: { "@path": "/bindings/kpi_b" } },
+      ],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    const before = JSON.stringify(created.item.record());
+
+    const retry = await created.item.retryBlock("kpi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(!retry.ok && retry.code === "text_rejected", `Expected text_rejected retry, got ${JSON.stringify(retry)}`);
+    assertEqual(retry.currentRev, 1, "rejected retry reports the unchanged rev");
+    parityLog.push(`retry_text_rejected=>${retry.code}`);
+    assertEqual(JSON.stringify(created.item.record()), before, "rejected retry commits nothing");
+    assert(HostSurfaceItem.restore(config, JSON.parse(before)).ok, "record after the rejected retry restores");
+  });
+
+  await runCase("report.retry_discarded_after_reentrant_edit", async () => {
+    // An app callback that commits an edit while retry re-admits its candidate leaves the
+    // candidate built on a revision that no longer exists; the retry must commit nothing.
+    for (const result of [
+      { kind: "failed", failureCode: "upstream_timeout" },
+      { kind: "snapshot", snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2, sourceId: "mcp:findata-verified" },
+    ] as const) {
+      let item: HostSurfaceItem | undefined;
+      let trap: (() => void) | undefined;
+      const config = makeConfig(`r_retry_reentrant_${result.kind}`, "report", {
+        statusOverrides: new Map([["kpi_blk", "failed"]]),
+        checkText: (input) => {
+          const fire = trap;
+          trap = undefined;
+          fire?.();
+          return APP_CHECK_TEXT(input);
+        },
+      });
+      const created = HostSurfaceItem.create(config, {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk"] },
+          { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", title: "Quarterly KPIs", snapshot: { "@path": "/bindings/kpi_b" } },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+      item = created.item;
+      let replaced: unknown;
+      const retry = await item.retryBlock("kpi_blk", async () => {
+        trap = () => {
+          replaced = item!.edit({
+            baseRev: 1,
+            submission: {
+              components: [
+                { id: "root", component: "Column", children: ["nar1"] },
+                { id: "nar1", component: "Narrative", text: "Figures pending refresh." },
+              ],
+              bindings: {},
+            },
+          });
+        };
+        return result;
+      });
+      assert(
+        typeof replaced === "object" && replaced !== null && (replaced as { ok: boolean }).ok,
+        `Reentrant edit (${result.kind}) did not commit: ${JSON.stringify(replaced)}`,
+      );
+      assert(!retry.ok && retry.code === "block_replaced" && retry.currentRev === 2, `Expected block_replaced at rev 2 (${result.kind}), got ${JSON.stringify(retry)}`);
+      const rec = item.record();
+      assertEqual(rec.rev, 2, `only the reentrant edit committed (${result.kind})`);
+      assertEqual(Object.keys(rec.bindings).length, 0, `the replaced block's binding is gone (${result.kind})`);
+      assert(HostSurfaceItem.restore(config, JSON.parse(JSON.stringify(rec))).ok, `record after the discarded retry restores (${result.kind})`);
+      parityLog.push(`retry_reentrant_${result.kind}=>${retry.code}`);
+    }
+  });
+
+  await runCase("report.retry_stale_revision_precedes_callback_failure", async () => {
+    // Each app callback a retry runs after its rerun resumes commits an edit replacing the block
+    // and then makes the retry fail; the stale revision must be reported, not the callback's failure.
+    const kpiKey = "aimpact-inc/fin-ui/v1#KpiStrip";
+    const hugeKpi: KpiSnapshot = {
+      ...SAMPLE_KPI_SNAPSHOT,
+      items: [{ id: "rev", label: "Revenue", kind: "amount", value: 1e303 }],
+    };
+    const points = [
+      "validateSnapshot",
+      "extractEvidence_scaled_to_infinity",
+      "extractEvidence_extra_member",
+      "checkText",
+      "numberComparator",
+    ] as const;
+    for (const point of points) {
+      let item: HostSurfaceItem | undefined;
+      let trap: (() => void) | undefined;
+      let fired = false;
+      const fireAt = (at: string): boolean => {
+        if (!point.startsWith(at) || !trap) return false;
+        const edit = trap;
+        trap = undefined;
+        fired = true;
+        edit();
+        return true;
+      };
+      const adapters = makeAdapters(new Map([["kpi_blk", "failed"]]));
+      const kpi = adapters.get(kpiKey)!;
+      adapters.set(kpiKey, {
+        validateSnapshot: (raw) =>
+          fireAt("validateSnapshot") ? { ok: false, error: "rejected after an edit" } : kpi.validateSnapshot(raw),
+        deriveStatus: (snap, ctx) => kpi.deriveStatus(snap, ctx),
+        extractEvidence: (snap) => {
+          const rows = kpi.extractEvidence(snap);
+          return fireAt("extractEvidence") && point === "extractEvidence_extra_member"
+            ? rows.map((row) => ({ ...row, label: "Revenue" }))
+            : rows;
+        },
+      });
+      const config = makeConfig(`r_retry_stale_${point}`, "report", {
+        adapters,
+        checkText: (input) => (fireAt("checkText") ? { ok: false, reason: "rejected after an edit" } : APP_CHECK_TEXT(input)),
+        numberComparator: (scope) => {
+          fireAt("numberComparator");
+          return FIN_UI_NUMBER_HOOK(scope);
+        },
+      });
+      const created = HostSurfaceItem.create(config, {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk"] },
+          { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", title: "Quarterly KPIs", snapshot: { "@path": "/bindings/kpi_b" } },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+      item = created.item;
+      const retry = await item.retryBlock("kpi_blk", async () => {
+        trap = () => {
+          const replaced = item!.edit({
+            baseRev: 1,
+            submission: {
+              components: [
+                { id: "root", component: "Column", children: ["nar1"] },
+                { id: "nar1", component: "Narrative", text: "Figures pending refresh." },
+              ],
+              bindings: {},
+            },
+          });
+          assert(replaced.ok, `Reentrant edit (${point}) did not commit: ${JSON.stringify(replaced)}`);
+        };
+        return {
+          kind: "snapshot",
+          snapshotRoot: point === "extractEvidence_scaled_to_infinity" ? hugeKpi : SAMPLE_KPI_SNAPSHOT_V2,
+          sourceId: "mcp:findata-verified",
+        };
+      });
+      assert(fired, `${point} was not called after the rerun resumed`);
+      assert(!retry.ok && retry.code === "block_replaced" && retry.currentRev === 2, `${point}: expected block_replaced at rev 2, got ${JSON.stringify(retry)}`);
+      const rec = item.record();
+      assertEqual(rec.rev, 2, `only the reentrant edit committed (${point})`);
+      assert(HostSurfaceItem.restore(config, JSON.parse(JSON.stringify(rec))).ok, `record after the discarded retry restores (${point})`);
+      parityLog.push(`retry_stale_${point}=>${retry.code}`);
+    }
+  });
+
+  await runCase("report.committed_state_is_json_projection", async () => {
+    // Live state equals what record() writes: a snapshot or evidence row is committed as its JSON
+    // projection, so restore reads back exactly the state the original item checks against.
+    const kpiKey = "aimpact-inc/fin-ui/v1#KpiStrip";
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", title: "Quarterly KPIs", snapshot: { "@path": "/bindings/kpi_b" } };
+    const baziBlock = { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } };
+    const roundTrips = (config: HostItemConfig, item: HostSurfaceItem, label: string) => {
+      const stored = JSON.stringify(item.record());
+      const restored = HostSurfaceItem.restore(config, JSON.parse(stored));
+      assert(restored.ok, `${label}: restore failed: ${JSON.stringify(restored)}`);
+      assertEqual(JSON.stringify(restored.item.record()), stored, `${label} round trips`);
+      return restored.item;
+    };
+
+    // 1. An own undefined member is dropped before the digest is computed.
+    const percentOnly = {
+      asOf: "2026-12-09",
+      currency: undefined,
+      subject: SAMPLE_KPI_SNAPSHOT.subject,
+      items: [{ id: "gm", label: "Gross Margin", kind: "percent", value: 45.6 }],
+    };
+    const baseResolver = makeResolver();
+    const percentConfig = makeConfig("r_projection", "report", {
+      resolver: (entry, name) =>
+        entry.ref === "kpi-v1" ? { ok: true, snapshotRoot: percentOnly, sourceId: "mcp:findata-verified" } : baseResolver(entry, name),
+    });
+    const created = HostSurfaceItem.create(percentConfig, {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    roundTrips(percentConfig, created.item, "create with an undefined member");
+    const editBase = HostSurfaceItem.create(percentConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(editBase.ok, `Create failed: ${JSON.stringify(editBase)}`);
+    const added = editBase.item.edit({
+      baseRev: 1,
+      submission: {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk", "kpi_blk"] }, baziBlock, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      },
+    });
+    assert(added.ok, `Adding edit failed: ${JSON.stringify(added)}`);
+    roundTrips(percentConfig, editBase.item, "adding edit with an undefined member");
+
+    // 2. Signed zeros from a retry extractor are committed as 0, so a comparator that tells
+    //    -0 from 0 judges the original and the restored item alike.
+    let strict = false;
+    const signedAdapters = makeAdapters(new Map([["kpi_blk", "failed"]]));
+    const signedKpi = signedAdapters.get(kpiKey)!;
+    signedAdapters.set(kpiKey, {
+      ...signedKpi,
+      extractEvidence: (snap) => [
+        ...signedKpi.extractEvidence(snap),
+        { value: -0, unit: "plain" },
+        { value: -Number.MIN_VALUE / 100, unit: "plain" },
+      ],
+    });
+    const signedConfig = makeConfig("r_projection", "report", {
+      adapters: signedAdapters,
+      numberComparator: (scope) =>
+        strict && scope.evidence.some((e) => Object.is(e.value, -0))
+          ? { ok: false, token: "-0", reason: "evidence holds a signed zero" }
+          : FIN_UI_NUMBER_HOOK(scope),
+    });
+    const signed = HostSurfaceItem.create(signedConfig, {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(signed.ok, `Create failed: ${JSON.stringify(signed)}`);
+    const signedRetry = await signed.item.retryBlock("kpi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(signedRetry.ok, `Retry failed: ${JSON.stringify(signedRetry)}`);
+    const signedRestored = roundTrips(signedConfig, signed.item, "signed-zero evidence");
+    strict = true;
+    const sameEdit = { baseRev: 2, submission: { components: signed.item.record().components, bindings: {} } };
+    const originalEdit = signed.item.edit(sameEdit);
+    const restoredEdit = signedRestored.edit(sameEdit);
+    assert(originalEdit.ok && restoredEdit.ok, `original and restored item judge the edit alike: ${JSON.stringify([originalEdit, restoredEdit])}`);
+    // JSON.parse reads "-0" as -0; restore commits and checks the projection, as create does.
+    const signedText = JSON.stringify(signed.item.record()).replaceAll('{"value":0,"unit":"plain"}', '{"value":-0,"unit":"plain"}');
+    assert(signedText.includes('"value":-0'), "record text carries a signed zero");
+    const fromSignedText = HostSurfaceItem.restore(signedConfig, JSON.parse(signedText));
+    assert(fromSignedText.ok, `Restore with -0 evidence failed: ${JSON.stringify(fromSignedText)}`);
+    const signedTextEdit = fromSignedText.item.edit({ ...sameEdit, baseRev: fromSignedText.item.record().rev });
+    assert(signedTextEdit.ok, `Restored item judges -0 evidence as committed 0: ${JSON.stringify(signedTextEdit)}`);
+
+    // 3. The item keeps no reference to an evidence row the extractor caches.
+    const cachedRow = { value: 7, unit: "plain" as const };
+    const cachingAdapters = makeAdapters(new Map([["kpi_blk", "failed"]]));
+    const cachingKpi = cachingAdapters.get(kpiKey)!;
+    cachingAdapters.set(kpiKey, { ...cachingKpi, extractEvidence: (snap) => [...cachingKpi.extractEvidence(snap), cachedRow] });
+    const cachingConfig = makeConfig("r_projection", "report", { adapters: cachingAdapters });
+    const caching = HostSurfaceItem.create(cachingConfig, {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(caching.ok, `Create failed: ${JSON.stringify(caching)}`);
+    const cachingRetry = await caching.item.retryBlock("kpi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(cachingRetry.ok, `Retry failed: ${JSON.stringify(cachingRetry)}`);
+    cachedRow.value = Infinity;
+    assertEqual(caching.item.record().bindings.kpi_b!.evidence.at(-1)!.value, 7, "committed evidence ignores the cached row");
+    roundTrips(cachingConfig, caching.item, "evidence after the cached row changed");
+    // 4. The checks run on the snapshot as the app returned it: an unexpected own key is
+    //    rejected even when it holds undefined, which the projection would drop.
+    const undefinedKey = { ...SAMPLE_KPI_SNAPSHOT, unexpected: undefined };
+    const undefinedConfig = (failed: boolean) =>
+      makeConfig("r_projection", "report", {
+        statusOverrides: failed ? new Map([["kpi_blk", "failed"]]) : undefined,
+        resolver: (entry, name) =>
+          !failed && entry.ref === "kpi-v1"
+            ? { ok: true, snapshotRoot: undefinedKey, sourceId: "mcp:findata-verified" }
+            : baseResolver(entry, name),
+      });
+    const undefinedCreate = HostSurfaceItem.create(undefinedConfig(false), {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assertHasErrorCode(undefinedCreate, "snapshot_invalid", "create_raw_unexpected_key", parityLog);
+    const undefinedEditBase = HostSurfaceItem.create(undefinedConfig(false), {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(undefinedEditBase.ok, `Create failed: ${JSON.stringify(undefinedEditBase)}`);
+    const undefinedEdit = undefinedEditBase.item.edit({
+      baseRev: 1,
+      submission: {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk", "kpi_blk"] }, baziBlock, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      },
+    });
+    assertHasErrorCode(undefinedEdit, "snapshot_invalid", "edit_raw_unexpected_key", parityLog);
+    assertEqual(undefinedEditBase.item.record().rev, 1, "rejected adding edit commits nothing");
+    const undefinedRetryBase = HostSurfaceItem.create(undefinedConfig(true), {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(undefinedRetryBase.ok, `Create failed: ${JSON.stringify(undefinedRetryBase)}`);
+    const undefinedRetry = await undefinedRetryBase.item.retryBlock("kpi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: undefinedKey,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(!undefinedRetry.ok && undefinedRetry.code === "snapshot_invalid", `Expected snapshot_invalid retry, got ${JSON.stringify(undefinedRetry)}`);
+    parityLog.push(`retry_raw_unexpected_key=>${undefinedRetry.code}`);
+
+    // 5. A scalar root is projected too: -0 is committed, derived from and extracted from as 0.
+    const seen: unknown[] = [];
+    const scalarAdapters = makeAdapters();
+    scalarAdapters.set("astrozi-ai/bazi-ui/v1#PaipanGrid", {
+      validateSnapshot: (raw) => (typeof raw === "number" ? { ok: true } : { ok: false, error: "number root expected" }),
+      deriveStatus: (snap) => {
+        seen.push(snap);
+        return "partial";
+      },
+      extractEvidence: (snap) => {
+        seen.push(snap);
+        return [];
+      },
+    });
+    const scalarConfig = makeConfig("r_projection", "report", {
+      adapters: scalarAdapters,
+      resolver: (entry, name) =>
+        entry.ref === "bazi-case-0" ? { ok: true, snapshotRoot: -0, sourceId: "engine:iching-bazi-v0.9" } : baseResolver(entry, name),
+    });
+    const scalar = HostSurfaceItem.create(scalarConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(scalar.ok, `Create with a -0 root failed: ${JSON.stringify(scalar)}`);
+    const scalarRetry = await scalar.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: -0,
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(scalarRetry.ok, `Retry with a -0 root failed: ${JSON.stringify(scalarRetry)}`);
+    assert(seen.length >= 2 && seen.every((v) => Object.is(v, 0)), `committed-state checks saw ${seen.map((v) => (Object.is(v, -0) ? "-0" : String(v))).join(", ")}`);
+    roundTrips(scalarConfig, scalar.item, "-0 snapshot root");
+    // 6. Both the value as returned and its projection must pass the adapter validator.
+    const withPaipanValidator = (validateSnapshot: (raw: unknown) => { ok: true } | { ok: false; error: string }, root: unknown) => {
+      const adapters = makeAdapters();
+      adapters.set("astrozi-ai/bazi-ui/v1#PaipanGrid", {
+        validateSnapshot,
+        deriveStatus: () => "partial",
+        extractEvidence: () => [],
+      });
+      return makeConfig("r_projection", "report", {
+        adapters,
+        resolver: (entry, name) =>
+          entry.ref === "bazi-case-0" ? { ok: true, snapshotRoot: root, sourceId: "engine:iching-bazi-v0.9" } : baseResolver(entry, name),
+      });
+    };
+    const refuseSignedZero = (raw: unknown) =>
+      typeof raw === "number" && !Object.is(raw, -0) ? { ok: true as const } : { ok: false as const, error: "-0 is not a selection" };
+    const requireNote = (raw: unknown) =>
+      typeof raw === "object" && raw !== null && Object.hasOwn(raw, "note") ? { ok: true as const } : { ok: false as const, error: "note member required" };
+    const refuseZero = (raw: unknown) =>
+      typeof raw === "number" && !Object.is(raw, 0) ? { ok: true as const } : { ok: false as const, error: "0 is not a selection" };
+    for (const [label, validate, root] of [
+      ["raw_signed_zero", refuseSignedZero, -0],
+      ["projection_drops_required_member", requireNote, { note: undefined }],
+    ] as const) {
+      const config = withPaipanValidator(validate, root);
+      const createdBad = HostSurfaceItem.create(config, {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+        bindings: { bazi_b: { ref: "bazi-case-0" } },
+      });
+      assertHasErrorCode(createdBad, "snapshot_invalid", `create_${label}`, parityLog);
+      const base = HostSurfaceItem.create(config, {
+        components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assert(base.ok, `Create failed: ${JSON.stringify(base)}`);
+      const addEdit = base.item.edit({
+        baseRev: 1,
+        submission: {
+          components: [{ id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] }, kpiBlock, baziBlock],
+          bindings: { bazi_b: { ref: "bazi-case-0" } },
+        },
+      });
+      assertHasErrorCode(addEdit, "snapshot_invalid", `edit_${label}`, parityLog);
+      assertEqual(base.item.record().rev, 1, `rejected adding edit commits nothing (${label})`);
+    }
+    const zeroConfig = withPaipanValidator(refuseZero, 1);
+    const fromOne = HostSurfaceItem.create(zeroConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(fromOne.ok, `Create with root 1 failed: ${JSON.stringify(fromOne)}`);
+    const beforeZeroRetry = JSON.stringify(fromOne.item.record());
+    const toSignedZero = await fromOne.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: -0,
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(!toSignedZero.ok && toSignedZero.code === "snapshot_invalid", `Expected snapshot_invalid retry, got ${JSON.stringify(toSignedZero)}`);
+    assertEqual(JSON.stringify(fromOne.item.record()), beforeZeroRetry, "rejected -0 retry commits nothing");
+    parityLog.push(`retry_projection_rejected=>${toSignedZero.code}`);
+    // 7. A resolution's value and projection belong to that resolution alone: a rejected
+    //    resolution (untrusted, so never validated) leaves nothing a later operation can read.
+    const plusZeroOnly = (raw: unknown) =>
+      typeof raw === "number" && !Object.is(raw, -0) ? { ok: true as const } : { ok: false as const, error: "-0 is not a selection" };
+    const scopedAdapters = makeAdapters();
+    scopedAdapters.set("astrozi-ai/bazi-ui/v1#PaipanGrid", {
+      validateSnapshot: plusZeroOnly,
+      deriveStatus: () => "partial",
+      extractEvidence: () => [],
+    });
+    const scopedRoots: Readonly<Record<string, { readonly root: number; readonly sourceId: string }>> = {
+      "bazi-case-0": { root: 1, sourceId: "engine:iching-bazi-v0.9" },
+      "untrusted-neg": { root: -0, sourceId: "untrusted:feed" },
+      "trusted-zero": { root: 0, sourceId: "engine:iching-bazi-v0.9" },
+    };
+    const scopedConfig = makeConfig("r_projection", "report", {
+      adapters: scopedAdapters,
+      resolver: (entry) => {
+        const hit = scopedRoots[entry.ref as string];
+        return hit ? { ok: true, snapshotRoot: hit.root, sourceId: hit.sourceId } : { ok: false };
+      },
+    });
+    const secondBazi = { id: "bazi_two", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_c" } };
+    const addSecond = (ref: string) => ({
+      components: [{ id: "root", component: "Column", children: ["bazi_blk", "bazi_two"] }, baziBlock, secondBazi],
+      bindings: { bazi_c: { ref } },
+    });
+    const scoped = HostSurfaceItem.create(scopedConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(scoped.ok, `Create failed: ${JSON.stringify(scoped)}`);
+    const untrustedEdit = scoped.item.edit({ baseRev: 1, submission: addSecond("untrusted-neg") });
+    assertHasErrorCode(untrustedEdit, "source_untrusted", "edit_untrusted_signed_zero", parityLog);
+    const zeroRetry = await scoped.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: 0,
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(zeroRetry.ok && zeroRetry.rev === 2, `Retry with +0 after a rejected edit failed: ${JSON.stringify(zeroRetry)}`);
+
+    const untrustedCreate = HostSurfaceItem.create(scopedConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "untrusted-neg" } },
+    });
+    assertHasErrorCode(untrustedCreate, "source_untrusted", "create_untrusted_signed_zero", parityLog);
+    const afterRejectedCreate = HostSurfaceItem.create(scopedConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(afterRejectedCreate.ok, `Create failed: ${JSON.stringify(afterRejectedCreate)}`);
+    const zeroEdit = afterRejectedCreate.item.edit({ baseRev: 1, submission: addSecond("trusted-zero") });
+    assert(zeroEdit.ok && zeroEdit.rev === 2, `Adding edit with +0 after a rejected create failed: ${JSON.stringify(zeroEdit)}`);
+
+    // 8. checkText reads the committed projection at create and at restore alike.
+    const signedKpiSnapshot = { ...SAMPLE_KPI_SNAPSHOT, items: [{ id: "rev", label: "Revenue", kind: "amount", value: -0 }] };
+    const sawSignedZero: boolean[] = [];
+    const signTextConfig = makeConfig("r_projection", "report", {
+      resolver: (entry, name) =>
+        entry.ref === "kpi-v1" ? { ok: true, snapshotRoot: signedKpiSnapshot, sourceId: "mcp:findata-verified" } : baseResolver(entry, name),
+      checkText: (input) => {
+        if (input.ownBinding) sawSignedZero.push(Object.is((input.ownBinding.snapshotRoot as KpiSnapshot).items[0]!.value, -0));
+        return APP_CHECK_TEXT(input);
+      },
+    });
+    const signText = HostSurfaceItem.create(signTextConfig, {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(signText.ok, `Create failed: ${JSON.stringify(signText)}`);
+    const atCreate = sawSignedZero.splice(0);
+    roundTrips(signTextConfig, signText.item, "checkText over a -0 member");
+    assert(
+      atCreate.length > 0 && sawSignedZero.length > 0 && [...atCreate, ...sawSignedZero].every((seen) => !seen),
+      `checkText saw -0 at create ${JSON.stringify(atCreate)} and at restore ${JSON.stringify(sawSignedZero)}`,
+    );
+    parityLog.push("committed_json_projection=>ok");
+  });
+
+  await runCase("report.projection_accepts_only_plain_json", async () => {
+    // The persisted form is built without running app code: a toJSON member (whatever it
+    // returns, however often it is called) is rejected where JSON.stringify would have used it.
+    const nest = (levels: number): unknown => {
+      let value: unknown = 0;
+      for (let i = 0; i < levels; i += 1) value = [value];
+      return value;
+    };
+    const withToJson = (toJSON: () => unknown) => Object.defineProperty({ tree: [] as unknown[] }, "toJSON", { value: toJSON });
+    const variants: readonly (readonly [string, () => object])[] = [
+      ["toJSON_depth_65", () => withToJson(() => ({ tree: nest(64) }))],
+      [
+        "toJSON_second_call_invalid",
+        () => {
+          let calls = 0;
+          return withToJson(() => ((calls += 1) === 1 ? { tree: [] } : { tree: "not an array" }));
+        },
+      ],
+      ["toJSON_undefined", () => withToJson(() => undefined)],
+      ["toJSON_infinity", () => withToJson(() => ({ tree: [Infinity] }))],
+      [
+        "sparse_array_with_extra_member",
+        () => {
+          const tree: unknown[] = [0, 0, 0];
+          delete tree[1];
+          return { tree: Object.assign(tree, { x: 0 }) };
+        },
+      ],
+      ["sparse_array_with_minus_one_member", () => ({ tree: Object.assign(new Array(1), { "-1": 0 }) })],
+    ];
+    const outcome = async (run: () => unknown): Promise<unknown> => {
+      try {
+        return await run();
+      } catch (error) {
+        return { thrown: String(error) };
+      }
+    };
+    const rejectedWith = (res: unknown, code: string): boolean => {
+      const r = res as { ok?: boolean; code?: string; errors?: { code: string }[] };
+      return r.ok === false && (r.code === code || (r.errors ?? []).some((e) => e.code === code));
+    };
+    const treeOnly = (raw: unknown) =>
+      typeof raw === "object" && raw !== null && Object.keys(raw).join() === "tree" && Array.isArray((raw as { tree: unknown }).tree)
+        ? { ok: true as const }
+        : { ok: false as const, error: "exactly one array member named tree" };
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } };
+    const baziBlock = { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } };
+    const baseResolver = makeResolver();
+    for (const [label, make] of variants) {
+      const adapters = makeAdapters();
+      adapters.set("astrozi-ai/bazi-ui/v1#PaipanGrid", { validateSnapshot: treeOnly, deriveStatus: () => "partial", extractEvidence: () => [] });
+      const config = makeConfig("r_plain_json", "report", {
+        adapters,
+        resolver: (entry, name) =>
+          entry.ref === "bazi-bad"
+            ? { ok: true, snapshotRoot: make(), sourceId: "engine:iching-bazi-v0.9" }
+            : entry.ref === "bazi-ok"
+              ? { ok: true, snapshotRoot: { tree: [] }, sourceId: "engine:iching-bazi-v0.9" }
+              : baseResolver(entry, name),
+      });
+      const created = await outcome(() =>
+        HostSurfaceItem.create(config, {
+          components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+          bindings: { bazi_b: { ref: "bazi-bad" } },
+        }),
+      );
+      assert(rejectedWith(created, "snapshot_invalid"), `create ${label}: ${JSON.stringify(created)}`);
+
+      const editBase = HostSurfaceItem.create(config, {
+        components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assert(editBase.ok, `Create failed: ${JSON.stringify(editBase)}`);
+      const edited = await outcome(() =>
+        editBase.item.edit({
+          baseRev: 1,
+          submission: {
+            components: [{ id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] }, kpiBlock, baziBlock],
+            bindings: { bazi_b: { ref: "bazi-bad" } },
+          },
+        }),
+      );
+      assert(rejectedWith(edited, "snapshot_invalid"), `edit ${label}: ${JSON.stringify(edited)}`);
+      assertEqual(editBase.item.record().rev, 1, `rejected edit commits nothing (${label})`);
+
+      const retryBase = HostSurfaceItem.create(config, {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+        bindings: { bazi_b: { ref: "bazi-ok" } },
+      });
+      assert(retryBase.ok, `Create failed: ${JSON.stringify(retryBase)}`);
+      const beforeRetry = JSON.stringify(retryBase.item.record());
+      const retried = await outcome(() =>
+        retryBase.item.retryBlock("bazi_blk", async () => ({ kind: "snapshot", snapshotRoot: make(), sourceId: "engine:iching-bazi-v0.9" })),
+      );
+      assert(rejectedWith(retried, "snapshot_invalid"), `retry ${label}: ${JSON.stringify(retried)}`);
+      assertEqual(JSON.stringify(retryBase.item.record()), beforeRetry, `rejected retry commits nothing (${label})`);
+
+      const uiCreated = await outcome(() =>
+        HostSurfaceItem.create(config, {
+          components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+          bindings: { kpi_b: { ref: "kpi-v1" } },
+        }, { uiInitial: make() as Record<string, unknown> }),
+      );
+      assert(rejectedWith(uiCreated, "schema_invalid"), `uiInitial ${label}: ${JSON.stringify(uiCreated)}`);
+      parityLog.push(`plain_json_${label}=>rejected`);
+    }
+  });
+
+  await runCase("report.persisted_depth_limit", async () => {
+    // One JSON nesting bound (64 levels, root = 1) for uiInitial and every snapshot: depth 64
+    // commits and round trips; depth 65 is rejected at create, retry and restore alike.
+    const limit = 64;
+    const nest = (levels: number): unknown => {
+      let value: unknown = 0;
+      for (let i = 0; i < levels; i += 1) value = [value];
+      return value;
+    };
+    const deepSelection = (depth: number) => ({ ...fixtures.baziSelection, interactions: nest(depth - 1) });
+    const tooDeepAt = (pointer: string) => `${pointer}${"/0".repeat(limit - 1)}`;
+    const submission = {
+      components: [
+        { id: "root", component: "Column", children: ["bazi_blk"] },
+        { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/panel" } },
+      ],
+      bindings: { panel: { ref: "bazi-case-0" } },
+    };
+    const config = makeConfig("r_depth", "report", { statusOverrides: new Map([["bazi_blk", "failed"]]) });
+    const roundTrip = (item: HostSurfaceItem, label: string): string => {
+      const stored = JSON.stringify(item.record());
+      const restored = HostSurfaceItem.restore(config, JSON.parse(stored));
+      assert(restored.ok, `${label} restore failed: ${JSON.stringify(restored)}`);
+      assertEqual(JSON.stringify(restored.item.record()), stored, `${label} round trips`);
+      return stored;
+    };
+
+    const created = HostSurfaceItem.create(config, submission, { uiInitial: { tree: nest(limit - 1) } });
+    assert(created.ok, `Create at depth ${limit} failed: ${JSON.stringify(created)}`);
+    const createdRecord = roundTrip(created.item, `uiInitial at depth ${limit}`);
+    const retry = await created.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: deepSelection(limit),
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(retry.ok && retry.rev === 2, `Retry at depth ${limit} failed: ${JSON.stringify(retry)}`);
+    const retriedRecord = roundTrip(created.item, `snapshot at depth ${limit}`);
+
+    const deepUi = HostSurfaceItem.create(config, submission, { uiInitial: { tree: nest(limit) } });
+    const deepResolved = HostSurfaceItem.create(
+      makeConfig("r_depth", "report", {
+        resolver: () => ({ ok: true, snapshotRoot: deepSelection(limit + 1), sourceId: "engine:iching-bazi-v0.9" }),
+      }),
+      submission,
+    );
+    const restoreUi = HostSurfaceItem.restore(config, { ...JSON.parse(createdRecord), uiInitial: { tree: nest(limit) } });
+    const deepSnapshotRecord = JSON.parse(retriedRecord);
+    deepSnapshotRecord.bindings.panel.snapshotRoot = deepSelection(limit + 1);
+    deepSnapshotRecord.bindings.panel.digest = snapshotDigest(deepSnapshotRecord.bindings.panel.snapshotRoot);
+    deepSnapshotRecord.bindings.panel.attempts.at(-1).digest = deepSnapshotRecord.bindings.panel.digest;
+    const restoreSnapshot = HostSurfaceItem.restore(config, deepSnapshotRecord);
+    const deepComponentRecord = JSON.parse(createdRecord);
+    // Admission caps components itself, but only after its byte check, which overflows the call
+    // stack on this input; the bound rejects it first instead of throwing out of restore.
+    deepComponentRecord.components[1].extra = nest(100000);
+    const byteCapped = createPresentationPolicy("report", {
+      limits: { ...getPresentationPolicy(defaultPresentations, "report").limits, maxPayloadBytes: 1_000_000 },
+    });
+    const restoreComponent = HostSurfaceItem.restore(makeConfig("r_depth", "report", { policy: byteCapped }), deepComponentRecord);
+    const baseResolver = makeResolver();
+    const editTarget = HostSurfaceItem.create(
+      makeConfig("r_depth", "report", {
+        resolver: (entry, name) =>
+          entry.ref === "deep"
+            ? { ok: true, snapshotRoot: deepSelection(limit + 1), sourceId: "engine:iching-bazi-v0.9" }
+            : baseResolver(entry, name),
+      }),
+      submission,
+    );
+    assert(editTarget.ok, `Create failed: ${JSON.stringify(editTarget)}`);
+    const deepEdit = editTarget.item.edit({
+      baseRev: 1,
+      submission: {
+        components: [
+          { id: "root", component: "Column", children: ["bazi_blk", "bazi_deep"] },
+          submission.components[1]!,
+          { id: "bazi_deep", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/deep_b" } },
+        ],
+        bindings: { deep_b: { ref: "deep" } },
+      },
+    });
+    assertEqual(editTarget.item.record().rev, 1, "rejected deep edit commits nothing");
+    const rejected = [
+      ["create_ui_too_deep", deepUi, "schema_invalid", tooDeepAt("/uiInitial/tree")],
+      ["edit_snapshot_too_deep", deepEdit, "snapshot_invalid", "/bindings/deep_b"],
+      ["create_snapshot_too_deep", deepResolved, "snapshot_invalid", "/bindings/panel"],
+      ["restore_ui_too_deep", restoreUi, "schema_invalid", tooDeepAt("/uiInitial/tree")],
+      ["restore_snapshot_too_deep", restoreSnapshot, "snapshot_invalid", tooDeepAt("/bindings/panel/snapshotRoot/interactions")],
+      ["restore_component_too_deep", restoreComponent, "schema_invalid", tooDeepAt("/components/1/extra")],
+    ] as const;
+    for (const [label, res, code, pointer] of rejected) {
+      assertHasErrorCode(res, code, label, parityLog);
+      assert(
+        !res.ok && res.errors.some((e) => e.code === code && e.pointer === pointer),
+        `${label}: expected ${code}@${pointer}, got ${JSON.stringify(res).slice(0, 300)}`,
+      );
+    }
+    const retryTarget = HostSurfaceItem.create(
+      makeConfig("r_depth", "report", { statusOverrides: new Map([["bazi_blk", "failed"]]) }),
+      submission,
+    );
+    assert(retryTarget.ok, `Create failed: ${JSON.stringify(retryTarget)}`);
+    const beforeDeepRetry = JSON.stringify(retryTarget.item.record());
+    const deepRetry = await retryTarget.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: deepSelection(limit + 1),
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(!deepRetry.ok && deepRetry.code === "snapshot_invalid", `Expected snapshot_invalid retry, got ${JSON.stringify(deepRetry).slice(0, 300)}`);
+    assertEqual(JSON.stringify(retryTarget.item.record()), beforeDeepRetry, "rejected deep retry commits nothing");
+    parityLog.push(`retry_snapshot_too_deep=>${deepRetry.code}`);
+  });
+
+  await runCase("report.non_finite_numbers_rejected_at_every_persist_point", async () => {
+    // JSON.parse yields Infinity for 1e400 and JSON.stringify writes it back as null, so create,
+    // retry and restore all reject a non-finite number instead of committing a value record() loses.
+    const submission = {
+      components: [
+        { id: "root", component: "Column", children: ["bazi_blk"] },
+        { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/panel" } },
+      ],
+      bindings: { panel: { ref: "bazi-case-0" } },
+    };
+    const nonFiniteSelection = () => ({ ...fixtures.baziSelection, interactions: JSON.parse("-1e400") as number });
+    const failedConfig = () => makeConfig("r_nonfinite", "report", { statusOverrides: new Map([["bazi_blk", "failed"]]) });
+    const config = failedConfig();
+    const created = HostSurfaceItem.create(config, submission);
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    const stored = JSON.stringify(created.item.record());
+
+    const createUi = HostSurfaceItem.create(failedConfig(), submission, { uiInitial: { limit: JSON.parse("1e400") as number } });
+    const createSnapshot = HostSurfaceItem.create(
+      makeConfig("r_nonfinite", "report", {
+        resolver: () => ({ ok: true, snapshotRoot: nonFiniteSelection(), sourceId: "engine:iching-bazi-v0.9" }),
+      }),
+      submission,
+    );
+    const restoreUi = HostSurfaceItem.restore(config, JSON.parse(stored.replace(`"uiInitial":{}`, `"uiInitial":{"limit":1e400}`)));
+    const snapshotRecord = JSON.parse(stored);
+    snapshotRecord.bindings.panel.snapshotRoot = nonFiniteSelection();
+    snapshotRecord.bindings.panel.digest = snapshotDigest(snapshotRecord.bindings.panel.snapshotRoot);
+    snapshotRecord.bindings.panel.attempts.at(-1).digest = snapshotRecord.bindings.panel.digest;
+    const restoreSnapshot = HostSurfaceItem.restore(config, snapshotRecord);
+    const rejected = [
+      ["create_ui_non_finite", createUi, "schema_invalid", "/uiInitial/limit"],
+      ["create_snapshot_non_finite", createSnapshot, "snapshot_invalid", "/bindings/panel"],
+      ["restore_ui_non_finite", restoreUi, "schema_invalid", "/uiInitial/limit"],
+      ["restore_snapshot_non_finite", restoreSnapshot, "snapshot_invalid", "/bindings/panel/snapshotRoot/interactions"],
+    ] as const;
+    for (const [label, res, code, pointer] of rejected) {
+      assertHasErrorCode(res, code, label, parityLog);
+      assert(
+        !res.ok && res.errors.some((e) => e.code === code && e.pointer === pointer),
+        `${label}: expected ${code}@${pointer}, got ${JSON.stringify(res).slice(0, 300)}`,
+      );
+    }
+    const retry = await created.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: nonFiniteSelection(),
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(!retry.ok && retry.code === "snapshot_invalid", `Expected snapshot_invalid retry, got ${JSON.stringify(retry)}`);
+    assertEqual(JSON.stringify(created.item.record()), stored, "rejected non-finite retry commits nothing");
+    parityLog.push(`retry_snapshot_non_finite=>${retry.code}`);
+
+    // The adapter validator sees a snapshot as returned before it is projected: a trusted
+    // non-finite snapshot reaches it at create, edit and retry before admission rejects it.
+    const gridKey = "astrozi-ai/bazi-ui/v1#PaipanGrid";
+    const seen: unknown[] = [];
+    const tracedAdapters = (statusOverrides?: ReadonlyMap<string, BlockStatus>) => {
+      const adapters = makeAdapters(statusOverrides);
+      const grid = adapters.get(gridKey)!;
+      adapters.set(gridKey, {
+        ...grid,
+        validateSnapshot: (raw) => {
+          seen.push(raw);
+          return grid.validateSnapshot(raw);
+        },
+      });
+      return adapters;
+    };
+    const baseResolver = makeResolver();
+    const badSelection = nonFiniteSelection();
+    const tracedConfig = (statusOverrides?: ReadonlyMap<string, BlockStatus>) =>
+      makeConfig("r_nonfinite", "report", {
+        adapters: tracedAdapters(statusOverrides),
+        resolver: (entry, name) =>
+          entry.ref === "bad" ? { ok: true, snapshotRoot: badSelection, sourceId: "engine:iching-bazi-v0.9" } : baseResolver(entry, name),
+      });
+    const createTraced = HostSurfaceItem.create(tracedConfig(), { ...submission, bindings: { panel: { ref: "bad" } } });
+    assert(!createTraced.ok && createTraced.errors.some((e) => e.code === "snapshot_invalid"), `create: ${JSON.stringify(createTraced)}`);
+    assert(seen.includes(badSelection), "create validates the non-finite snapshot as returned");
+    seen.length = 0;
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } };
+    const editTraced = HostSurfaceItem.create(tracedConfig(), {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(editTraced.ok, `Create failed: ${JSON.stringify(editTraced)}`);
+    const addBad = editTraced.item.edit({
+      baseRev: 1,
+      submission: {
+        components: [{ id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] }, kpiBlock, submission.components[1]!],
+        bindings: { panel: { ref: "bad" } },
+      },
+    });
+    assert(!addBad.ok && addBad.code === "snapshot_invalid", `edit: ${JSON.stringify(addBad)}`);
+    assert(seen.includes(badSelection), "edit validates the non-finite snapshot as returned");
+    seen.length = 0;
+    const retryTraced = HostSurfaceItem.create(tracedConfig(new Map([["bazi_blk", "failed"]])), submission);
+    assert(retryTraced.ok, `Create failed: ${JSON.stringify(retryTraced)}`);
+    const retryBad = await retryTraced.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: badSelection,
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(!retryBad.ok && retryBad.code === "snapshot_invalid", `retry: ${JSON.stringify(retryBad)}`);
+    assert(seen.includes(badSelection), "retry validates the non-finite snapshot as returned");
+
+    // Admission's own order: validate as returned, project only what passed, validate the projection.
+    for (const accept of [true, false]) {
+      const trace: string[] = [];
+      const adapters = makeAdapters();
+      const grid = adapters.get(gridKey)!;
+      adapters.set(gridKey, {
+        ...grid,
+        validateSnapshot: (raw) => {
+          trace.push("validate");
+          return accept ? grid.validateSnapshot(raw) : { ok: false, error: "rejected" };
+        },
+      });
+      const admitted = admitReportSubmission(submission, {
+        ...makeConfig("r_nonfinite", "report", { adapters }),
+        projectSnapshot: (raw) => {
+          trace.push("project");
+          return { ok: true, value: raw };
+        },
+      });
+      assertEqual(admitted.ok, accept, `admission result when the validator ${accept ? "accepts" : "rejects"}`);
+      assertEqual(trace.join(","), accept ? "validate,project,validate" : "validate", "validate before project");
+      parityLog.push(`validate_then_project_${accept}=>${trace.join(",")}`);
+    }
+  });
+
+  await runCase("report.adapter_methods_keep_their_receiver", async () => {
+    // An adapter is an object whose methods may read `this`; create, edit and retry call them
+    // as methods, so a validator that accepts its own readyValue judges every path alike.
+    const gridKey = "astrozi-ai/bazi-ui/v1#PaipanGrid";
+    const adapters = makeAdapters();
+    adapters.set(gridKey, {
+      readyValue: 2,
+      validateSnapshot(raw: unknown) {
+        return raw === 1 || raw === (this as { readyValue?: unknown } | undefined)?.readyValue
+          ? { ok: true as const }
+          : { ok: false as const, error: "unexpected selection" };
+      },
+      deriveStatus: () => "partial" as const,
+      extractEvidence: () => [],
+    } as DomainComponentAdapter);
+    const config = makeConfig("r_receiver", "report", {
+      adapters,
+      resolver: (entry) => ({ ok: true, snapshotRoot: entry.ref === "two" ? 2 : 1, sourceId: "engine:iching-bazi-v0.9" }),
+    });
+    const baziBlock = { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } };
+    const submission = (ref: string) => ({
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref } },
+    });
+    const createdTwo = HostSurfaceItem.create(config, submission("two"));
+    assert(createdTwo.ok, `create with readyValue failed: ${JSON.stringify(createdTwo)}`);
+    const created = HostSurfaceItem.create(config, submission("one"));
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    const retried = await created.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: 2,
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(retried.ok && retried.rev === 2, `retry with readyValue failed: ${JSON.stringify(retried)}`);
+    parityLog.push(`adapter_receiver=>${retried.ok}`);
+  });
+
+  await runCase("report.shipped_adapters_never_throw_on_shadowed_members", async () => {
+    // The shipped adapters read app data, so an own member named like an array method must not
+    // make them throw: the validator answers, and admission rejects or accepts as usual.
+    const outcome = async (run: () => unknown): Promise<unknown> => {
+      try {
+        return await run();
+      } catch (error) {
+        return { thrown: String(error) };
+      }
+    };
+    const rejectedWith = (res: unknown, code: string): boolean => {
+      const r = res as { ok?: boolean; code?: string; errors?: { code: string }[] };
+      return r.ok === false && (r.code === code || (r.errors ?? []).some((e) => e.code === code));
+    };
+    const shadowedSelection = () => ({
+      ...fixtures.baziSelection,
+      shenSha: { ...fixtures.baziSelection.shenSha, liunian: Object.assign([...fixtures.baziSelection.shenSha.liunian], { some: 1 }) },
+    });
+    assertEqual(validatePaipanSelectionSnapshot(shadowedSelection()).ok, true, "PaipanGrid validator ignores an own some member");
+    // Without a projection (hostless admission) the validator keeps its earlier answer for holes:
+    // like list.some, the intrinsic skips them, so a one-slot empty shenSha list is accepted.
+    for (const field of ["liunian", "dayun", "year", "month", "day", "hour"] as const) {
+      const holey = { ...fixtures.baziSelection, shenSha: { ...fixtures.baziSelection.shenSha, [field]: Array(1) } };
+      assertEqual(validatePaipanSelectionSnapshot(holey).ok, true, `PaipanGrid validator skips a hole in shenSha.${field}`);
+    }
+    const baseResolver = makeResolver();
+    const config = (statusOverrides?: ReadonlyMap<string, BlockStatus>) =>
+      makeConfig("r_shadowed", "report", {
+        statusOverrides,
+        resolver: (entry, name) =>
+          entry.ref === "shadowed"
+            ? { ok: true, snapshotRoot: shadowedSelection(), sourceId: "engine:iching-bazi-v0.9" }
+            : baseResolver(entry, name),
+      });
+    const baziBlock = { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } };
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } };
+    const created = await outcome(() =>
+      HostSurfaceItem.create(config(), {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+        bindings: { bazi_b: { ref: "shadowed" } },
+      }),
+    );
+    assert(rejectedWith(created, "snapshot_invalid"), `create: ${JSON.stringify(created)}`);
+    const editBase = HostSurfaceItem.create(config(), {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(editBase.ok, `Create failed: ${JSON.stringify(editBase)}`);
+    const edited = await outcome(() =>
+      editBase.item.edit({
+        baseRev: 1,
+        submission: {
+          components: [{ id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] }, kpiBlock, baziBlock],
+          bindings: { bazi_b: { ref: "shadowed" } },
+        },
+      }),
+    );
+    assert(rejectedWith(edited, "snapshot_invalid"), `edit: ${JSON.stringify(edited)}`);
+    const retryBase = HostSurfaceItem.create(config(new Map([["bazi_blk", "failed"]])), {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(retryBase.ok, `Create failed: ${JSON.stringify(retryBase)}`);
+    const before = JSON.stringify(retryBase.item.record());
+    const retried = await outcome(() =>
+      retryBase.item.retryBlock("bazi_blk", async () => ({ kind: "snapshot", snapshotRoot: shadowedSelection(), sourceId: "engine:iching-bazi-v0.9" })),
+    );
+    assert(rejectedWith(retried, "snapshot_invalid"), `retry: ${JSON.stringify(retried)}`);
+    assertEqual(JSON.stringify(retryBase.item.record()), before, "rejected retry commits nothing");
+
+    // KpiStrip status and evidence walk the validated items by index; admission without a
+    // projection hands them the snapshot as returned.
+    const shadowedItems = [
+      ["filter", (items: unknown[]) => Object.assign(items, { filter: 1 })],
+      ["iterator", (items: unknown[]) => Object.assign(items, { [Symbol.iterator]: 1 })],
+      ["species", (items: unknown[]) => Object.assign(items, { constructor: { [Symbol.species]: Uint8Array } })],
+    ] as const;
+    for (const [label, shadow] of shadowedItems) {
+      const snapshot = { ...SAMPLE_KPI_SNAPSHOT, items: shadow([...SAMPLE_KPI_SNAPSHOT.items]) };
+      const admitted = await outcome(() =>
+        admitReportSubmission(
+          { components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock], bindings: { kpi_b: { ref: "kpi-v1" } } },
+          makeConfig("r_shadowed", "report", {
+            resolver: () => ({ ok: true, snapshotRoot: snapshot, sourceId: "mcp:findata-verified" }),
+          }),
+        ),
+      );
+      const ok = (admitted as { ok?: boolean }).ok === true;
+      assert(ok, `KpiStrip with shadowed items.${label}: ${JSON.stringify(admitted)}`);
+      const evidence = ok ? (admitted as { bindings: Map<string, { evidence: unknown }> }).bindings.get("kpi_b")!.evidence : null;
+      assertEqual(JSON.stringify(evidence), JSON.stringify(extractKpiEvidence(SAMPLE_KPI_SNAPSHOT)), `KpiStrip evidence with shadowed items.${label}`);
+      parityLog.push(`shadowed_kpi_${label}=>${ok}`);
+    }
+    parityLog.push(`shadowed_paipan=>rejected`);
+  });
+
+  await runCase("report.components_commit_as_projection", () => {
+    // create and edit admit and commit the JSON projection of each submitted component, so what
+    // they accept is exactly what record() writes and restore reads back.
+    const regWidget = registerCatalog({
+      catalogId: "example.org/widget/v1",
+      protocolVersion: "1.0",
+      components: {
+        Widget: {
+          type: "object",
+          properties: {
+            component: { const: "Widget" },
+            payload: {
+              type: "object",
+              properties: {
+                datum: { not: { type: "null" } },
+                rows: { type: "array", items: { not: { type: "null" } } },
+                note: { type: "string" },
+              },
+              required: ["datum", "rows"],
+              additionalProperties: false,
+            },
+          },
+          required: ["component", "payload"],
+          additionalProperties: false,
+        },
+      },
+    });
+    assert(regWidget.ok, `Widget catalog must register: ${JSON.stringify(regWidget)}`);
+    const config = makeConfig("r_widget", "card", { catalogs: new Map([...catalogs, [regWidget.catalog.catalogId, regWidget.catalog]]) });
+    const widget = (payload: unknown) => ({
+      components: [{ id: "root", component: "Widget", "@catalogId": "example.org/widget/v1", payload }],
+      bindings: {},
+    });
+    const roundTrips = (item: HostSurfaceItem, label: string) => {
+      const stored = JSON.stringify(item.record());
+      const restored = HostSurfaceItem.restore(config, JSON.parse(stored));
+      assert(restored.ok, `${label}: restore failed: ${JSON.stringify(restored)}`);
+      assertEqual(JSON.stringify(restored.item.record()), stored, `${label} round trips`);
+    };
+    const rejected = [
+      ["undefined_required_member", () => ({ datum: undefined, rows: [] }), "/components/0/payload/datum"],
+      ["non_finite_member", () => JSON.parse('{"datum":1e400,"rows":[]}'), "/components/0/payload/datum"],
+      ["undefined_array_item", () => ({ datum: 1, rows: [undefined] }), "/components/0/payload/rows/0"],
+    ] as const;
+    for (const [label, payload, pointer] of rejected) {
+      const created = HostSurfaceItem.create(config, widget(payload()));
+      assert(
+        !created.ok && created.errors.some((e) => e.code === "schema_invalid" && e.pointer === pointer),
+        `create ${label}: expected schema_invalid@${pointer}, got ${JSON.stringify(created).slice(0, 300)}`,
+      );
+      const base = HostSurfaceItem.create(config, widget({ datum: 1, rows: [] }));
+      assert(base.ok, `Create failed: ${JSON.stringify(base)}`);
+      const before = JSON.stringify(base.item.record());
+      const edited = base.item.edit({ baseRev: 1, submission: widget(payload()) });
+      assert(
+        !edited.ok && edited.code === "schema_invalid" && edited.errors.some((e) => e.pointer === pointer),
+        `edit ${label}: expected schema_invalid@${pointer}, got ${JSON.stringify(edited).slice(0, 300)}`,
+      );
+      assertEqual(JSON.stringify(base.item.record()), before, `rejected edit changes nothing (${label})`);
+      parityLog.push(`component_projection_${label}=>${created.ok ? "ok" : created.errors[0]!.code}`);
+    }
+    // A plain object with a numeric key and a `length` member is ordinary JSON: the walk reads its
+    // keys, never its `length`, so create, edit and restore answer instead of throwing.
+    const arrayLikeText = '{"datum":{"0":1,"length":{"toString":null}},"rows":[]}';
+    const catching = (run: () => unknown): any => {
+      try {
+        return run();
+      } catch (error) {
+        return { thrown: String(error) };
+      }
+    };
+    const arrayLikeCreate = catching(() => HostSurfaceItem.create(config, widget(JSON.parse(arrayLikeText))));
+    assert(arrayLikeCreate.ok === true, `create with an array-like object: ${JSON.stringify(arrayLikeCreate).slice(0, 300)}`);
+    roundTrips(arrayLikeCreate.item, "create with an array-like object");
+    const arrayLikeBase = HostSurfaceItem.create(config, widget({ datum: 1, rows: [] }));
+    assert(arrayLikeBase.ok, `Create failed: ${JSON.stringify(arrayLikeBase)}`);
+    const arrayLikeRecord = JSON.parse(JSON.stringify(arrayLikeBase.item.record()));
+    const arrayLikeEdit = catching(() => arrayLikeBase.item.edit({ baseRev: 1, submission: widget(JSON.parse(arrayLikeText)) }));
+    assert(arrayLikeEdit.ok === true, `edit with an array-like object: ${JSON.stringify(arrayLikeEdit).slice(0, 300)}`);
+    roundTrips(arrayLikeBase.item, "edit with an array-like object");
+    arrayLikeRecord.components[0].payload = JSON.parse(arrayLikeText);
+    const arrayLikeRestore = catching(() => HostSurfaceItem.restore(config, arrayLikeRecord));
+    assert(arrayLikeRestore.ok === true, `restore with an array-like object: ${JSON.stringify(arrayLikeRestore).slice(0, 300)}`);
+    parityLog.push(`component_projection_array_like=>${arrayLikeRestore.ok}`);
+
+    // An optional member set to undefined projects to a valid component: committed without it.
+    const optional = HostSurfaceItem.create(config, widget({ datum: 1, rows: [2], note: undefined }));
+    assert(optional.ok, `create with an undefined optional member: ${JSON.stringify(optional)}`);
+    roundTrips(optional.item, "create with an undefined optional member");
+    const optionalBase = HostSurfaceItem.create(config, widget({ datum: 1, rows: [] }));
+    assert(optionalBase.ok, `Create failed: ${JSON.stringify(optionalBase)}`);
+    const optionalEdit = optionalBase.item.edit({ baseRev: 1, submission: widget({ datum: 2, rows: [], note: undefined }) });
+    assert(optionalEdit.ok, `edit with an undefined optional member: ${JSON.stringify(optionalEdit)}`);
+    roundTrips(optionalBase.item, "edit with an undefined optional member");
+  });
+
+  await runCase("report.uncommittable_evidence_rejected", async () => {
+    // Evidence is extracted from a valid snapshot, so the extractor can still produce rows
+    // record() cannot write back: 1e303 million scales to Infinity, and an extra member is not
+    // the closed row shape. create, edit and retry reject the snapshot and commit nothing.
+    const hugeKpi: KpiSnapshot = {
+      ...SAMPLE_KPI_SNAPSHOT,
+      items: [{ id: "rev", label: "Revenue", kind: "amount", value: 1e303 }],
+    };
+    const baseResolver = makeResolver();
+    const taggedRowsAdapters = (statusOverrides?: ReadonlyMap<string, BlockStatus>) => {
+      // A tagged array fails the projection; admission must reject it, not spread the tag away
+      // and commit (and compare against) the unprojected -0 rows.
+      const adapters = makeAdapters(statusOverrides);
+      const kpi = adapters.get("aimpact-inc/fin-ui/v1#KpiStrip")!;
+      adapters.set("aimpact-inc/fin-ui/v1#KpiStrip", {
+        ...kpi,
+        extractEvidence: (snap) =>
+          Object.assign(kpi.extractEvidence(snap).map((row) => ({ ...row, value: -0 })), { tag: "rows" }),
+      });
+      return adapters;
+    };
+    const labelledAdapters = (
+      statusOverrides?: ReadonlyMap<string, BlockStatus>,
+      extra: Record<string, unknown> = { label: "Revenue" },
+    ) => {
+      const adapters = makeAdapters(statusOverrides);
+      const kpi = adapters.get("aimpact-inc/fin-ui/v1#KpiStrip")!;
+      adapters.set("aimpact-inc/fin-ui/v1#KpiStrip", {
+        ...kpi,
+        extractEvidence: (snap) => kpi.extractEvidence(snap).map((row) => ({ ...row, ...extra })),
+      });
+      return adapters;
+    };
+    const variants = [
+      {
+        name: "tagged_rows",
+        config: (failed: boolean) =>
+          makeConfig("r_evidence", "report", {
+            adapters: taggedRowsAdapters(failed ? new Map([["kpi_blk", "failed"]]) : undefined),
+          }),
+        retrySnapshot: SAMPLE_KPI_SNAPSHOT_V2,
+      },
+      {
+        name: "scaled_to_infinity",
+        config: (failed: boolean) =>
+          makeConfig("r_evidence", "report", {
+            statusOverrides: failed ? new Map([["kpi_blk", "failed"]]) : undefined,
+            resolver: (entry, name) => (failed || entry.ref !== "kpi-v1" ? baseResolver(entry, name) : { ok: true, snapshotRoot: hugeKpi, sourceId: "mcp:findata-verified" }),
+          }),
+        retrySnapshot: hugeKpi,
+      },
+      {
+        name: "extra_member",
+        config: (failed: boolean) =>
+          makeConfig("r_evidence", "report", {
+            adapters: labelledAdapters(failed ? new Map([["kpi_blk", "failed"]]) : undefined),
+          }),
+        retrySnapshot: SAMPLE_KPI_SNAPSHOT_V2,
+      },
+      {
+        name: "undefined_extra_member",
+        config: (failed: boolean) =>
+          makeConfig("r_evidence", "report", {
+            adapters: labelledAdapters(failed ? new Map([["kpi_blk", "failed"]]) : undefined, { label: undefined }),
+          }),
+        retrySnapshot: SAMPLE_KPI_SNAPSHOT_V2,
+      },
+    ];
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } };
+    const baziBlock = { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } };
+    for (const variant of variants) {
+      const created = HostSurfaceItem.create(variant.config(false), {
+        components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assertHasErrorCode(created, "snapshot_invalid", `create_evidence_${variant.name}`, parityLog);
+      assert(!created.ok && created.errors.some((e) => e.pointer === "/bindings/kpi_b"), `create ${variant.name}: ${JSON.stringify(created)}`);
+
+      const editBase = HostSurfaceItem.create(variant.config(false), {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+        bindings: { bazi_b: { ref: "bazi-case-0" } },
+      });
+      assert(editBase.ok, `Create failed: ${JSON.stringify(editBase)}`);
+      const beforeEdit = JSON.stringify(editBase.item.record());
+      const edited = editBase.item.edit({
+        baseRev: 1,
+        submission: {
+          components: [{ id: "root", component: "Column", children: ["bazi_blk", "kpi_blk"] }, baziBlock, kpiBlock],
+          bindings: { kpi_b: { ref: "kpi-v1" } },
+        },
+      });
+      assertHasErrorCode(edited, "snapshot_invalid", `edit_evidence_${variant.name}`, parityLog);
+      assert(!edited.ok && edited.errors.some((e) => e.pointer === "/bindings/kpi_b"), `edit ${variant.name}: ${JSON.stringify(edited)}`);
+      assertEqual(JSON.stringify(editBase.item.record()), beforeEdit, `rejected edit commits nothing (${variant.name})`);
+
+      const retryBase = HostSurfaceItem.create(variant.config(true), {
+        components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assert(retryBase.ok, `Create failed: ${JSON.stringify(retryBase)}`);
+      const beforeRetry = JSON.stringify(retryBase.item.record());
+      const retry = await retryBase.item.retryBlock("kpi_blk", async () => ({
+        kind: "snapshot",
+        snapshotRoot: variant.retrySnapshot,
+        sourceId: "mcp:findata-verified",
+      }));
+      assert(!retry.ok && retry.code === "snapshot_invalid", `retry ${variant.name}: ${JSON.stringify(retry)}`);
+      assertEqual(JSON.stringify(retryBase.item.record()), beforeRetry, `rejected retry commits nothing (${variant.name})`);
+      parityLog.push(`retry_evidence_${variant.name}=>${retry.code}`);
+    }
+  });
+
+  await runCase("report.restore_fails_closed", () => {
+    const config = makeConfig("r_restore_neg", "report");
+    const created = HostSurfaceItem.create(config, {
+      components: [
+        { id: "root", component: "Column", children: ["kpi_blk"] },
+        { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } },
+      ],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    type MutableRecord = Record<string, any>;
+    const fresh = (): MutableRecord => JSON.parse(JSON.stringify(created.item.record())) as MutableRecord;
+
+    const danglingCitation = (): MutableRecord => {
+      const rec = fresh();
+      rec.components[0].children.push("nar_bad");
+      rec.components.push({ id: "nar_bad", component: "Narrative", text: "See block.", citations: ["ghost_blk"] });
+      return rec;
+    };
+    const createWithDangling = HostSurfaceItem.create(makeConfig("r_restore_neg", "report"), {
+      components: danglingCitation().components,
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(!createWithDangling.ok, "create rejects a dangling citation");
+    const admissionError = createWithDangling.errors[0]!;
+
+    // A wide array yields one diagnostic per item; collecting them must not spread the whole list
+    // into one call, so a 140000-item citation list fails closed instead of throwing a RangeError.
+    const wideCitations = (): MutableRecord => {
+      const rec = fresh();
+      rec.components[0].children.push("nar_wide");
+      rec.components.push({ id: "nar_wide", component: "Narrative", text: "See block.", citations: Array(140000).fill(null) });
+      return rec;
+    };
+    const outcome = (run: () => unknown): any => {
+      try {
+        return run();
+      } catch (error) {
+        return { thrown: String(error) };
+      }
+    };
+    const wideRestore = outcome(() => HostSurfaceItem.restore(config, wideCitations()));
+    assert(wideRestore.ok === false && wideRestore.errors.length > 0, `restore with 140000 citations: ${JSON.stringify(wideRestore).slice(0, 200)}`);
+    const wideCreate = outcome(() =>
+      HostSurfaceItem.create(makeConfig("r_restore_neg", "report"), { components: wideCitations().components, bindings: { kpi_b: { ref: "kpi-v1" } } }),
+    );
+    assert(wideCreate.ok === false && wideCreate.errors.length > 0, `create with 140000 citations: ${JSON.stringify(wideCreate).slice(0, 200)}`);
+    assertEqual(wideRestore.errors[0].code, wideCreate.errors[0].code, "restore and create report the same admission error");
+    parityLog.push(`wide_citations=>${wideRestore.errors[0].code}:${wideRestore.errors.length}`);
+
+    // With unknown elements allowed, admission drops unrecognized components. create and edit
+    // never commit an empty component list, and restore rejects a record it would silently shrink.
+    const lenient = makeConfig("r_restore_neg", "report", { validationConfig: { allowUnknownElements: true } });
+    const unknownOnly = { components: [{ id: "root", component: "FutureWidget" }], bindings: {} };
+    const unknownCreate = HostSurfaceItem.create(lenient, unknownOnly);
+    assert(
+      !unknownCreate.ok && unknownCreate.errors.some((e) => e.code === "schema_invalid" && e.pointer === "/components"),
+      `create with only unknown components: ${JSON.stringify(unknownCreate)}`,
+    );
+    const lenientBase = HostSurfaceItem.create(lenient, {
+      components: fresh().components,
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(lenientBase.ok, `Create failed: ${JSON.stringify(lenientBase)}`);
+    const lenientBefore = JSON.stringify(lenientBase.item.record());
+    const unknownEdit = lenientBase.item.edit({ baseRev: 1, submission: unknownOnly });
+    assert(
+      !unknownEdit.ok && unknownEdit.code === "schema_invalid" && unknownEdit.errors.some((e) => e.pointer === "/components"),
+      `edit with only unknown components: ${JSON.stringify(unknownEdit)}`,
+    );
+    assertEqual(JSON.stringify(lenientBase.item.record()), lenientBefore, "rejected all-unknown edit changes nothing");
+    const mixedRecord = JSON.parse(lenientBefore);
+    mixedRecord.components.push({ id: "future", component: "FutureWidget" });
+    const mixedRestore = HostSurfaceItem.restore(lenient, mixedRecord);
+    const droppedPointer = `/components/${mixedRecord.components.length - 1}`;
+    assert(
+      !mixedRestore.ok && mixedRestore.errors.some((e) => e.code === "schema_invalid" && e.pointer === droppedPointer),
+      `restore that would drop an unknown component: ${JSON.stringify(mixedRestore)}`,
+    );
+    parityLog.push(`unknown_components=>${unknownCreate.ok}:${unknownEdit.ok}:${mixedRestore.ok}`);
+
+    const withoutFinUi = new Map([...catalogs].filter(([id]) => id !== "aimpact-inc/fin-ui/v1"));
+    const cases: readonly {
+      readonly label: string;
+      readonly record: MutableRecord;
+      readonly config?: HostItemConfig;
+      readonly code: string;
+      readonly pointer: string;
+    }[] = [
+      { label: "restore_record_version", record: { ...fresh(), recordVersion: 2 }, code: "schema_invalid", pointer: "/recordVersion" },
+      { label: "restore_item_id_mismatch", record: fresh(), config: makeConfig("r_other", "report"), code: "schema_invalid", pointer: "/itemId" },
+      { label: "restore_presentation_mismatch", record: fresh(), config: makeConfig("r_restore_neg", "card"), code: "schema_invalid", pointer: "/presentation" },
+      {
+        label: "restore_digest_mismatch",
+        record: (() => {
+          const rec = fresh();
+          rec.bindings.kpi_b.snapshotRoot.asOf = "2027-01-01";
+          return rec;
+        })(),
+        code: "snapshot_invalid",
+        pointer: "/bindings/kpi_b/digest",
+      },
+      {
+        label: "restore_source_untrusted",
+        record: fresh(),
+        config: makeConfig("r_restore_neg", "report", { trustedSources: new Set(["engine:iching-bazi-v0.9"]) }),
+        code: "source_untrusted",
+        pointer: "/bindings/kpi_b/sourceId",
+      },
+      {
+        label: "restore_adapter_missing",
+        record: fresh(),
+        config: makeConfig("r_restore_neg", "report", {
+          adapters: new Map([...makeAdapters()].filter(([key]) => key !== "aimpact-inc/fin-ui/v1#KpiStrip")),
+        }),
+        code: "snapshot_invalid",
+        pointer: "/bindings/kpi_b",
+      },
+      {
+        label: "restore_snapshot_validator_rejects",
+        record: (() => {
+          const rec = fresh();
+          rec.bindings.kpi_b.snapshotRoot = { bad: true };
+          rec.bindings.kpi_b.digest = snapshotDigest(rec.bindings.kpi_b.snapshotRoot);
+          rec.bindings.kpi_b.attempts[0].digest = rec.bindings.kpi_b.digest;
+          return rec;
+        })(),
+        code: "snapshot_invalid",
+        pointer: "/bindings/kpi_b/snapshotRoot",
+      },
+      {
+        label: "restore_binding_owner_mismatch",
+        record: (() => {
+          const rec = fresh();
+          rec.bindings.kpi_b.componentType = "PaipanGrid";
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: "/bindings/kpi_b/componentType",
+      },
+      ...(
+        [
+          ["restore_attempts_empty", (b: MutableRecord) => { b.attempts = []; }, "/bindings/kpi_b/attempts"],
+          ["restore_attempts_duplicate_id", (b: MutableRecord) => { b.attempts.push({ ...b.attempts[0] }); }, "/bindings/kpi_b/attempts/1/attemptId"],
+          ["restore_attempt_status_conflict", (b: MutableRecord) => { b.attempts[0].status = "partial"; }, "/bindings/kpi_b/attempts/0/status"],
+          ["restore_attempt_digest_conflict", (b: MutableRecord) => { b.attempts[0].digest = "fnv1a64:0000000000000000"; }, "/bindings/kpi_b/attempts/0/digest"],
+          [
+            "restore_attempt_initial_unpinned",
+            (b: MutableRecord) => {
+              b.attempts = [
+                { attemptId: "a1", status: "failed", failureCode: "upstream_timeout" },
+                { ...b.attempts[0], attemptId: "a2" },
+              ];
+            },
+            "/bindings/kpi_b/attempts/0/digest",
+          ],
+          [
+            "restore_attempt_historical_digest_format",
+            (b: MutableRecord) => {
+              b.attempts = [
+                { attemptId: "a1", status: "partial", digest: "sha256:not-a-snapshot-digest" },
+                { ...b.attempts[0], attemptId: "a2" },
+              ];
+            },
+            "/bindings/kpi_b/attempts/0/digest",
+          ],
+          ["restore_attempt_digest_and_failure", (b: MutableRecord) => { b.attempts[0].failureCode = "upstream_timeout"; }, "/bindings/kpi_b/attempts/0"],
+          [
+            "restore_attempt_failure_not_failed",
+            (b: MutableRecord) => {
+              b.status = "partial";
+              b.evidence = [];
+              b.attempts[0].status = "partial";
+              b.attempts.push({ attemptId: "a2", status: "partial", failureCode: "upstream_timeout" });
+            },
+            "/bindings/kpi_b/attempts/1/status",
+          ],
+          [
+            "restore_attempt_after_ready",
+            (b: MutableRecord) => {
+              b.status = "failed";
+              b.evidence = [];
+              b.attempts.push({ attemptId: "a2", status: "failed", failureCode: "upstream_timeout" });
+            },
+            "/bindings/kpi_b/attempts/1",
+          ],
+          [
+            "restore_evidence_on_non_ready",
+            (b: MutableRecord) => {
+              b.status = "failed";
+              b.attempts[0].status = "failed";
+            },
+            "/bindings/kpi_b/evidence",
+          ],
+        ] as const
+      ).map(([label, mutate, pointer]) => {
+        const rec = fresh();
+        mutate(rec.bindings.kpi_b);
+        // Keep the block status projection consistent so only the attempt history is at fault.
+        rec.statusByComponentId.kpi_blk = rec.bindings.kpi_b.status;
+        return { label, record: rec, code: "schema_invalid", pointer };
+      }),
+      {
+        label: "restore_retired_id_not_string",
+        record: { ...fresh(), retiredHostBoundIds: [{ toString: 0, valueOf: 0 }, "retired"] },
+        code: "schema_invalid",
+        pointer: "/retiredHostBoundIds/0",
+      },
+      {
+        label: "restore_catalog_not_installed",
+        record: fresh(),
+        config: makeConfig("r_restore_neg", "report", { catalogs: withoutFinUi }),
+        code: "catalog_not_installed",
+        pointer: "/components/1/@catalogId",
+      },
+      {
+        // Uninstalling a catalog removes its adapters too; the component reports the catalog, not
+        // its binding (restore_adapter_missing keeps snapshot_invalid when only the adapter is gone).
+        label: "restore_catalog_and_adapter_removed",
+        record: fresh(),
+        config: makeConfig("r_restore_neg", "report", {
+          catalogs: withoutFinUi,
+          adapters: new Map([...makeAdapters()].filter(([key]) => key !== "aimpact-inc/fin-ui/v1#KpiStrip")),
+        }),
+        code: "catalog_not_installed",
+        pointer: "/components/1/@catalogId",
+      },
+      { label: "restore_admission_rule", record: danglingCitation(), code: admissionError.code, pointer: admissionError.pointer },
+      {
+        label: "restore_unreferenced_binding",
+        record: (() => {
+          const rec = fresh();
+          rec.bindings.extra_b = { ...rec.bindings.kpi_b, bindingName: "extra_b" };
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: "/bindings",
+      },
+      {
+        label: "restore_identity_mismatch",
+        record: (() => {
+          const rec = fresh();
+          rec.hostBoundByComponentId.ghost_blk = { ...rec.hostBoundByComponentId.kpi_blk, bindingName: "ghost_b" };
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: "/hostBoundByComponentId",
+      },
+      {
+        label: "restore_status_mismatch",
+        record: (() => {
+          const rec = fresh();
+          rec.statusByComponentId.kpi_blk = "failed";
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: "/statusByComponentId",
+      },
+    ];
+    assertEqual(admissionError.code, "citation_invalid", "dangling citation is an admission rule, not a shape error");
+    for (const c of cases) {
+      const res = HostSurfaceItem.restore(c.config ?? config, c.record);
+      assertHasErrorCode(res, c.code, c.label, parityLog);
+      assert(
+        !res.ok && res.errors.some((e) => e.code === c.code && e.pointer === c.pointer),
+        `${c.label}: expected ${c.code}@${c.pointer}, got ${JSON.stringify(res)}`,
+      );
+    }
   });
 
   await runCase("report.retry_coalescing_and_mid_retry_block_replaced", async () => {
@@ -1128,9 +2670,9 @@ export async function runReportSuite(
     releaseRerun();
     const raceOutcome = await inFlight;
     assert(!raceOutcome.ok && raceOutcome.code === "block_replaced", `Expected block_replaced, got ${JSON.stringify(raceOutcome)}`);
-    assertEqual(raceItem.snapshot().rev, 2, "discarded retry must not bump rev");
-    assert(!raceItem.snapshot().hostBoundByComponentId.has("kpi_blk"), "deleted block must not reappear");
-    assert(raceItem.snapshot().hostBoundByComponentId.has("kpi_blk_v2"), "replacement block preserved");
+    assertEqual(raceItem.record().rev, 2, "discarded retry must not bump rev");
+    assert(!Object.hasOwn(raceItem.record().hostBoundByComponentId, "kpi_blk"), "deleted block must not reappear");
+    assert(Object.hasOwn(raceItem.record().hostBoundByComponentId, "kpi_blk_v2"), "replacement block preserved");
     parityLog.push("retry_race=>block_replaced");
 
     // 2. Concurrent overlapping retries coalesce to one rerun and one rev bump.
@@ -1166,7 +2708,7 @@ export async function runReportSuite(
     const [r1, r2] = await Promise.all([p1, p2]);
     assertEqual(rerunCalls, 1, "overlapping retries coalesce to one rerun");
     assert(r1.ok && r2.ok && r1.rev === 2 && r2.rev === 2 && r1.attemptId === "a2", "coalesced retry returns a2 rev=2");
-    assertEqual(overlapCreated.item.snapshot().rev, 2, "rev bumped once");
+    assertEqual(overlapCreated.item.record().rev, 2, "rev bumped once");
   });
 
   // ---------------------------------------------------------------------------
@@ -1298,6 +2840,42 @@ export async function runReportSuite(
       makeConfig("r_empty_root", "report"),
     );
     assertHasErrorCode(emptyRoot, "filter_empty_container", "filter_empty_root_only_filterbar", parityLog);
+
+    // A root with 140000 references to one filtered leaf: the visibility walk collects child ids
+    // one by one, so create and restore report the empty container instead of throwing.
+    const wideLayout = () => [
+      { id: "root", component: "Column", children: ["flt", ...Array<string>(140000).fill("nar")] },
+      {
+        id: "flt",
+        component: "FilterBar",
+        filterId: "period",
+        label: "Period",
+        defaultValue: "annual",
+        options: [
+          { value: "annual", label: "Annual" },
+          { value: "quarterly", label: "Quarterly" },
+        ],
+      },
+      { id: "nar", component: "Narrative", text: "Annual view.", visibleWhen: { filter: "period", in: ["annual"] } },
+    ];
+    const wideConfig = makeConfig("r_wide_filter", "report");
+    const catching = (run: () => unknown): any => {
+      try {
+        return run();
+      } catch (error) {
+        return { thrown: String(error) };
+      }
+    };
+    const wideCreate = catching(() => HostSurfaceItem.create(wideConfig, { components: wideLayout(), bindings: {} }));
+    assertHasErrorCode(wideCreate, "filter_empty_container", "filter_empty_wide_child_list_create", parityLog);
+    const narrowItem = HostSurfaceItem.create(wideConfig, {
+      components: [{ id: "root", component: "Column", children: ["nar"] }, { id: "nar", component: "Narrative", text: "Annual view." }],
+      bindings: {},
+    });
+    assert(narrowItem.ok, `Create failed: ${JSON.stringify(narrowItem)}`);
+    const wideRecord = { ...JSON.parse(JSON.stringify(narrowItem.item.record())), components: wideLayout() };
+    const wideRestore = catching(() => HostSurfaceItem.restore(wideConfig, JSON.parse(JSON.stringify(wideRecord))));
+    assertHasErrorCode(wideRestore, "filter_empty_container", "filter_empty_wide_child_list_restore", parityLog);
 
     // Container hidden under the same filter as its child stays valid.
     const hiddenContainerValid = admitReportSubmission(
@@ -1518,7 +3096,7 @@ export async function runReportSuite(
         editMovesFilterUnderCond.errors.some((e) => e.code === "schema_invalid" && e.pointer === "/components/3"),
       `edit_filter_under_visibleWhen expected pointer /components/3, got ${JSON.stringify(editMovesFilterUnderCond)}`,
     );
-    assertEqual(filterUnconditionalParent.item.snapshot().rev, 1, "rejected filter nesting edit leaves rev unchanged");
+    assertEqual(filterUnconditionalParent.item.record().rev, 1, "rejected filter nesting edit leaves rev unchanged");
   });
 
   // ---------------------------------------------------------------------------
@@ -1781,13 +3359,14 @@ export async function runReportSuite(
     assert(nestedEditResult !== undefined, "reentrant edit callback must have fired");
     assertHasErrorCode(nestedEditResult, "stale_base_rev", "reentrant_edit_rejected", parityLog);
     assert(outerEdit.ok && outerEdit.rev === 2, `Outer edit should commit rev=2: ${JSON.stringify(outerEdit)}`);
-    assertEqual(liveItem.snapshot().editsUsed, 1, "reentrant edit must not charge editsUsed");
+    assertEqual(liveItem.record().editsUsed, 1, "reentrant edit must not charge editsUsed");
 
     // Prototype-safe status map for own `"__proto__"` component ID across create, read, and retry.
+    const protoConfig = makeConfig("r_proto", "report", {
+      statusOverrides: new Map([["__proto__", "failed"]]),
+    });
     const protoCreated = HostSurfaceItem.create(
-      makeConfig("r_proto", "report", {
-        statusOverrides: new Map([["__proto__", "failed"]]),
-      }),
+      protoConfig,
       {
         components: [
           { id: "root", component: "Column", children: ["__proto__"] },
@@ -1802,10 +3381,15 @@ export async function runReportSuite(
       },
     );
     assert(protoCreated.ok, `Proto component create failed: ${JSON.stringify(protoCreated)}`);
-    const protoSnap1 = protoCreated.item.snapshot();
-    assertEqual(Object.getPrototypeOf(protoSnap1.statusByComponentId), null, "snapshot status map has null prototype");
-    assert(Object.hasOwn(protoSnap1.statusByComponentId, "__proto__"), "snapshot status map has own __proto__");
-    assertEqual(protoSnap1.statusByComponentId["__proto__"], "failed", "initial __proto__ status is failed");
+    const protoRecord1 = protoCreated.item.record();
+    const protoRecordRoundTrip = JSON.parse(JSON.stringify(protoRecord1)) as typeof protoRecord1;
+    assert(Object.hasOwn(protoRecord1.statusByComponentId, "__proto__"), "record status map has own __proto__");
+    assert(Object.hasOwn(protoRecordRoundTrip.statusByComponentId, "__proto__"), "JSON round trip keeps own __proto__ status");
+    assert(Object.hasOwn(protoRecordRoundTrip.hostBoundByComponentId, "__proto__"), "JSON round trip keeps own __proto__ identity");
+    assertEqual(protoRecord1.statusByComponentId["__proto__"], "failed", "initial __proto__ status is failed");
+    const protoRestored = HostSurfaceItem.restore(protoConfig, protoRecordRoundTrip);
+    assert(protoRestored.ok, `Proto record restore failed: ${JSON.stringify(protoRestored)}`);
+    assertEqual(JSON.stringify(protoRestored.item.record()), JSON.stringify(protoRecord1), "restored __proto__ item records the same state");
 
     const protoRead1 = protoCreated.item.readForRenderer(
       new Set(["aimpact-inc/gen-ui/standard/v1", "aimpact-inc/fin-ui/v1"]),
@@ -1824,7 +3408,7 @@ export async function runReportSuite(
       sourceId: "mcp:findata-verified",
     }));
     assert(protoRetry.ok && protoRetry.status === "ready", `Proto retry failed: ${JSON.stringify(protoRetry)}`);
-    assertEqual(protoCreated.item.snapshot().statusByComponentId["__proto__"], "ready", "retried __proto__ status is ready");
+    assertEqual(protoCreated.item.record().statusByComponentId["__proto__"], "ready", "retried __proto__ status is ready");
     parityLog.push("proto_status=>ready");
   });
 

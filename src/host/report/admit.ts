@@ -25,6 +25,8 @@ import {
 } from "./filter-select.ts";
 import type {
   BlockStatus,
+  EvidenceNumber,
+  EvidenceProjectionResult,
   ReportAdmitOptions,
   ReportAdmitResult,
   ReportBindingRecord,
@@ -206,7 +208,7 @@ export function admitReportSubmission(
   // 2. Delegate strict A2UI v1.0 & D3 profile checks to `#5` (`admitModelSubmission`).
   const snapshotValidators = new Map<string, SnapshotValidator>();
   for (const [key, adapter] of options.adapters.entries()) {
-    snapshotValidators.set(key, adapter.validateSnapshot);
+    snapshotValidators.set(key, (snapshot) => adapter.validateSnapshot(snapshot));
   }
 
   const corePrior: PriorSurfaceState | undefined = options.prior
@@ -239,6 +241,7 @@ export function admitReportSubmission(
     policy: options.catalogPolicy,
     resolver: options.resolver,
     trustedSources: options.trustedSources,
+    projectSnapshot: options.projectSnapshot,
     checkText: options.checkText,
     prior: corePrior,
     // Defer strict orphan rejection until after citation validation so citing an unmounted
@@ -328,7 +331,26 @@ export function admitReportSubmission(
         componentId: compId,
         bindingName: ident.bindingName,
       });
-      const evidence = status === "ready" ? [...adapter.extractEvidence(coreRec.snapshotRoot)] : [];
+      let evidence: readonly EvidenceNumber[] = [];
+      if (status === "ready") {
+        const rows = adapter.extractEvidence(coreRec.snapshotRoot);
+        const projected: EvidenceProjectionResult = options.projectEvidence
+          ? options.projectEvidence(rows)
+          : { ok: true, value: [...rows] };
+        if (!projected.ok) {
+          return {
+            ok: false,
+            errors: [
+              {
+                code: "snapshot_invalid",
+                pointer: `/bindings/${ident.bindingName}`,
+                message: `Binding "${ident.bindingName}" evidence ${projected.error}`,
+              },
+            ],
+          };
+        }
+        evidence = projected.value;
+      }
       const record: ReportBindingRecord = {
         ...coreRec,
         status,

@@ -30,6 +30,15 @@ import {
 } from "./types.ts";
 import { isValidUax31Identifier } from "./uax31.ts";
 
+/**
+ * Appends `items` one by one: `target.push(...items)` passes every item as a call argument, which
+ * throws a RangeError once a wide input (for example a 140000-item array) yields that many
+ * diagnostics.
+ */
+function appendAll<T>(target: T[], items: readonly T[]): void {
+  for (const item of items) target.push(item);
+}
+
 const V1_OPERATION_KEYS = new Set([
   "createSurface",
   "updateComponents",
@@ -984,7 +993,7 @@ export class A2uiV1MessageValidator {
           message: "createSurface.surfaceId must be a non-empty string",
         }),
       );
-      errors.push(...localErrors);
+      appendAll(errors, localErrors);
       return;
     }
     const surfaceId = body.surfaceId;
@@ -1064,7 +1073,7 @@ export class A2uiV1MessageValidator {
     }
 
     if (localErrors.length > 0) {
-      errors.push(...localErrors);
+      appendAll(errors, localErrors);
       return;
     }
 
@@ -1112,7 +1121,7 @@ export class A2uiV1MessageValidator {
           message: "updateComponents.surfaceId must be a non-empty string",
         }),
       );
-      errors.push(...localErrors);
+      appendAll(errors, localErrors);
       return;
     }
     const surfaceId = body.surfaceId;
@@ -1142,7 +1151,7 @@ export class A2uiV1MessageValidator {
     );
 
     if (localErrors.length > 0) {
-      errors.push(...localErrors);
+      appendAll(errors, localErrors);
       return;
     }
 
@@ -1203,7 +1212,7 @@ export class A2uiV1MessageValidator {
         pointer: compPtr,
       });
       if (!res.ok) {
-        errors.push(...res.errors);
+        appendAll(errors, res.errors);
         continue;
       }
 
@@ -1221,7 +1230,7 @@ export class A2uiV1MessageValidator {
       surfaceId,
       rootPointer: "/components",
     });
-    errors.push(...topoErrors);
+    appendAll(errors, topoErrors);
   }
 
   #validateUpdateDataModel(

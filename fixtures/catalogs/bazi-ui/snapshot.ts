@@ -123,7 +123,9 @@ export function validatePaipanSelectionSnapshot(raw: unknown): SnapshotValidatio
   if (!isPlainRecord(raw.shenSha)) return { ok: false, error: "PaipanSelection.shenSha must be an object" };
   for (const colKey of COLUMN_KEYS) {
     const list = raw.shenSha[colKey];
-    if (!Array.isArray(list) || list.some((item) => typeof item !== "string")) {
+    // The intrinsic, not `list.some`: an own `some` member on app data must not replace the check
+    // or make the validator throw. Holes are skipped, as `list.some` skips them.
+    if (!Array.isArray(list) || Array.prototype.some.call(list, (item: unknown) => typeof item !== "string")) {
       return { ok: false, error: `PaipanSelection.shenSha.${colKey} must be string[]` };
     }
   }

@@ -15,6 +15,15 @@ import {
   type JsonSchema,
 } from "./types.ts";
 
+/**
+ * Appends `items` one by one: `target.push(...items)` passes every item as a call argument, which
+ * throws a RangeError once a wide input (for example a 140000-item array) yields that many
+ * diagnostics.
+ */
+function appendAll<T>(target: T[], items: readonly T[]): void {
+  for (const item of items) target.push(item);
+}
+
 const SUPPORTED_SCHEMA_KEYWORDS = new Set([
   // Validation keywords
   "type",
@@ -752,10 +761,10 @@ function evalSchema(
       nextInDyn,
       nextInNonText,
     );
-    errors.push(...sub.errors);
+    appendAll(errors, sub.errors);
     for (const k of sub.evaluatedProps) evaluatedProps.add(k);
     if (matches) {
-      if (sub.matches) matches.push(...sub.matches);
+      if (sub.matches) appendAll(matches, sub.matches);
       if (isNonTextRef && inDynamicString && sub.errors.length === 0) {
         matches.push({ pointer, value, kind: "non_string_text" });
       } else if (
@@ -790,9 +799,9 @@ function evalSchema(
         inDynamicString,
         inNonTextRef,
       );
-      errors.push(...sub.errors);
+      appendAll(errors, sub.errors);
       for (const k of sub.evaluatedProps) evaluatedProps.add(k);
-      if (matches && sub.matches) matches.push(...sub.matches);
+      if (matches && sub.matches) appendAll(matches, sub.matches);
     }
   }
 
@@ -821,7 +830,7 @@ function evalSchema(
       });
     } else {
       for (const k of matched[0]!.evaluatedProps) evaluatedProps.add(k);
-      if (matches && matched[0]!.matches) matches.push(...matched[0]!.matches);
+      if (matches && matched[0]!.matches) appendAll(matches, matched[0]!.matches);
     }
   }
 
@@ -847,7 +856,7 @@ function evalSchema(
     } else {
       for (const m of matched) {
         for (const k of m.evaluatedProps) evaluatedProps.add(k);
-        if (matches && m.matches) matches.push(...m.matches);
+        if (matches && m.matches) appendAll(matches, m.matches);
       }
     }
   }
@@ -869,9 +878,9 @@ function evalSchema(
           inDynamicString,
           inNonTextRef,
         );
-        errors.push(...thenRes.errors);
+        appendAll(errors, thenRes.errors);
         for (const k of thenRes.evaluatedProps) evaluatedProps.add(k);
-        if (matches && thenRes.matches) matches.push(...thenRes.matches);
+        if (matches && thenRes.matches) appendAll(matches, thenRes.matches);
       }
     } else if (schema.else !== undefined) {
       const elseRes = evalSchema(
@@ -886,9 +895,9 @@ function evalSchema(
         inDynamicString,
         inNonTextRef,
       );
-      errors.push(...elseRes.errors);
+      appendAll(errors, elseRes.errors);
       for (const k of elseRes.evaluatedProps) evaluatedProps.add(k);
-      if (matches && elseRes.matches) matches.push(...elseRes.matches);
+      if (matches && elseRes.matches) appendAll(matches, elseRes.matches);
     }
   }
 
@@ -1059,8 +1068,8 @@ function evalSchema(
           false,
           inNonTextRef,
         );
-        errors.push(...itemRes.errors);
-        if (matches && itemRes.matches) matches.push(...itemRes.matches);
+        appendAll(errors, itemRes.errors);
+        if (matches && itemRes.matches) appendAll(matches, itemRes.matches);
       }
     } else if (matches && !inNonTextRef && schema.$ref === undefined) {
       for (let i = 0; i < value.length; i += 1) {
@@ -1132,7 +1141,7 @@ function evalSchema(
           effectiveRoot,
           false,
         );
-        errors.push(...pnRes.errors);
+        appendAll(errors, pnRes.errors);
       }
     }
 
@@ -1161,8 +1170,8 @@ function evalSchema(
           false,
           inNonTextRef,
         );
-        errors.push(...sub.errors);
-        if (matches && sub.matches) matches.push(...sub.matches);
+        appendAll(errors, sub.errors);
+        if (matches && sub.matches) appendAll(matches, sub.matches);
       }
 
       for (const [re, patSchema] of patEntries) {
@@ -1181,8 +1190,8 @@ function evalSchema(
             false,
             inNonTextRef,
           );
-          errors.push(...sub.errors);
-          if (matches && sub.matches) matches.push(...sub.matches);
+          appendAll(errors, sub.errors);
+          if (matches && sub.matches) appendAll(matches, sub.matches);
         }
       }
 
@@ -1211,8 +1220,8 @@ function evalSchema(
             false,
             inNonTextRef,
           );
-          errors.push(...sub.errors);
-          if (matches && sub.matches) matches.push(...sub.matches);
+          appendAll(errors, sub.errors);
+          if (matches && sub.matches) appendAll(matches, sub.matches);
         } else if (schema.additionalProperties === true) {
           evaluatedProps.add(key);
           if (matches && !inNonTextRef) {
@@ -1246,8 +1255,8 @@ function evalSchema(
             false,
             inNonTextRef,
           );
-          errors.push(...sub.errors);
-          if (matches && sub.matches) matches.push(...sub.matches);
+          appendAll(errors, sub.errors);
+          if (matches && sub.matches) appendAll(matches, sub.matches);
         } else if (matches && !inNonTextRef) {
           collectLiteralStrings(value[key], propPtr, matches);
         }

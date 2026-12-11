@@ -19,6 +19,7 @@ import type {
   CatalogPolicy,
   CheckTextHook,
   HostBoundIdentity,
+  SnapshotProjectionResult,
   SnapshotValidator,
 } from "../profile/index.ts";
 import type { BlockStatus } from "../upgrade/index.ts";
@@ -150,6 +151,11 @@ export interface PriorReportSurfaceState {
   readonly retiredHostBoundIds: ReadonlySet<string>;
 }
 
+/** Result of `ReportAdmitOptions.projectEvidence`. */
+export type EvidenceProjectionResult =
+  | { readonly ok: true; readonly value: readonly EvidenceNumber[] }
+  | { readonly ok: false; readonly error: string };
+
 export interface ReportAdmitOptions {
   readonly defaultCatalogId: string;
   readonly catalogs: ReadonlyMap<string, RegisteredCatalog>;
@@ -159,6 +165,13 @@ export interface ReportAdmitOptions {
   readonly catalogPolicy?: CatalogPolicy;
   readonly resolver?: BindingResolver;
   readonly trustedSources?: ReadonlySet<string>;
+  /** Forwarded to profile admission; see `AdmitOptions.projectSnapshot`. */
+  readonly projectSnapshot?: (snapshotRoot: unknown) => SnapshotProjectionResult;
+  /**
+   * Maps the evidence extracted for a new ready binding to the rows admission checks numbers
+   * against and stores, or rejects the binding (`snapshot_invalid`). Omitted: a copy of the rows.
+   */
+  readonly projectEvidence?: (evidence: readonly EvidenceNumber[]) => EvidenceProjectionResult;
   readonly checkText?: CheckTextHook;
   /** Optional custom number comparator hook; defaults to the generic comparator. */
   readonly numberComparator?: NumberCheckHook;
@@ -181,12 +194,21 @@ export type ReportAdmitResult =
   | ReportAdmitSuccess
   | { readonly ok: false; readonly errors: ReportError[] };
 
-export interface HostItemConfig extends Omit<ReportAdmitOptions, "prior" | "turnQuota" | "quotaMode"> {
+export interface HostItemConfig
+  extends Omit<
+    ReportAdmitOptions,
+    "prior" | "turnQuota" | "quotaMode" | "projectSnapshot" | "projectEvidence"
+  > {
   readonly itemId: string;
   readonly standardCatalogId?: string;
 }
 
-export interface HostItemSnapshot {
+/**
+ * JSON-serializable committed state of a `HostSurfaceItem` (ADR-068 D7): the app persists it and
+ * rebuilds the item with `HostSurfaceItem.restore`. In-flight edit and retry state is not recorded.
+ */
+export interface HostItemRecord {
+  readonly recordVersion: 1;
   readonly itemId: string;
   readonly presentation: Presentation;
   readonly defaultCatalogId: string;
@@ -195,10 +217,12 @@ export interface HostItemSnapshot {
   readonly turnsOpened: number;
   readonly modelCalls: number;
   readonly components: readonly ComponentInstance[];
-  readonly bindings: ReadonlyMap<string, ReportBindingRecord>;
-  readonly hostBoundByComponentId: ReadonlyMap<string, HostBoundIdentity>;
-  readonly retiredHostBoundIds: ReadonlySet<string>;
+  readonly bindings: Readonly<Record<string, ReportBindingRecord>>;
+  readonly hostBoundByComponentId: Readonly<Record<string, HostBoundIdentity>>;
+  /** Sorted ascending by UTF-16 code units. */
+  readonly retiredHostBoundIds: readonly string[];
   readonly statusByComponentId: Readonly<Record<string, BlockStatus>>;
+  readonly uiInitial: Readonly<Record<string, unknown>>;
 }
 
 export type EditResult =
@@ -237,7 +261,8 @@ export type RetryResult =
     }
   | {
       readonly ok: false;
-      readonly code: RetryErrorCode;
+      /** A `ReportErrorCode` when the candidate revision fails the committed-state re-admission. */
+      readonly code: RetryErrorCode | ReportErrorCode;
       readonly currentRev: number;
       readonly message: string;
     };

@@ -19,6 +19,7 @@ import type {
   BindingSourceRef,
   HostBoundIdentity,
   PriorSurfaceState,
+  SnapshotProjectionResult,
   SnapshotValidator,
 } from "./types.ts";
 
@@ -152,6 +153,7 @@ export interface ResolveBindingsParams {
   readonly resolver?: BindingResolver;
   readonly trustedSources?: ReadonlySet<string>;
   readonly snapshotValidators?: ReadonlyMap<string, SnapshotValidator>;
+  readonly projectSnapshot?: (snapshotRoot: unknown) => SnapshotProjectionResult;
 }
 
 export interface ResolveBindingsResult {
@@ -165,6 +167,26 @@ export interface ResolveBindingsResult {
  * preserve existing bindings without re-resolving across Turns) and D3.7 (Host-bound component id,
  * type, and binding name are immutable after commit).
  */
+/**
+ * The value admission digests and stores for a resolved snapshot. The validator checks the value
+ * as returned first; only then is it projected (when `project` is set), and the projection must
+ * pass the same validator. Retry re-admits a rerun snapshot through this function as well.
+ */
+export function admitSnapshotValue(
+  validator: SnapshotValidator,
+  snapshotRoot: unknown,
+  project?: (snapshotRoot: unknown) => SnapshotProjectionResult,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error?: string } {
+  const asReturned = validator(snapshotRoot);
+  if (!asReturned.ok) return asReturned;
+  if (!project) return { ok: true, value: snapshotRoot };
+  const projected = project(snapshotRoot);
+  if (!projected.ok) return projected;
+  const committed = validator(projected.value);
+  if (committed.ok) return projected;
+  return { ok: false, error: `Snapshot projection: ${committed.error ?? "failed closed validation"}` };
+}
+
 export function resolveAndAdmitBindings(params: ResolveBindingsParams): ResolveBindingsResult {
   const {
     resolvedEntries,
@@ -173,6 +195,7 @@ export function resolveAndAdmitBindings(params: ResolveBindingsParams): ResolveB
     resolver,
     trustedSources,
     snapshotValidators,
+    projectSnapshot,
   } = params;
 
   const errors: AdmissionError[] = [];
@@ -399,24 +422,26 @@ export function resolveAndAdmitBindings(params: ResolveBindingsParams): ResolveB
         continue;
       }
 
-      const snapCheck = validator(resolved.snapshotRoot);
-      if (!snapCheck.ok) {
+      const admittedSnapshot = admitSnapshotValue(validator, resolved.snapshotRoot, projectSnapshot);
+      if (!admittedSnapshot.ok) {
         errors.push({
           code: "snapshot_invalid",
           pointer: joinPointer("/bindings", bindingName),
-          message: snapCheck.error ?? `Snapshot failed closed validation for ${entry.comp.component}`,
+          message:
+            admittedSnapshot.error ?? `Snapshot failed closed validation for ${entry.comp.component}`,
         });
         continue;
       }
 
       // Store ONLY snapshotRoot (D3.3), never raw tool output.
+      const snapshotRoot = admittedSnapshot.value;
       bindingRecord = {
         bindingName,
         componentType: entry.comp.component,
         catalogId: entry.catalog.catalogId,
         sourceId: resolved.sourceId,
-        snapshotRoot: resolved.snapshotRoot,
-        digest: snapshotDigest(resolved.snapshotRoot),
+        snapshotRoot,
+        digest: snapshotDigest(snapshotRoot),
       };
       nextBindings.set(bindingName, bindingRecord);
     }

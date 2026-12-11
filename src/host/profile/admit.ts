@@ -9,6 +9,7 @@ import {
   isPlainObject,
   type AdmissionError,
   type ComponentInstance,
+  type RegisteredCatalog,
 } from "../admission/types.ts";
 import { validateV1Component } from "../admission/v1-validator.ts";
 import { checkHostBoundSyntax, resolveAndAdmitBindings, type ResolvedComponentEntry } from "./bindings.ts";
@@ -21,6 +22,44 @@ import {
   type CheckedTextField,
 } from "./text.ts";
 import type { AdmitOptions, AdmitResult, BindingSourceRef, ModelSubmission } from "./types.ts";
+
+/**
+ * The catalog a component names (its `@catalogId`, else the default): `schema_invalid` for a
+ * malformed id, `catalog_not_installed` for a catalog the item does not install. Admission and
+ * `HostSurfaceItem.restore` share this lookup.
+ */
+export function lookupComponentCatalog(
+  comp: ComponentInstance,
+  pointer: string,
+  catalogs: ReadonlyMap<string, RegisteredCatalog>,
+  defaultCatalogId: string,
+):
+  | { readonly ok: true; readonly catalog: RegisteredCatalog }
+  | { readonly ok: false; readonly error: AdmissionError } {
+  const rawCatalogId = Object.hasOwn(comp, "@catalogId") ? comp["@catalogId"] : defaultCatalogId;
+  if (typeof rawCatalogId !== "string" || rawCatalogId.length === 0) {
+    return {
+      ok: false,
+      error: {
+        code: "schema_invalid",
+        pointer: `${pointer}/@catalogId`,
+        message: `Component ${describeUntrustedValue(comp.id)} has an invalid "@catalogId" (must be a non-empty string)`,
+      },
+    };
+  }
+  const catalog = catalogs.get(rawCatalogId);
+  if (catalog === undefined) {
+    return {
+      ok: false,
+      error: {
+        code: "catalog_not_installed",
+        pointer: `${pointer}/@catalogId`,
+        message: `Catalog "${rawCatalogId}" is not installed for this item`,
+      },
+    };
+  }
+  return { ok: true, catalog };
+}
 
 /**
  * Strict A2UI v1.0 + ADR-068 D3 Host-binding profile admission (O2 (c)).
@@ -46,7 +85,7 @@ export function admitModelSubmission(
     };
   }
 
-  errors.push(...checkModelChannelMembers(submission, options.policy));
+  for (const error of checkModelChannelMembers(submission, options.policy)) errors.push(error);
   if (errors.length > 0) return { ok: false, errors };
 
   const depthHit = validatePayloadDepthAndPaths(submission, 0, "", false);
@@ -125,26 +164,12 @@ export function admitModelSubmission(
     }
 
     // D3.4 catalog lookup before v1 schema validation so exact `catalog_not_installed` fires first.
-    const rawCatalogId = Object.hasOwn(comp, "@catalogId")
-      ? comp["@catalogId"]
-      : options.defaultCatalogId;
-    if (typeof rawCatalogId !== "string" || rawCatalogId.length === 0) {
-      errors.push({
-        code: "schema_invalid",
-        pointer: `${ptr}/@catalogId`,
-        message: `Component ${describeUntrustedValue(comp.id)} has an invalid "@catalogId" (must be a non-empty string)`,
-      });
+    const lookup = lookupComponentCatalog(comp, ptr, options.catalogs, options.defaultCatalogId);
+    if (!lookup.ok) {
+      errors.push(lookup.error);
       continue;
     }
-    if (!options.catalogs.has(rawCatalogId)) {
-      errors.push({
-        code: "catalog_not_installed",
-        pointer: `${ptr}/@catalogId`,
-        message: `Catalog "${rawCatalogId}" is not installed for this item`,
-      });
-      continue;
-    }
-    const targetCatalog = options.catalogs.get(rawCatalogId)!;
+    const targetCatalog = lookup.catalog;
     const def = typeof comp.component === "string" ? targetCatalog.components.get(comp.component) : undefined;
 
     // D3.4 envelope & input binding checks (fire exact ADR codes before generic schema errors).
@@ -261,6 +286,7 @@ export function admitModelSubmission(
         resolver: options.resolver,
         trustedSources: options.trustedSources,
         snapshotValidators: options.snapshotValidators,
+        projectSnapshot: options.projectSnapshot,
       })
     : {
         bindings: new Map(),

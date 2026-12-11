@@ -56,7 +56,8 @@ export function visibleIds(
     if (component === undefined || visible.has(component.id)) continue;
     if (!isVisible(component.visibleWhen, selection)) continue;
     visible.add(component.id);
-    pending.push(...childIds(component));
+    // One push per id: spreading a very wide child list into one call throws a RangeError.
+    for (const id of childIds(component)) pending.push(id);
   }
   return visible;
 }

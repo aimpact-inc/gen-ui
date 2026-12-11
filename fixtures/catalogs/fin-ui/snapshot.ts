@@ -145,8 +145,15 @@ export function validateKpiSnapshot(raw: unknown): SnapshotValidationResult {
   return { ok: true };
 }
 
+// The intrinsic `forEach` and an index loop, not `items.filter` or `for...of`: the snapshot is app
+// data, so an own `filter`, `Symbol.iterator` or species `constructor` on the items array must not
+// replace the walk or make the adapter throw. `forEach` allocates nothing and, like `filter`, skips
+// holes; the index loop visits them as `for...of` did.
 export function deriveKpiStatus(snapshot: KpiSnapshot): BlockStatus {
-  const nonNull = snapshot.items.filter((item) => item.value !== null).length;
+  let nonNull = 0;
+  Array.prototype.forEach.call(snapshot.items, (item: KpiItem) => {
+    if (item.value !== null) nonNull += 1;
+  });
   if (nonNull === 0) return "empty";
   if (nonNull < snapshot.items.length) return "partial";
   return "ready";
@@ -155,7 +162,8 @@ export function deriveKpiStatus(snapshot: KpiSnapshot): BlockStatus {
 export function extractKpiEvidence(snapshot: KpiSnapshot): EvidenceNumber[] {
   const evidence: EvidenceNumber[] = [];
   const scale = snapshot.unit ? UNIT_SCALE[snapshot.unit] : 1;
-  for (const item of snapshot.items) {
+  for (let i = 0; i < snapshot.items.length; i += 1) {
+    const item = snapshot.items[i]!;
     if (item.value !== null) {
       if (item.kind === "percent") {
         evidence.push({ value: item.value, unit: "percent" });

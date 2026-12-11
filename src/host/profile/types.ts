@@ -23,6 +23,11 @@ export type SnapshotValidationResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly error?: string };
 
+/** Result of `AdmitOptions.projectSnapshot`. */
+export type SnapshotProjectionResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string };
+
 /** Closed snapshot validator supplied by a domain catalog for one Host-bound component type. */
 export type SnapshotValidator = (raw: unknown) => SnapshotValidationResult;
 
@@ -101,6 +106,12 @@ export interface AdmitOptions {
   readonly policy?: CatalogPolicy;
   readonly resolver?: BindingResolver;
   readonly trustedSources?: ReadonlySet<string>;
+  /**
+   * Maps a resolved snapshot to the value admission digests, stores and hands to every later
+   * check, or rejects it (`snapshot_invalid`). When set, the snapshot validator must accept both
+   * the resolved value and the projection. Omitted: the resolved value itself, validated once.
+   */
+  readonly projectSnapshot?: (snapshotRoot: unknown) => SnapshotProjectionResult;
   readonly checkText?: CheckTextHook;
   /**
    * Optional callback invoked after schema, topology, and binding admission succeed and before
