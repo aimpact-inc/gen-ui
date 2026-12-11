@@ -10,10 +10,10 @@ import {
   type TurnQuotaTracker,
 } from "../presentation/index.ts";
 import {
+  admitSnapshotValue,
   snapshotValidatorKey,
   type HostBoundIdentity,
-  type SnapshotValidationResult,
-  type SnapshotValidator,
+  type SnapshotProjectionResult,
 } from "../profile/index.ts";
 import {
   DEFAULT_STANDARD_CATALOG_ID,
@@ -257,17 +257,11 @@ function projectEvidence(
   return { ok: true, value: projected.value as EvidenceNumber[] };
 }
 
-/** The adapter validator must accept a snapshot both as the app returned it and as projected. */
-function validateAsReturnedAndProjected(
-  validate: SnapshotValidator,
-  raw: unknown,
-  projected: unknown,
-): SnapshotValidationResult {
-  const asReturned = validate(raw);
-  if (!asReturned.ok) return asReturned;
-  const committed = validate(projected);
-  if (committed.ok) return committed;
-  return { ok: false, error: `Snapshot projection: ${committed.error ?? "failed closed validation"}` };
+/** `AdmitOptions.projectSnapshot` for an item: the persisted projection, or why there is none. */
+function projectSnapshotRoot(raw: unknown): SnapshotProjectionResult {
+  const projected = projectPersisted(raw, "");
+  if (projected.ok) return projected;
+  return { ok: false, error: `Snapshot ${projected.pointer || "/"} ${projected.problem}` };
 }
 
 /**
@@ -283,11 +277,7 @@ function withCommittedProjection(
 ): HostItemConfig & Pick<ReportAdmitOptions, "projectSnapshot" | "projectEvidence"> {
   return {
     ...config,
-    projectSnapshot: (raw) => {
-      const projected = projectPersisted(raw, "");
-      if (projected.ok) return projected;
-      return { ok: false, error: `Snapshot ${projected.pointer || "/"} ${projected.problem}` };
-    },
+    projectSnapshot: projectSnapshotRoot,
     projectEvidence: (rows) => {
       const projected = projectEvidence(rows, "");
       if (projected.ok) return projected;
@@ -1048,24 +1038,21 @@ export class HostSurfaceItem {
       };
     }
 
-    const projected = projectPersisted(rerunResult.snapshotRoot, "");
-    const valid: SnapshotValidationResult = projected.ok
-      ? validateAsReturnedAndProjected(
-          adapter.validateSnapshot,
-          rerunResult.snapshotRoot,
-          projected.value,
-        )
-      : { ok: false, error: `Snapshot ${projected.pointer || "/"} ${projected.problem}` };
-    if (!valid.ok || !projected.ok) {
+    const admittedSnapshot = admitSnapshotValue(
+      adapter.validateSnapshot,
+      rerunResult.snapshotRoot,
+      projectSnapshotRoot,
+    );
+    if (!admittedSnapshot.ok) {
       return this.#staleRetry(resumedRev, liveIdentity.bindingName) ?? {
         ok: false,
         code: "snapshot_invalid",
         currentRev: this.#rev,
-        message: (!valid.ok && valid.error) || "Retry snapshot failed closed validation",
+        message: admittedSnapshot.error ?? "Retry snapshot failed closed validation",
       };
     }
 
-    const snapshot = projected.value;
+    const snapshot = admittedSnapshot.value;
     const nextStatus = adapter.deriveStatus(snapshot, {
       componentId,
       bindingName: liveIdentity.bindingName,

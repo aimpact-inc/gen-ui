@@ -1938,6 +1938,84 @@ export async function runReportSuite(
     assert(!retry.ok && retry.code === "snapshot_invalid", `Expected snapshot_invalid retry, got ${JSON.stringify(retry)}`);
     assertEqual(JSON.stringify(created.item.record()), stored, "rejected non-finite retry commits nothing");
     parityLog.push(`retry_snapshot_non_finite=>${retry.code}`);
+
+    // The adapter validator sees a snapshot as returned before it is projected: a trusted
+    // non-finite snapshot reaches it at create, edit and retry before admission rejects it.
+    const gridKey = "astrozi-ai/bazi-ui/v1#PaipanGrid";
+    const seen: unknown[] = [];
+    const tracedAdapters = (statusOverrides?: ReadonlyMap<string, BlockStatus>) => {
+      const adapters = makeAdapters(statusOverrides);
+      const grid = adapters.get(gridKey)!;
+      adapters.set(gridKey, {
+        ...grid,
+        validateSnapshot: (raw) => {
+          seen.push(raw);
+          return grid.validateSnapshot(raw);
+        },
+      });
+      return adapters;
+    };
+    const baseResolver = makeResolver();
+    const badSelection = nonFiniteSelection();
+    const tracedConfig = (statusOverrides?: ReadonlyMap<string, BlockStatus>) =>
+      makeConfig("r_nonfinite", "report", {
+        adapters: tracedAdapters(statusOverrides),
+        resolver: (entry, name) =>
+          entry.ref === "bad" ? { ok: true, snapshotRoot: badSelection, sourceId: "engine:iching-bazi-v0.9" } : baseResolver(entry, name),
+      });
+    const createTraced = HostSurfaceItem.create(tracedConfig(), { ...submission, bindings: { panel: { ref: "bad" } } });
+    assert(!createTraced.ok && createTraced.errors.some((e) => e.code === "snapshot_invalid"), `create: ${JSON.stringify(createTraced)}`);
+    assert(seen.includes(badSelection), "create validates the non-finite snapshot as returned");
+    seen.length = 0;
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } };
+    const editTraced = HostSurfaceItem.create(tracedConfig(), {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(editTraced.ok, `Create failed: ${JSON.stringify(editTraced)}`);
+    const addBad = editTraced.item.edit({
+      baseRev: 1,
+      submission: {
+        components: [{ id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] }, kpiBlock, submission.components[1]!],
+        bindings: { panel: { ref: "bad" } },
+      },
+    });
+    assert(!addBad.ok && addBad.code === "snapshot_invalid", `edit: ${JSON.stringify(addBad)}`);
+    assert(seen.includes(badSelection), "edit validates the non-finite snapshot as returned");
+    seen.length = 0;
+    const retryTraced = HostSurfaceItem.create(tracedConfig(new Map([["bazi_blk", "failed"]])), submission);
+    assert(retryTraced.ok, `Create failed: ${JSON.stringify(retryTraced)}`);
+    const retryBad = await retryTraced.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: badSelection,
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(!retryBad.ok && retryBad.code === "snapshot_invalid", `retry: ${JSON.stringify(retryBad)}`);
+    assert(seen.includes(badSelection), "retry validates the non-finite snapshot as returned");
+
+    // Admission's own order: validate as returned, project only what passed, validate the projection.
+    for (const accept of [true, false]) {
+      const trace: string[] = [];
+      const adapters = makeAdapters();
+      const grid = adapters.get(gridKey)!;
+      adapters.set(gridKey, {
+        ...grid,
+        validateSnapshot: (raw) => {
+          trace.push("validate");
+          return accept ? grid.validateSnapshot(raw) : { ok: false, error: "rejected" };
+        },
+      });
+      const admitted = admitReportSubmission(submission, {
+        ...makeConfig("r_nonfinite", "report", { adapters }),
+        projectSnapshot: (raw) => {
+          trace.push("project");
+          return { ok: true, value: raw };
+        },
+      });
+      assertEqual(admitted.ok, accept, `admission result when the validator ${accept ? "accepts" : "rejects"}`);
+      assertEqual(trace.join(","), accept ? "validate,project,validate" : "validate", "validate before project");
+      parityLog.push(`validate_then_project_${accept}=>${trace.join(",")}`);
+    }
   });
 
   await runCase("report.uncommittable_evidence_rejected", async () => {
