@@ -56,7 +56,7 @@ subpath exports and clean-checkout consumer packaging land in `#19` before the
     executes no validation-category case; the Host validation harness below executes
     the three primary v1.0 suites, and the 70 `validate`-action cases in 10 other core
     suites are not executed and not claimed.
-- **UI-free Host entry, published as `@aimpact-inc/gen-ui-host` (`src/host/`, package export `./host`):**
+- **UI-free Host entry (`src/host/`), imported as `gen-ui/host` in this workspace and published to npm as the root import `@aimpact-inc/gen-ui-host`:**
   Runs on Node, Bun and workerd with no NSH, DOM or Node built-in dependency and no runtime code generation.
   - Strict A2UI v1.0 admission (`src/host/admission/`): a zero-codegen JSON Schema
     Draft 2020-12 subset interpreter over catalog schemas and A2UI v1.0 `common_types`,
