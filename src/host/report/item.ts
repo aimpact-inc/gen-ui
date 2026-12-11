@@ -11,6 +11,7 @@ import {
 } from "../presentation/index.ts";
 import {
   admitSnapshotValue,
+  lookupComponentCatalog,
   snapshotValidatorKey,
   type HostBoundIdentity,
   type SnapshotProjectionResult,
@@ -705,6 +706,22 @@ export class HostSurfaceItem {
       }
     }
     if (configErrors.length > 0) return { ok: false, errors: configErrors };
+
+    // A component whose catalog the config no longer installs fails as admission reports it,
+    // before the binding checks read that catalog's adapters.
+    const catalogErrors: ReportError[] = [];
+    for (let index = 0; index < rec.components.length; index += 1) {
+      const component = rec.components[index] as ComponentInstance;
+      const pointer = joinPointer("/components", index);
+      const lookup = lookupComponentCatalog(
+        component,
+        pointer,
+        config.catalogs,
+        config.defaultCatalogId,
+      );
+      if (!lookup.ok) catalogErrors.push(lookup.error);
+    }
+    if (catalogErrors.length > 0) return { ok: false, errors: catalogErrors };
 
     // Recorded bindings become prior state, which admission never re-resolves; hold each one to
     // the checks a resolved binding passes under the current config before it is reused.

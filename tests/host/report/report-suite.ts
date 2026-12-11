@@ -2574,6 +2574,18 @@ export async function runReportSuite(
         code: "catalog_not_installed",
         pointer: "/components/1/@catalogId",
       },
+      {
+        // Uninstalling a catalog removes its adapters too; the component reports the catalog, not
+        // its binding (restore_adapter_missing keeps snapshot_invalid when only the adapter is gone).
+        label: "restore_catalog_and_adapter_removed",
+        record: fresh(),
+        config: makeConfig("r_restore_neg", "report", {
+          catalogs: withoutFinUi,
+          adapters: new Map([...makeAdapters()].filter(([key]) => key !== "aimpact-inc/fin-ui/v1#KpiStrip")),
+        }),
+        code: "catalog_not_installed",
+        pointer: "/components/1/@catalogId",
+      },
       { label: "restore_admission_rule", record: danglingCitation(), code: admissionError.code, pointer: admissionError.pointer },
       {
         label: "restore_unreferenced_binding",
