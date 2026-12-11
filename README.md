@@ -149,6 +149,14 @@ npm run test:conformance
 | `conformance/` | Pinned `a2ui@5086aa3` executed-case conformance harness, `allowed_skips.yaml`, skip-reason policy verifier, and outbound schema validator |
 | `tests/` | Renderer, standard catalog, conformance negative checks, and S0 regression suites |
 
+## Releasing `@aimpact-inc/gen-ui-host`
+
+`.github/workflows/release.yml` publishes the UI-free Host entry (`src/host/index.ts`) to npm as `@aimpact-inc/gen-ui-host`, with its TypeScript declarations under `types/`. The `nsh.json` `version` is the release version; the workflow has no version input. The repository owner releases in this order:
+
+1. Optionally dispatch `release.yml` with `dry_run=true`. A dry run tests, bundles, packs and type-checks a consumer of the tarball, and does not need the tag.
+2. Tag the release commit on `main` as `v<nsh.json version>` (for `0.1.0`, `v0.1.0`) and push the tag.
+3. Dispatch `release.yml` from `main` with `dry_run=false`. The build job refuses to publish unless the tag exists and points at the commit it builds, so land nothing on `main` between steps 2 and 3.
+
 ## License
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

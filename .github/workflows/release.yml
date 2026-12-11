@@ -96,6 +96,33 @@ jobs:
           fi
           echo "version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
 
+      # The owner creates the release tag; a publishing run builds only the commit it names.
+      - name: Require tag v<version> at the built commit for a publishing run
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          PKG_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            exit 0
+          fi
+          tag="refs/tags/v$PKG_VERSION"
+          head="$(git rev-parse HEAD)"
+          refs="$(git ls-remote origin "$tag" "$tag^{}")"
+          # An annotated tag lists its peeled commit as `<tag>^{}`.
+          target="$(awk -v peeled="$tag^{}" '$2 == peeled { print $1 }' <<<"$refs")"
+          if [ -z "$target" ]; then
+            target="$(awk -v ref="$tag" '$2 == ref { print $1 }' <<<"$refs")"
+          fi
+          if [ -z "$target" ]; then
+            echo "::error::tag v$PKG_VERSION does not exist on origin; tag the release commit before a publishing run"
+            exit 1
+          fi
+          if [ "$target" != "$head" ]; then
+            echo "::error::tag v$PKG_VERSION points at $target, not at the built commit $head"
+            exit 1
+          fi
+
       - name: Install dependencies
         run: bun install
       - name: Fetch pinned upstreams
