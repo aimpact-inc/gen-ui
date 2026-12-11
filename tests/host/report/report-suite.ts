@@ -1283,6 +1283,26 @@ export async function runReportSuite(
         code: "schema_invalid",
         pointer: "/bindings/kpi_b/componentType",
       },
+      ...(
+        [
+          ["restore_attempts_empty", (b: MutableRecord) => { b.attempts = []; }, "/bindings/kpi_b/attempts"],
+          ["restore_attempts_duplicate_id", (b: MutableRecord) => { b.attempts.push({ ...b.attempts[0] }); }, "/bindings/kpi_b/attempts/1/attemptId"],
+          ["restore_attempt_status_conflict", (b: MutableRecord) => { b.attempts[0].status = "partial"; }, "/bindings/kpi_b/attempts/0/status"],
+          ["restore_attempt_digest_conflict", (b: MutableRecord) => { b.attempts[0].digest = "fnv1a64:0000000000000000"; }, "/bindings/kpi_b/attempts/0/digest"],
+          [
+            "restore_evidence_on_non_ready",
+            (b: MutableRecord) => {
+              b.status = "failed";
+              b.attempts[0].status = "failed";
+            },
+            "/bindings/kpi_b/evidence",
+          ],
+        ] as const
+      ).map(([label, mutate, pointer]) => {
+        const rec = fresh();
+        mutate(rec.bindings.kpi_b);
+        return { label, record: rec, code: "schema_invalid", pointer };
+      }),
       {
         label: "restore_catalog_not_installed",
         record: fresh(),

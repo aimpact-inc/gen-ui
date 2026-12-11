@@ -180,6 +180,37 @@ function parseHostItemRecord(
     value.forEach((entry, index) => visit(entry, joinPointer(pointer, index), index, value));
   };
 
+  // Retry numbering and the attempt cap read this history, and the binding's status, digest and
+  // evidence are the outcome of its latest attempts; a record that disagrees with itself is rejected.
+  const checkAttemptHistory = (binding: Record<string, unknown>, pointer: string): void => {
+    const attempts = binding.attempts;
+    if (!Array.isArray(attempts) || !attempts.every(isPlainObject)) return;
+    const attemptsPointer = joinPointer(pointer, "attempts");
+    if (attempts.length === 0) {
+      fail(attemptsPointer, "must hold at least the initial attempt");
+      return;
+    }
+    attempts.forEach((attempt, index) => {
+      if (attempt.attemptId !== `a${index + 1}`) {
+        fail(joinPointer(joinPointer(attemptsPointer, index), "attemptId"), `must be "a${index + 1}"`);
+      }
+    });
+    const lastIndex = attempts.length - 1;
+    if (attempts[lastIndex]!.status !== binding.status) {
+      fail(joinPointer(joinPointer(attemptsPointer, lastIndex), "status"), "must equal the binding status");
+    }
+    // A failed rerun keeps the previous snapshot, so the binding digest is the latest pinned one.
+    const pinnedIndex = attempts.findLastIndex((attempt) => Object.hasOwn(attempt, "digest"));
+    if (pinnedIndex < 0) {
+      fail(attemptsPointer, "must record the attempt that pinned the snapshot");
+    } else if (attempts[pinnedIndex]!.digest !== binding.digest) {
+      fail(joinPointer(joinPointer(attemptsPointer, pinnedIndex), "digest"), "must equal the binding digest");
+    }
+    if (binding.status !== "ready" && Array.isArray(binding.evidence) && binding.evidence.length > 0) {
+      fail(joinPointer(pointer, "evidence"), "must be empty unless the binding is ready");
+    }
+  };
+
   if (!closedObject(raw, "", RECORD_KEYS)) return { ok: false, errors };
   if (raw.recordVersion !== 1) fail("/recordVersion", "must be 1");
   string(raw.itemId, "/itemId");
@@ -215,6 +246,7 @@ function parseHostItemRecord(
       }
       member(evidence.unit, joinPointer(evidencePointer, "unit"), EVIDENCE_UNITS);
     });
+    checkAttemptHistory(binding, pointer);
   });
   eachEntry(raw.hostBoundByComponentId, "/hostBoundByComponentId", (identity, pointer) => {
     if (!closedObject(identity, pointer, IDENTITY_KEYS)) return;
