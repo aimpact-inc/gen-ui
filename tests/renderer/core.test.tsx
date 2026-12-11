@@ -358,6 +358,31 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(runtime.root("s_explicit")?.props.text).toBe("visible");
   });
 
+  test("sibling fields resolve the same local $def and a self-referencing $def terminates", () => {
+    const definition = {
+      catalogId: "test/split/v1",
+      protocolVersion: "1.0",
+      $defs: {
+        Pane: { $ref: "common_types.json#/$defs/Child" },
+        Loop: { type: "object", properties: { next: { $ref: "#/$defs/Loop" } } },
+      },
+      components: {
+        Split: { type: "object", properties: {
+          component: { const: "Split" },
+          panes: { type: "object", properties: { left: { $ref: "#/$defs/Pane" }, right: { $ref: "#/$defs/Pane" } } },
+          loop: { $ref: "#/$defs/Loop" },
+        } },
+        Leaf: { type: "object", properties: { component: { const: "Leaf" } } },
+      },
+    };
+    const { runtime } = makeBasicRuntime({ extraCatalogs: [{ definition }], validationConfig: {} });
+    expect(runtime.process([{ version: "1.0", createSurface: { surfaceId: "s_split", catalogId: definition.catalogId, components: [
+      { id: "root", component: "Split", panes: { left: "l", right: "r" } },
+      { id: "l", component: "Leaf" },
+      { id: "r", component: "Leaf" },
+    ] } }])).toEqual([]);
+  });
+
   test("checks prefer the result message and fall back to the rule message", () => {
     const { runtime } = makeBasicRuntime({ extraFunctions: [{
       name: "checkMessage",

@@ -98,8 +98,8 @@ function compileComponent(
     const ref = typeof node.$ref === "string" ? node.$ref : undefined;
     if (ref) {
       if (isCommonRef(ref, "Checkable")) checkable = true;
-      const target = resolveLocalRef(ref, defs, seen);
-      if (target) visitComponentSchema(target, seen);
+      const resolved = resolveLocalRef(ref, defs, seen);
+      if (resolved) visitComponentSchema(resolved.target, resolved.seen);
     }
     if (isPlainObject(node.properties)) {
       for (const [key, propSchema] of Object.entries(node.properties)) {
@@ -136,8 +136,8 @@ function buildPropPlan(
     if (isCommonRef(ref, "ChildList")) return { kind: "childList" };
     if (isCommonRef(ref, "Action")) return { kind: "action" };
     if (isCommonRef(ref, "DynamicBoolean")) return { kind: "boolean" };
-    const local = resolveLocalRef(ref, defs, seen);
-    if (local) return buildPropPlan(local, defs, seen);
+    const resolved = resolveLocalRef(ref, defs, seen);
+    if (resolved) return buildPropPlan(resolved.target, defs, resolved.seen);
     return undefined;
   }
 
@@ -201,16 +201,18 @@ function isCommonRef(ref: string, defName: string): boolean {
   return ref === `${COMMON_REF_PREFIX}${defName}`;
 }
 
+// `seen` is the $ref chain of one recursion path: each step returns a copy, so
+// siblings and branches start from their parent's chain and only a def that
+// reaches itself along one path is cut.
 function resolveLocalRef(
   ref: string,
   defs: Record<string, unknown>,
-  seen: Set<string>,
-): unknown {
+  seen: ReadonlySet<string>,
+): { target: unknown; seen: Set<string> } | undefined {
   const localRef = ref.startsWith("catalog.json#") ? ref.slice("catalog.json".length) : ref;
   if (!localRef.startsWith("#/$defs/")) return undefined;
   const defKey = localRef.slice("#/$defs/".length).replaceAll("~1", "/").replaceAll("~0", "~");
   if (seen.has(defKey)) return undefined;
   if (!Object.hasOwn(defs, defKey)) return undefined;
-  seen.add(defKey);
-  return defs[defKey];
+  return { target: defs[defKey], seen: new Set(seen).add(defKey) };
 }
