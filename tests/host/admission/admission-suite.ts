@@ -1436,6 +1436,54 @@ export async function runAdmissionSuite(
     ] as const) {
       assertHasErrorCode(split(props), code, label, parityLog, pointer);
     }
+
+    // Profile predicates classify the conjunction of a split prop: an untyped fragment
+    // (`minLength` here) keeps the shape another fragment declares; a typed one must have it too.
+    const DB = { $ref: "common_types.json#/$defs/DataBinding" };
+    const profileSplit = (prop: string, own: JsonSchema, hostBound: boolean, textFormat: boolean, frag: JsonSchema = { minLength: 1 }) =>
+      registerCatalog({
+        catalogId: "test/split-profile/v1",
+        protocolVersion: "1.0",
+        components: {
+          C: {
+            type: "object",
+            ...(hostBound ? { additionalProperties: false } : {}),
+            metadata: { extensions: { com_aimpact_genui: {
+              ...(hostBound ? { hostBound: true, dataProp: "data", evidence: ["/a"], citable: true } : {}),
+              ...(textFormat ? { textFormat: { [prop]: "markdown-subset" } } : {}),
+            } } },
+            allOf: [{ properties: { [prop]: frag } }],
+            properties: { component: { const: "C" }, ...(hostBound && prop !== "data" ? { data: DB } : {}), [prop]: own },
+            required: hostBound ? ["component", "data"] : ["component"],
+          },
+        },
+      });
+    for (const [label, prop, own, hostBound, textFormat] of [
+      ["split_string_markdown", "body", { type: "string" }, false, true],
+      ["split_dynamic_string_markdown", "body", { $ref: "common_types.json#/$defs/DynamicString" }, false, true],
+      ["split_host_bound_markdown", "body", { type: "string" }, true, true],
+      ["split_host_bound_required_data_binding", "data", DB, true, false],
+      ["split_host_bound_visible_when", "visibleWhen", {
+        type: "object",
+        properties: { filter: { type: "string" }, in: { type: "array", items: { type: "string" } } },
+        required: ["filter", "in"],
+        additionalProperties: false,
+      }, true, false],
+      ["split_host_bound_aux_boolean", "flag", { type: "boolean" }, true, false],
+      ["split_host_bound_aux_string_enum", "tone", { type: "string", enum: ["a", "b"] }, true, false],
+      ["split_host_bound_aux_identifier_array", "ids", { type: "array", items: { type: "string" } }, true, false],
+      ["split_host_bound_aux_plain_string", "label", { type: "string" }, true, false],
+    ] as const) {
+      const reg = profileSplit(prop, own as unknown as JsonSchema, hostBound, textFormat);
+      assert(reg.ok, `${label}: split prop must register: ${JSON.stringify(reg)}`);
+    }
+    assertHasErrorCode(
+      profileSplit("body", { type: "string" }, false, true, { enum: ["a"] }),
+      "registration_declaration",
+      "split_markdown_enum_fragment",
+      parityLog,
+      "/components/C/metadata/extensions/com_aimpact_genui/textFormat/body",
+    );
   });
 
   // ---------------------------------------------------------------------------

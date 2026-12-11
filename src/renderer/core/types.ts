@@ -183,7 +183,8 @@ export interface CompiledFunction {
   readonly returnType?: string;
   readonly allowedCallers: AllowedCallers;
   readonly requiresUserActivation: boolean;
-  readonly argumentSchema?: JsonSchema;
+  /** Every fragment applies to the arguments, each with its own `$ref` root. */
+  readonly argumentSchemas?: readonly JsonSchema[];
   readonly implementation?: FunctionImplementation;
 }
 
