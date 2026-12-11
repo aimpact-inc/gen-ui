@@ -135,7 +135,7 @@ function containsNumericOrFunctionSchema(
   if (schema.$ref !== undefined) {
     if (NUMERIC_OR_FUNCTION_REFS.has(schema.$ref)) return true;
     const target = resolveSchemaRef(schema.$ref, catalog);
-    return target ? containsNumericOrFunctionSchema(target, catalog, seen) : false;
+    if (target && containsNumericOrFunctionSchema(target, catalog, seen)) return true;
   }
   const types = Array.isArray(schema.type) ? schema.type : schema.type ? [schema.type] : [];
   if (types.includes("number") || types.includes("integer")) return true;
@@ -205,6 +205,30 @@ function isStringTextPropSchema(
     return target ? isStringTextPropSchema(target, catalog) : false;
   }
   return propSchema.type === "string" && propSchema.enum === undefined && propSchema.const === undefined;
+}
+
+// The shape predicates read a `$ref` node's target and skip its siblings, so an authored `allOf`
+// beside a `$ref`, or on any target the chain follows, is found here before shape matching.
+function refChainHasAllOf(schema: JsonSchema, catalog: CatalogDefinition): boolean {
+  const seen = new Set<JsonSchema>();
+  let current: JsonSchema | null = schema;
+  while (current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (current.allOf !== undefined) return true;
+    current = typeof current.$ref === "string" ? resolveSchemaRef(current.$ref, catalog) : null;
+  }
+  return false;
+}
+
+// Keywords that set a schema's JSON type or value set. A fragment without any of them only
+// narrows values that another fragment types.
+const TYPING_KEYWORDS = ["$ref", "type", "enum", "const", "allOf", "anyOf", "oneOf", "not", "if", "then", "else"] as const;
+
+// A property split across fragments is their conjunction: it has a profile shape when one
+// fragment has it and every other fragment either has it too or declares no typing keyword.
+function conjunctionHas(fragments: readonly JsonSchema[], has: (fragment: JsonSchema) => boolean): boolean {
+  return fragments.some(has) &&
+    fragments.every((fragment) => has(fragment) || TYPING_KEYWORDS.every((k) => fragment[k] === undefined));
 }
 
 function parseTextFormatMap(
@@ -530,17 +554,17 @@ function validateComponentProfileRegistration(
   // Validate every `textFormat` key names an actual string text prop on this component.
   if (decl.textFormat) {
     for (const propName of Object.keys(decl.textFormat)) {
-      const propSchema = ownGet(props, propName);
+      const fragments = ownGet(props, propName);
       const isDataProp = decl.hostBound === true && propName === decl.dataProp;
       const isChildProp =
         comp.childRefs.singleRefs.has(propName) || comp.childRefs.listRefs.has(propName);
       if (
-        !propSchema ||
+        !fragments ||
         isDataProp ||
         isChildProp ||
         propName === "id" ||
         propName === "component" ||
-        !isStringTextPropSchema(propSchema, catalog)
+        !conjunctionHas(fragments, (fragment) => isStringTextPropSchema(fragment, catalog))
       ) {
         errors.push({
           code: "registration_declaration",
@@ -555,8 +579,13 @@ function validateComponentProfileRegistration(
   if (decl.hostBound === true) {
     validateHostBoundClosedSchema(comp.schema, catalog, compPtr, errors, true);
 
-    const dataPropSchema = ownGet(props, decl.dataProp);
-    if (!dataPropSchema || !isExactDataBindingSchema(dataPropSchema, catalog)) {
+    const dataPropFragments = ownGet(props, decl.dataProp);
+    if (
+      !dataPropFragments ||
+      dataPropFragments.some((fragment) =>
+        refChainHasAllOf(fragment, catalog) || containsNumericOrFunctionSchema(fragment, catalog)) ||
+      !conjunctionHas(dataPropFragments, (fragment) => isExactDataBindingSchema(fragment, catalog))
+    ) {
       errors.push({
         code: "registration_data_prop",
         pointer: joinPointer(joinPointer(compPtr, "properties"), decl.dataProp),
@@ -571,11 +600,11 @@ function validateComponentProfileRegistration(
       });
     }
 
-    for (const [propName, propSchema] of Object.entries(props)) {
+    for (const [propName, fragments] of Object.entries(props)) {
       if (propName === "component" || propName === "id" || propName === decl.dataProp) continue;
       const propPtr = joinPointer(joinPointer(compPtr, "properties"), propName);
 
-      if (isExactDataBindingSchema(propSchema, catalog)) {
+      if (fragments.some((fragment) => isExactDataBindingSchema(fragment, catalog))) {
         errors.push({
           code: "registration_data_prop",
           pointer: propPtr,
@@ -583,7 +612,7 @@ function validateComponentProfileRegistration(
         });
         continue;
       }
-      if (containsNumericOrFunctionSchema(propSchema, catalog)) {
+      if (fragments.some((fragment) => containsNumericOrFunctionSchema(fragment, catalog))) {
         errors.push({
           code: "registration_numeric_prop",
           pointer: propPtr,
@@ -591,7 +620,10 @@ function validateComponentProfileRegistration(
         });
         continue;
       }
-      if (!isAllowedAuxiliaryPropForHostBound(propName, propSchema, catalog)) {
+      if (
+        fragments.some((fragment) => refChainHasAllOf(fragment, catalog)) ||
+        !conjunctionHas(fragments, (fragment) => isAllowedAuxiliaryPropForHostBound(propName, fragment, catalog))
+      ) {
         errors.push({
           code: "registration_prop_type",
           pointer: propPtr,

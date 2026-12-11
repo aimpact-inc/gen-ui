@@ -41,7 +41,7 @@ const DYNAMIC_REFS: ReadonlySet<string> = new Set(
  * `validateCallArgs` once resolved.
  */
 export function validateWrittenArgs(fn: CompiledFunction, catalog: CompiledCatalog, args: Record<string, unknown>): void {
-  if (fn.argumentSchema) checkWrittenValue(fn.name, args, fn.argumentSchema, catalog.definition, "/args", 0);
+  for (const schema of fn.argumentSchemas ?? []) checkWrittenValue(fn.name, args, schema, catalog.definition, "/args", 0);
 }
 
 function checkWrittenValue(name: string, value: unknown, schema: JsonSchema, catalog: CatalogDefinition, pointer: string, depth: number): void {
@@ -69,12 +69,14 @@ function checkWrittenValue(name: string, value: unknown, schema: JsonSchema, cat
 }
 
 export function validateCallArgs(fn: CompiledFunction, catalog: CompiledCatalog, args: Record<string, unknown>): Record<string, unknown> {
-  const schema = fn.argumentSchema;
-  if (!schema) return args;
-  const normalized = applyArgumentSchema(args, schema, catalog.definition, 0) as Record<string, unknown>;
-  const [error] = validateValueAgainstSchema(normalized, schema, catalog.definition, "/args");
-  if (error) invalidCall(`Invalid arguments for '${fn.name}' at '${error.pointer}': ${error.message}`);
-  return normalized;
+  const schemas = fn.argumentSchemas ?? [];
+  let normalized: unknown = args;
+  for (const schema of schemas) normalized = applyArgumentSchema(normalized, schema, catalog.definition, 0);
+  for (const schema of schemas) {
+    const [error] = validateValueAgainstSchema(normalized, schema, catalog.definition, "/args");
+    if (error) invalidCall(`Invalid arguments for '${fn.name}' at '${error.pointer}': ${error.message}`);
+  }
+  return normalized as Record<string, unknown>;
 }
 
 function applyArgumentSchema(value: unknown, schema: JsonSchema, catalog: CatalogDefinition, depth: number): unknown {

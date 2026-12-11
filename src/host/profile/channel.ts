@@ -209,8 +209,8 @@ export function checkComponentChannelRules(
   if (knownInputProp) inputProps.add(knownInputProp);
   if (catalog) {
     const { properties } = collectEffectiveProperties(def.schema, catalog);
-    for (const [propKey, propSchema] of Object.entries(properties)) {
-      if (holdsDataBinding(propSchema, catalog)) inputProps.add(propKey);
+    for (const [propKey, fragments] of Object.entries(properties)) {
+      if (fragments.some((fragment) => holdsDataBinding(fragment, catalog))) inputProps.add(propKey);
     }
   }
 
@@ -245,8 +245,8 @@ export function checkComponentChannelRules(
   }
 }
 
-// A property declared in several fragments arrives from collectEffectiveProperties as their
-// `allOf`; one exact DataBinding branch makes every valid value a binding.
+// Every fragment of a property and every branch of an authored `allOf` applies, so one exact
+// DataBinding among them makes every valid value a binding.
 function holdsDataBinding(schema: JsonSchema, catalog: CatalogDefinition): boolean {
   return isExactDataBindingSchema(schema, catalog) ||
     (Array.isArray(schema.allOf) && schema.allOf.some((branch) => isPlainObject(branch) && holdsDataBinding(branch, catalog)));

@@ -743,6 +743,37 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     ]);
   });
 
+  test("agent RPC resolves each split args fragment's local $defs against that fragment", () => {
+    const outbound: OutboundMessage[] = [];
+    const definition = {
+      catalogId: "test/split-args-root/v1", protocolVersion: "1.0",
+      functions: { greet: {
+        allowedCallers: "rendererOrAgent",
+        allOf: [{ properties: { args: { maxProperties: 1 } } }],
+        properties: { args: { type: "object", $defs: { Name: { type: "string" } }, properties: { name: { $ref: "#/$defs/Name" } } } },
+      } },
+    };
+    const { runtime } = makeBasicRuntime({
+      extraCatalogs: [{ definition, functions: [{ name: "greet", execute: (args) => args.name }] }],
+      outboundListener: (m) => outbound.push(m),
+    });
+    runtime.process([{ version: "1.0", createSurface: { surfaceId: "s_split_args_root", catalogId: definition.catalogId } }]);
+    runtime.process(([
+      ["ok", { name: "Ada" }],
+      ["bad-name", { name: 1 }],
+      ["too-many", { name: "Ada", extra: "x" }],
+    ] as const).map(([functionCallId, args]) => ({
+      version: "1.0", callRendererFunction: { surfaceId: "s_split_args_root", functionCallId, callFunction: {
+        "@call": "greet", catalogId: definition.catalogId, args,
+      } },
+    })));
+    expect(outbound.map((m) => "rendererFunctionResponse" in m ? m.rendererFunctionResponse : m)).toMatchObject([
+      { functionCallId: "ok", value: "Ada" },
+      { functionCallId: "bad-name", error: { code: "INVALID_FUNCTION_CALL" } },
+      { functionCallId: "too-many", error: { code: "INVALID_FUNCTION_CALL" } },
+    ]);
+  });
+
   test("agent RPC validates written arguments against their Dynamic wire schema before resolving them", () => {
     const outbound: OutboundMessage[] = [];
     const definition = {

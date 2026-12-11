@@ -3,6 +3,7 @@ import {
   admitModelSubmission,
   canonicalJson,
   registerCatalog,
+  validateA2uiMessages,
   validateValueAgainstSchema,
   type AdmittedBindingRecord,
   type AdmissionError,
@@ -1107,6 +1108,61 @@ export async function runAdmissionSuite(
       );
     }
 
+    // A component-local `$defs` entry resolves in the guards with the validator's root scope.
+    for (const [label, def, propSchemaPtr] of [
+      ["cat_component_def_child_under_anyof", { anyOf: [{ $ref: "common_types.json#/$defs/Child" }, { type: "null" }] }, "anyOf/0/$ref"],
+      ["cat_component_def_childlist_under_oneof", { oneOf: [{ $ref: "common_types.json#/$defs/ChildList" }, { type: "null" }] }, "oneOf/0/$ref"],
+      ["cat_component_def_componentid_under_prop_allof", { type: "object", properties: { x: { allOf: [{ $ref: "common_types.json#/$defs/ComponentId" }] } } }, "properties/x/allOf/0/$ref"],
+      ["cat_component_def_nested_checkrule", { type: "object", properties: { r: { $ref: "common_types.json#/$defs/CheckRule" } } }, "properties/r/$ref"],
+    ] as const) {
+      assertHasErrorCode(
+        registerCatalog({
+          catalogId: `test/${label}/v1`,
+          protocolVersion: "1.0",
+          components: {
+            Bad: {
+              type: "object",
+              $defs: { "demo/slot": def as unknown as JsonSchema },
+              properties: { component: { const: "Bad" }, slot: { $ref: "#/$defs/demo~1slot" } },
+              required: ["component"],
+            },
+          },
+        }),
+        "schema_invalid",
+        label,
+        parityLog,
+        `/components/Bad/properties/slot/${propSchemaPtr}`,
+      );
+    }
+
+    // A component-local `$defs` entry must not redefine a common type that topology and the
+    // renderer resolve by name.
+    for (const [label, defName, slot] of [
+      ["cat_component_def_reserved_child", "Child", { anyOf: [{ $ref: "#/$defs/Child" }, { type: "null" }] }],
+      ["cat_component_def_reserved_childlist", "ChildList", { anyOf: [{ $ref: "#/$defs/ChildList" }, { type: "null" }] }],
+      ["cat_component_def_reserved_componentid", "ComponentId", { anyOf: [{ $ref: "#/$defs/ComponentId" }, { type: "null" }] }],
+      ["cat_component_def_reserved_checkrule", "CheckRule", { $ref: "#/$defs/CheckRule" }],
+    ] as const) {
+      assertHasErrorCode(
+        registerCatalog({
+          catalogId: `test/${label}/v1`,
+          protocolVersion: "1.0",
+          components: {
+            Bad: {
+              type: "object",
+              $defs: { [defName]: { type: "string" } },
+              properties: { component: { const: "Bad" }, slot: slot as unknown as JsonSchema },
+              required: ["component"],
+            },
+          },
+        }),
+        "schema_invalid",
+        label,
+        parityLog,
+        `/components/Bad/$defs/${defName}`,
+      );
+    }
+
     // Supported keywords `minimum`, `maximum`, and `format` MUST be actively enforced at runtime.
     const strictKeywordsReg = registerCatalog({
       catalogId: "test/strict-keywords/v1",
@@ -1408,6 +1464,128 @@ export async function runAdmissionSuite(
       ["split_first_fragment_input_binding", { value: { "@path": "/other/x" } }, "input_path_outside_ui", "/components/0/value/@path"],
     ] as const) {
       assertHasErrorCode(split(props), code, label, parityLog, pointer);
+    }
+
+    // A fragment's authored `allOf` still yields a child edge when the component is reached through
+    // an alias the registration guard does not walk.
+    const ct = (name: string) => ({ $ref: `common_types.json#/$defs/${name}` });
+    for (const [shape, slot, slotOk, slotMissing, pointer] of [
+      ["single", { allOf: [ct("Child")] }, "s", "missing", "/components/0/slot"],
+      ["list", { allOf: [ct("ChildList")] }, ["s"], ["missing"], "/components/0/slot/0"],
+      ["component_id_array", { allOf: [{ type: "array", items: ct("ComponentId") }] }, ["s"], ["missing"], "/components/0/slot/0"],
+      ["nested_row", { type: "array", items: { type: "object", properties: { a: { allOf: [ct("Child")] } } } }, [{ a: "s" }], [{ a: "missing" }], "/components/0/slot/0/a"],
+    ] as const) {
+      const mixin = { type: "object", properties: { slot } } as unknown as JsonSchema;
+      for (const alias of ["catalog.json#/$defs/anyComponent", "catalog.json#/$defs/anyFunction", "#/functions/Mixin"]) {
+        const label = `split_alias_allof_${shape}_${alias.slice(alias.lastIndexOf("/") + 1)}`;
+        const aliasReg = registerCatalog({
+          catalogId: "test/split-alias/v1",
+          protocolVersion: "1.0",
+          $defs: { anyComponent: mixin, anyFunction: mixin },
+          functions: { Mixin: { ...mixin, returnType: "any" } },
+          components: {
+            Host: { $ref: alias, properties: { component: { const: "Host" } }, required: ["component"] },
+            Leaf: { type: "object", properties: { component: { const: "Leaf" } }, required: ["component"] },
+          },
+        });
+        assert(aliasReg.ok, `${label}: catalog failed: ${JSON.stringify(aliasReg)}`);
+        const aliasCatalogs = new Map<string, RegisteredCatalog>([[aliasReg.catalog.catalogId, aliasReg.catalog]]);
+        const components = (value: unknown) => [{ id: "root", component: "Host", slot: value }, { id: "s", component: "Leaf" }];
+        const admit = (value: unknown) => admitModelSubmission({ components: components(value) }, {
+          ...splitOpts,
+          defaultCatalogId: aliasReg.catalog.catalogId,
+          catalogs: aliasCatalogs,
+        });
+        const wire = (value: unknown) => validateA2uiMessages([
+          { version: "1.0", createSurface: { surfaceId: "s1", catalogId: aliasReg.catalog.catalogId } },
+          { version: "1.0", updateComponents: { surfaceId: "s1", components: components(value) } },
+        ], aliasCatalogs);
+        const admitted = admit(slotOk);
+        assert(admitted.ok, `${label}: existing child must be admitted: ${JSON.stringify(admitted)}`);
+        assertHasErrorCode(admit(slotMissing), "schema_invalid", `${label}_admission`, parityLog, pointer);
+        assertHasErrorCode(wire(slotMissing), "schema_invalid", `${label}_wire`, parityLog, pointer);
+      }
+    }
+
+    // Profile predicates classify the conjunction of a split prop: an untyped fragment
+    // (`minLength` here) keeps the shape another fragment declares; a typed one must have it too.
+    const DB = { $ref: "common_types.json#/$defs/DataBinding" };
+    const VW = {
+      type: "object",
+      properties: { filter: { type: "string" }, in: { type: "array", items: { type: "string" } } },
+      required: ["filter", "in"],
+      additionalProperties: false,
+    };
+    const profileSplit = (prop: string, own: JsonSchema, hostBound: boolean, textFormat: boolean, frag: JsonSchema = { minLength: 1 }) =>
+      registerCatalog({
+        catalogId: "test/split-profile/v1",
+        protocolVersion: "1.0",
+        $defs: {
+          Flag: { type: "boolean" },
+          Tone: { type: "string", enum: ["a", "b"] },
+          Ids: { type: "array", items: { type: "string" } },
+          Label: { type: "string" },
+          VW: VW as unknown as JsonSchema,
+        },
+        components: {
+          C: {
+            type: "object",
+            ...(hostBound ? { additionalProperties: false } : {}),
+            metadata: { extensions: { com_aimpact_genui: {
+              ...(hostBound ? { hostBound: true, dataProp: "data", evidence: ["/a"], citable: true } : {}),
+              ...(textFormat ? { textFormat: { [prop]: "markdown-subset" } } : {}),
+            } } },
+            allOf: [{ properties: { [prop]: frag } }],
+            properties: { component: { const: "C" }, ...(hostBound && prop !== "data" ? { data: DB } : {}), [prop]: own },
+            required: hostBound ? ["component", "data"] : ["component"],
+          },
+        },
+      });
+    for (const [label, prop, own, hostBound, textFormat] of [
+      ["split_string_markdown", "body", { type: "string" }, false, true],
+      ["split_dynamic_string_markdown", "body", { $ref: "common_types.json#/$defs/DynamicString" }, false, true],
+      ["split_host_bound_markdown", "body", { type: "string" }, true, true],
+      ["split_host_bound_required_data_binding", "data", DB, true, false],
+      ["split_host_bound_visible_when", "visibleWhen", VW, true, false],
+      ["split_host_bound_aux_boolean", "flag", { type: "boolean" }, true, false],
+      ["split_host_bound_aux_string_enum", "tone", { type: "string", enum: ["a", "b"] }, true, false],
+      ["split_host_bound_aux_identifier_array", "ids", { type: "array", items: { type: "string" } }, true, false],
+      ["split_host_bound_aux_plain_string", "label", { type: "string" }, true, false],
+    ] as const) {
+      const reg = profileSplit(prop, own as unknown as JsonSchema, hostBound, textFormat);
+      assert(reg.ok, `${label}: split prop must register: ${JSON.stringify(reg)}`);
+    }
+    assertHasErrorCode(
+      profileSplit("body", { type: "string" }, false, true, { enum: ["a"] }),
+      "registration_declaration",
+      "split_markdown_enum_fragment",
+      parityLog,
+      "/components/C/metadata/extensions/com_aimpact_genui/textFormat/body",
+    );
+    // A shape predicate reads a `$ref` target, so the siblings of that `$ref` are checked too:
+    // an authored `allOf` and a numeric or function schema stay rejected on a Host-bound prop.
+    const ref = (name: string) => ({ $ref: `#/$defs/${name}` });
+    const extraAllOf = { allOf: [{ maxLength: 20 }] };
+    for (const [label, prop, own, code] of [
+      ["split_host_bound_allof_boolean", "flag", { ...ref("Flag"), ...extraAllOf }, "registration_prop_type"],
+      ["split_host_bound_allof_string_enum", "tone", { ...ref("Tone"), ...extraAllOf }, "registration_prop_type"],
+      ["split_host_bound_allof_identifier_array", "ids", { ...ref("Ids"), ...extraAllOf }, "registration_prop_type"],
+      ["split_host_bound_allof_plain_string", "label", { ...ref("Label"), ...extraAllOf }, "registration_prop_type"],
+      ["split_host_bound_allof_visible_when", "visibleWhen", { ...ref("VW"), ...extraAllOf }, "registration_prop_type"],
+      ["split_host_bound_allof_data_binding", "data", { ...DB, ...extraAllOf }, "registration_data_prop"],
+      ["split_host_bound_ref_sibling_number", "label", { ...ref("Label"), type: "number" }, "registration_numeric_prop"],
+      ["split_host_bound_ref_sibling_integer", "label", { ...ref("Label"), type: "integer" }, "registration_numeric_prop"],
+      ["split_host_bound_ref_sibling_numeric_enum", "label", { ...ref("Label"), enum: [1] }, "registration_numeric_prop"],
+      ["split_host_bound_ref_sibling_numeric_const", "label", { ...ref("Label"), const: 1 }, "registration_numeric_prop"],
+      ["split_host_bound_ref_sibling_call", "label", { ...ref("Label"), properties: { "@call": { type: "string" } } }, "registration_numeric_prop"],
+    ] as const) {
+      assertHasErrorCode(
+        profileSplit(prop, own as unknown as JsonSchema, true, false),
+        code,
+        label,
+        parityLog,
+        `/components/C/properties/${prop}`,
+      );
     }
   });
 

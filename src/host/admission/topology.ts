@@ -77,35 +77,51 @@ function findNestedChildRefKeys(
   if (!itemSchema) return null;
   const { properties } = collectEffectiveProperties(itemSchema, catalog);
   const nestedKeys = new Set<string>();
-  for (const [k, propSchema] of Object.entries(properties)) {
-    if (!isPlainObject(propSchema)) continue;
-    if (childPropShape(propSchema, catalog, false) !== null) nestedKeys.add(k);
+  for (const [k, fragments] of Object.entries(properties)) {
+    if (childPropShape(fragments, catalog, false) !== null) nestedKeys.add(k);
   }
   return nestedKeys.size > 0 ? nestedKeys : null;
 }
 
 type ChildPropShape = "single" | "list" | ReadonlySet<string>;
 
-// A property declared in several fragments arrives from collectEffectiveProperties as their
-// `allOf`. As in the renderer's plan merge, the first child shape wins and nested item keys
-// union. Child refs under an authored `allOf` never reach here: registration rejects them.
-function childPropShape(
-  schema: JsonSchema,
+// As in the renderer's plan merge, the first child shape wins and nested item keys union.
+function mergeChildPropShape(shape: ChildPropShape | null, next: ChildPropShape | null): ChildPropShape | null {
+  if (next === null) return shape;
+  if (shape === null) return next;
+  if (typeof shape !== "string" && typeof next !== "string") return new Set([...shape, ...next]);
+  return shape;
+}
+
+// An authored `allOf` inside a fragment applies too: the registration guard does not walk a
+// component reached through `catalog.json#/$defs/anyComponent`, `anyFunction` or `#/functions/`.
+function fragmentShape(
+  fragment: JsonSchema,
   catalog: CatalogDefinition | undefined,
   allowNested: boolean,
 ): ChildPropShape | null {
-  const kind = resolveChildRefKind(schema, catalog);
+  const kind = resolveChildRefKind(fragment, catalog);
   let shape: ChildPropShape | null =
     kind === "single" ? "single"
-    : kind === "list" || isComponentIdArraySchema(schema, catalog) ? "list"
-    : allowNested ? findNestedChildRefKeys(schema, catalog)
+    : kind === "list" || isComponentIdArraySchema(fragment, catalog) ? "list"
+    : allowNested ? findNestedChildRefKeys(fragment, catalog)
     : null;
-  for (const branch of Array.isArray(schema.allOf) ? schema.allOf : []) {
+  for (const branch of Array.isArray(fragment.allOf) ? fragment.allOf : []) {
     if (!isPlainObject(branch)) continue;
-    const next = childPropShape(branch, catalog, allowNested);
-    if (next === null) continue;
-    if (shape === null) shape = next;
-    else if (typeof shape !== "string" && typeof next !== "string") shape = new Set([...shape, ...next]);
+    shape = mergeChildPropShape(shape, fragmentShape(branch, catalog, allowNested));
+  }
+  return shape;
+}
+
+// Every fragment of a property applies.
+function childPropShape(
+  fragments: readonly JsonSchema[],
+  catalog: CatalogDefinition | undefined,
+  allowNested: boolean,
+): ChildPropShape | null {
+  let shape: ChildPropShape | null = null;
+  for (const fragment of fragments) {
+    shape = mergeChildPropShape(shape, fragmentShape(fragment, catalog, allowNested));
   }
   return shape;
 }
@@ -126,9 +142,9 @@ export function extractComponentChildRefs(
   if (!isPlainObject(schema)) return { singleRefs, listRefs, nestedRefs };
 
   const { properties } = collectEffectiveProperties(schema, catalog);
-  for (const [propName, propSchema] of Object.entries(properties)) {
-    if (propName === "id" || propName === "component" || !isPlainObject(propSchema)) continue;
-    const shape = childPropShape(propSchema, catalog, true);
+  for (const [propName, fragments] of Object.entries(properties)) {
+    if (propName === "id" || propName === "component") continue;
+    const shape = childPropShape(fragments, catalog, true);
     if (shape === "single") {
       singleRefs.add(propName);
     } else if (shape !== null) {

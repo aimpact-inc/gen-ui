@@ -47,7 +47,7 @@ export function compileCatalog(
       returnType: existing?.returnType ?? fn.returnType,
       allowedCallers: existing?.allowedCallers ?? "rendererOnly",
       requiresUserActivation: existing?.requiresUserActivation === true || fn.requiresUserActivation === true,
-      argumentSchema: existing?.argumentSchema,
+      argumentSchemas: existing?.argumentSchemas,
       implementation: fn,
     });
   }
@@ -69,14 +69,14 @@ function collectDeclaredFunctions(declared: unknown, catalog: SchemaCatalog, out
     if (typeof name !== "string") continue;
     const definition = schema as JsonSchema;
     const { properties } = collectEffectiveProperties(definition, catalog);
-    const argumentSchema = properties.args ?? (Object.hasOwn(properties, "@call") ? undefined :
-      isPlainObject(schema.parameters) ? schema.parameters as JsonSchema : definition);
+    const argumentSchemas = properties.args ?? (Object.hasOwn(properties, "@call") ? undefined :
+      [isPlainObject(schema.parameters) ? schema.parameters as JsonSchema : definition]);
     out.set(name, {
       name,
       returnType: definition.returnType,
       allowedCallers: parseAllowedCallers(schema.allowedCallers),
       requiresUserActivation: schema.requiresUserActivation === true,
-      argumentSchema,
+      argumentSchemas,
     });
   }
 }

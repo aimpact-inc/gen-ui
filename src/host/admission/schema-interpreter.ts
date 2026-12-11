@@ -1319,22 +1319,19 @@ export function validateCommonType(
 }
 
 /**
- * Collects all effective property schemas and required keys declared by a schema across its
- * `$ref` target, `allOf` branches and own `properties`. A property declared once keeps its
- * schema object; one declared in several fragments becomes `{ allOf: [...] }` of them in that
- * order, since every fragment applies.
+ * Collects the required keys and, for each property, every schema fragment that declares it
+ * across the schema's `$ref` target, `allOf` branches and own `properties`, in that order.
+ * Every fragment applies to the value, and each fragment keeps its own `$ref` scope.
  */
 export function collectEffectiveProperties(
   schema: JsonSchema,
   catalog?: CatalogDefinition,
-): { properties: Record<string, JsonSchema>; required: Set<string> } {
+): { properties: Record<string, readonly JsonSchema[]>; required: Set<string> } {
   const fragments = new Map<string, JsonSchema[]>();
   const required = new Set<string>();
   collectPropertyFragments(schema, catalog, new Set(), fragments, required);
-  const properties: Record<string, JsonSchema> = Object.create(null);
-  for (const [key, list] of fragments) {
-    properties[key] = list.length === 1 ? list[0]! : { allOf: list };
-  }
+  const properties: Record<string, readonly JsonSchema[]> = Object.create(null);
+  for (const [key, list] of fragments) properties[key] = list;
   return { properties, required };
 }
 
