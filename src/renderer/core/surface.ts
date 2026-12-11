@@ -101,12 +101,10 @@ export class ManagedSurface implements A2uiSurface {
         code: "INTEGRITY_ERROR", surfaceId: this.id, path: `${path}/id`, message: `Duplicate component ID: '${component.id}'.`,
       };
       staged.set(component.id, component);
-      if (config) paths.set(component.id, path);
+      paths.set(component.id, path);
     }
-    if (config) {
-      const error = validateComponentGraph(new Map([...this.#components, ...staged]), paths, lookup, config);
-      if (error) return { ...error, surfaceId: this.id };
-    }
+    const error = validateComponentGraph(new Map([...this.#components, ...staged]), paths, lookup, config);
+    if (error) return { ...error, surfaceId: this.id };
     for (const [id, component] of staged) this.#components.set(id, component);
     this.bumpVersion();
   }

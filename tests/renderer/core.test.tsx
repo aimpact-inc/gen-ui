@@ -372,6 +372,38 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(relaxed.instance("s_progressive", "child")).toEqual(children[0]);
   });
 
+  test("enforces allowedChildren and allowedParents without a validation config", () => {
+    const leaf = (name: string, extra: Record<string, unknown> = {}) => ({
+      type: "object", properties: { component: { const: name } }, ...extra,
+    });
+    const box = (name: string, extra: Record<string, unknown> = {}) => ({
+      type: "object", properties: { component: { const: name }, child: { $ref: "common_types.json#/$defs/ComponentId" } }, ...extra,
+    });
+    const definition = {
+      catalogId: "test/composition/v1", protocolVersion: "1.0",
+      components: {
+        Box: box("Box", { allowedChildren: ["Other"] }),
+        Holder: box("Holder"),
+        Leaf: leaf("Leaf"),
+        Picky: leaf("Picky", { allowedParents: ["Other"] }),
+      },
+    };
+    const { runtime } = makeBasicRuntime({ extraCatalogs: [{ definition }] });
+    const create = (surfaceId: string, components: readonly Record<string, unknown>[]) =>
+      runtime.process([{ version: "1.0", createSurface: { surfaceId, catalogId: definition.catalogId, components } }]);
+    for (const [surfaceId, components, code] of [
+      ["s_child", [{ id: "root", component: "Box", child: "leaf" }, { id: "leaf", component: "Leaf" }], "UNALLOWED_CHILD"],
+      ["s_parent", [{ id: "root", component: "Holder", child: "picky" }, { id: "picky", component: "Picky" }], "UNALLOWED_PARENT"],
+      ["s_root", [{ id: "root", component: "Picky" }], "UNALLOWED_PARENT"],
+    ] as const) {
+      expect(create(surfaceId, components)).toMatchObject([{ error: { code, surfaceId } }]);
+      expect(runtime.surface(surfaceId)).toBeUndefined();
+    }
+    expect(create("s_later", [{ id: "root", component: "Box", child: "later" }])).toEqual([]);
+    expect(runtime.process([{ version: "1.0", updateComponents: { surfaceId: "s_later", components: [{ id: "later", component: "Leaf" }] } }]))
+      .toMatchObject([{ error: { code: "UNALLOWED_CHILD", surfaceId: "s_later" } }]);
+  });
+
   test("creates surfaces without a default catalog when the component names its catalog", () => {
     const { runtime } = makeBasicRuntime();
     const errors = runtime.process([{ version: "1.0", createSurface: {

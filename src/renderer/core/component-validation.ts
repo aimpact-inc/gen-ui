@@ -87,13 +87,16 @@ function collectReferences(value: unknown, plan: PropPlan, path: string, out: Re
   }
 }
 
+// allowedChildren/allowedParents always hold; missing-root, dangling, orphan,
+// cycle and depth checks are topology policy and run only under a config, so a
+// surface can render progressively without one.
 export function validateComponentGraph(
   components: ReadonlyMap<string, StoredComponent>, paths: ReadonlyMap<string, string>,
-  lookup: CatalogLookup, config: ValidationConfig,
+  lookup: CatalogLookup, config: ValidationConfig | undefined,
 ): SurfaceError | undefined {
   const error = (message: string, path = "/components", code = "INTEGRITY_ERROR"): SurfaceError => ({ code, message, path });
   if (components.size === 0) return undefined;
-  if (!config.allowMissingRoot && !components.has("root")) return error("Missing root component.");
+  if (config && !config.allowMissingRoot && !components.has("root")) return error("Missing root component.");
 
   const edges = new Map<string, Reference[]>();
   const schemaOf = (comp: StoredComponent) => lookup(comp.catalogId)?.components.get(comp.type)?.schema;
@@ -113,7 +116,7 @@ export function validateComponentGraph(
     for (const ref of refs) {
       const child = components.get(ref.id);
       if (!child) {
-        if (!config.allowDanglingReferences) return error(`Dangling reference '${ref.id}' in component '${component.id}'.`, ref.path);
+        if (config && !config.allowDanglingReferences) return error(`Dangling reference '${ref.id}' in component '${component.id}'.`, ref.path);
         continue;
       }
       if (schema?.allowedChildren && !schema.allowedChildren.includes(child.type)) {
@@ -126,6 +129,7 @@ export function validateComponentGraph(
       children.push(ref);
     }
   }
+  if (!config) return undefined;
 
   const heights = new Map<string, number>();
   const visiting = new Set<string>();
