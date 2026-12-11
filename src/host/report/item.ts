@@ -1039,7 +1039,7 @@ export class HostSurfaceItem {
     }
 
     const admittedSnapshot = admitSnapshotValue(
-      adapter.validateSnapshot,
+      (raw) => adapter.validateSnapshot(raw),
       rerunResult.snapshotRoot,
       projectSnapshotRoot,
     );

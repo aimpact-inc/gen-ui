@@ -2018,6 +2018,43 @@ export async function runReportSuite(
     }
   });
 
+  await runCase("report.adapter_methods_keep_their_receiver", async () => {
+    // An adapter is an object whose methods may read `this`; create, edit and retry call them
+    // as methods, so a validator that accepts its own readyValue judges every path alike.
+    const gridKey = "astrozi-ai/bazi-ui/v1#PaipanGrid";
+    const adapters = makeAdapters();
+    adapters.set(gridKey, {
+      readyValue: 2,
+      validateSnapshot(raw: unknown) {
+        return raw === 1 || raw === (this as { readyValue?: unknown } | undefined)?.readyValue
+          ? { ok: true as const }
+          : { ok: false as const, error: "unexpected selection" };
+      },
+      deriveStatus: () => "partial" as const,
+      extractEvidence: () => [],
+    } as DomainComponentAdapter);
+    const config = makeConfig("r_receiver", "report", {
+      adapters,
+      resolver: (entry) => ({ ok: true, snapshotRoot: entry.ref === "two" ? 2 : 1, sourceId: "engine:iching-bazi-v0.9" }),
+    });
+    const baziBlock = { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } };
+    const submission = (ref: string) => ({
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref } },
+    });
+    const createdTwo = HostSurfaceItem.create(config, submission("two"));
+    assert(createdTwo.ok, `create with readyValue failed: ${JSON.stringify(createdTwo)}`);
+    const created = HostSurfaceItem.create(config, submission("one"));
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    const retried = await created.item.retryBlock("bazi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: 2,
+      sourceId: "engine:iching-bazi-v0.9",
+    }));
+    assert(retried.ok && retried.rev === 2, `retry with readyValue failed: ${JSON.stringify(retried)}`);
+    parityLog.push(`adapter_receiver=>${retried.ok}`);
+  });
+
   await runCase("report.uncommittable_evidence_rejected", async () => {
     // Evidence is extracted from a valid snapshot, so the extractor can still produce rows
     // record() cannot write back: 1e303 million scales to Infinity, and an extra member is not

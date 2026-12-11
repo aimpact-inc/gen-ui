@@ -208,7 +208,7 @@ export function admitReportSubmission(
   // 2. Delegate strict A2UI v1.0 & D3 profile checks to `#5` (`admitModelSubmission`).
   const snapshotValidators = new Map<string, SnapshotValidator>();
   for (const [key, adapter] of options.adapters.entries()) {
-    snapshotValidators.set(key, adapter.validateSnapshot);
+    snapshotValidators.set(key, (snapshot) => adapter.validateSnapshot(snapshot));
   }
 
   const corePrior: PriorSurfaceState | undefined = options.prior
