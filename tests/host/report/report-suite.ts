@@ -1602,6 +1602,16 @@ export async function runReportSuite(
             },
             "/bindings/kpi_b/attempts/0/digest",
           ],
+          [
+            "restore_attempt_historical_digest_format",
+            (b: MutableRecord) => {
+              b.attempts = [
+                { attemptId: "a1", status: "partial", digest: "sha256:not-a-snapshot-digest" },
+                { ...b.attempts[0], attemptId: "a2" },
+              ];
+            },
+            "/bindings/kpi_b/attempts/0/digest",
+          ],
           ["restore_attempt_digest_and_failure", (b: MutableRecord) => { b.attempts[0].failureCode = "upstream_timeout"; }, "/bindings/kpi_b/attempts/0"],
           [
             "restore_attempt_failure_not_failed",

@@ -115,6 +115,8 @@ const ATTEMPT_KEYS: readonly (keyof BlockAttemptRecord)[] = ["attemptId", "statu
 const ATTEMPT_OPTIONAL_KEYS: readonly (keyof BlockAttemptRecord)[] = ["digest", "failureCode"];
 const EVIDENCE_KEYS: readonly (keyof EvidenceNumber)[] = ["value", "unit"];
 const IDENTITY_KEYS: readonly (keyof HostBoundIdentity)[] = ["component", "catalogId", "bindingName"];
+/** The format `snapshotDigest` writes. */
+const SNAPSHOT_DIGEST_FORMAT = /^fnv1a64:[0-9a-f]{16}$/;
 
 /**
  * Maximum JSON nesting depth (containers, root = 1) of a value the Host persists: `uiInitial`,
@@ -309,6 +311,9 @@ function parseHostItemRecord(
         fail(joinPointer(at, "status"), "must be failed on an attempt with a failureCode");
       }
       if (index === 0 && !pinned) fail(joinPointer(at, "digest"), "is required on the initial attempt");
+      if (pinned && (typeof attempt.digest !== "string" || !SNAPSHOT_DIGEST_FORMAT.test(attempt.digest))) {
+        fail(joinPointer(at, "digest"), "must be a snapshotDigest value");
+      }
       if (index > 0 && attempts[index - 1]!.status === "ready") fail(at, "must not follow a ready attempt");
     });
     const lastIndex = attempts.length - 1;
