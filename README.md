@@ -112,7 +112,7 @@ Native NSH `accessibilityTree` assertions run on every accessibility case. Check
 
 ### Not Covered / Excluded From Conformance Claims
 
-- **Validation-category suites (pending, not skipped):** 215 v1.0 validation-category cases across 13 suites (`core/validator_v1_0.yaml` [50], `core/message_processor_v1_0.yaml` [83], `core/common_types.yaml` [12], plus 10 additional `validate`-action core suites [70]) belong to the UI-free Host admission harness (`conformance/validation/**`, tracked in [aimpact-inc/gen-ui#5](https://github.com/aimpact-inc/gen-ui/issues/5)). They are listed in `executed-case-record.json` as `pending` — never `skipped` — and are excluded from this release's conformance claim.
+- **Validation-category suites (Host validation harness):** The NSH harness executes no validation-category case. The UI-free Host validation harness (`conformance/validation/`, `npm run test:conformance:validation`, run by the `host-admission` CI job) executes the three primary v1.0 suites against the same pin and verifies them with upstream `check_executed_cases.py`: `core/validator_v1_0.yaml` 50 passed, `core/message_processor_v1_0.yaml` 79 passed and 5 skipped, `core/common_types.yaml` 12 passed and 11 skipped (141 passed, 16 skipped, 0 failed; skip reasons in `conformance/validation/allowed_skips.yaml`). The 70 `validate`-action cases in 10 other core suites are not executed and not claimed.
 - **Other upstream suites:** Pre-1.0 protocol suites (`v0.8`, `v0.9`, `v0.9.1`), agent inference suites (`conformance/agent/**`), E2E golden transcripts (`conformance/e2e/**`), and protocol extensions (`conformance/extensions/**`) are not executed and not claimed.
 
 ### Running the Conformance Harness Locally
@@ -148,6 +148,16 @@ npm run test:conformance
 | `testkit/` | Catalog and native NSH render checks (with valid and broken fixtures) for domain catalogs |
 | `conformance/` | Pinned `a2ui@5086aa3` executed-case conformance harness, `allowed_skips.yaml`, skip-reason policy verifier, and outbound schema validator |
 | `tests/` | Renderer, standard catalog, conformance negative checks, and S0 regression suites |
+
+## Releasing `@aimpact-inc/gen-ui-host`
+
+`.github/workflows/release.yml` publishes the UI-free Host entry (`src/host/index.ts`) to npm as `@aimpact-inc/gen-ui-host`, with its TypeScript declarations under `types/`. The `nsh.json` `version` is the release version; the workflow has no version input. The repository owner releases in this order:
+
+1. Optionally dispatch `release.yml` with `dry_run=true`. A dry run tests, bundles, packs and type-checks a consumer of the tarball, and does not need the tag.
+2. Tag the release commit on `main` as `v<nsh.json version>` (for `0.1.0`, `v0.1.0`) and push the tag.
+3. Dispatch `release.yml` from `main` with `dry_run=false`. The build job refuses to publish unless the tag exists and points at the commit it builds, so land nothing on `main` between steps 2 and 3. The publish job resolves the tag on origin again right before `npm publish` and refuses if it was moved or deleted in the meantime.
+
+As an owner option, a tag ruleset on `v*` that blocks updates and deletions keeps the tag from moving at all after step 2.
 
 ## License
 

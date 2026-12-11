@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "node_modules/.gen-ui-host-types",
+    "target": "es2023",
+    // `webworker` declares `TextEncoder`, a global on Node, Bun and workerd, without the DOM.
+    // The consumer smoke in release.yml compiles the declarations with `lib: ["es2023"]` only.
+    "lib": ["es2023", "webworker"],
+    "types": [],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "strict": true,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "allowImportingTsExtensions": true,
+    "noEmitOnError": true
+  },
+  "files": ["src/host/index.ts"]
+}

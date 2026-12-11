@@ -2,17 +2,13 @@ name: Release @aimpact-inc/gen-ui-host
 
 # Trust boundary: `build` runs repository and dependency code with a read-only token
 # and no OIDC. `publish` runs no repository or dependency code: it holds OIDC and the
-# npm token, and publishes only the tarball whose artifact ID and SHA-256 `build`
-# recorded. `verify` holds neither credential. Pass every input and job output through
+# npm token, requires the release tag to still name the commit `build` built, and
+# publishes only the tarball whose artifact ID and SHA-256 `build` recorded. `verify` holds neither credential. Pass every input and job output through
 # `env`; an inline expression in `run` is a shell injection.
 # Actions are pinned by commit SHA; the trailing comment names the release tag.
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "Semver version to publish (for example 0.1.0)"
-        type: string
-        required: true
       dry_run:
         description: "Build, test and pack only; skip publish and verify"
         type: boolean
@@ -49,6 +45,8 @@ jobs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       tarball_name: ${{ steps.pack.outputs.tarball_name }}
       tarball_sha256: ${{ steps.digest.outputs.tarball_sha256 }}
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.tag.outputs.commit }}
     steps:
       - name: Require main for a publishing run
         env:
@@ -69,13 +67,19 @@ jobs:
         with:
           bun-version: "1.4.5"
 
-      - name: Validate release inputs
+      # nsh.json `version` is the only version of the release.
+      - name: Validate release inputs and read the version from nsh.json
+        id: release
         env:
           PKG_NAME: ${{ inputs.package_name }}
-          PKG_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          PKG_VERSION="$(node -e '
+            const { version } = JSON.parse(require("node:fs").readFileSync("nsh.json", "utf8"));
+            if (typeof version !== "string") throw new Error("nsh.json version must be a string");
+            console.log(version);
+          ')"
           name_re='^@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$'
           pre_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
           version_re="^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-$pre_id(\\.$pre_id)*)?\$"
@@ -84,16 +88,46 @@ jobs:
             exit 1
           fi
           if ! [[ "$PKG_VERSION" =~ $version_re ]]; then
-            echo "::error::version is not a semver version without build metadata"
+            echo "::error::nsh.json version is not a semver version without build metadata"
             exit 1
           fi
           if [ "$DRY_RUN" != "true" ] && [ "$PKG_VERSION" = "0.0.0" ]; then
             echo "::error::refusing to publish version 0.0.0"
             exit 1
           fi
+          echo "version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
+
+      # The owner creates the release tag; a publishing run builds only the commit it names.
+      - name: Require tag v<version> at the built commit for a publishing run
+        id: tag
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          PKG_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          echo "commit=$head" >> "$GITHUB_OUTPUT"
+          if [ "$DRY_RUN" = "true" ]; then
+            exit 0
+          fi
+          tag="refs/tags/v$PKG_VERSION"
+          refs="$(git ls-remote origin "$tag" "$tag^{}")"
+          # An annotated tag lists its peeled commit as `<tag>^{}`.
+          target="$(awk -v peeled="$tag^{}" '$2 == peeled { print $1 }' <<<"$refs")"
+          if [ -z "$target" ]; then
+            target="$(awk -v ref="$tag" '$2 == ref { print $1 }' <<<"$refs")"
+          fi
+          if [ -z "$target" ]; then
+            echo "::error::tag v$PKG_VERSION does not exist on origin; tag the release commit before a publishing run"
+            exit 1
+          fi
+          if [ "$target" != "$head" ]; then
+            echo "::error::tag v$PKG_VERSION points at $target, not at the built commit $head"
+            exit 1
+          fi
 
       - name: Install dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
       - name: Fetch pinned upstreams
         run: npm run s0:setup
 
@@ -113,7 +147,7 @@ jobs:
       - name: Stage the package from the tested bundle
         env:
           PKG_NAME: ${{ inputs.package_name }}
-          PKG_VERSION: ${{ inputs.version }}
+          PKG_VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
           admission_bundle=node_modules/.gen-ui-host-workerd-tmp/host-entry.mjs
@@ -126,6 +160,12 @@ jobs:
           mkdir -p "$stage"
           cp "$report_bundle" "$stage/index.mjs"
           cp LICENSE NOTICE "$stage/"
+          node_modules/.bin/tsc -p tsconfig.release.json --outDir "$stage/types"
+          test -s "$stage/types/host/index.d.ts"
+          if [ -n "$(find "$stage/types" ! -type d ! -name '*.d.ts')" ]; then
+            echo "::error::types/ holds a file that is not a .d.ts declaration"
+            exit 1
+          fi
           STAGE="$stage" node --input-type=module -e '
             import { writeFileSync } from "node:fs";
             const { PKG_NAME, PKG_VERSION, STAGE, GITHUB_SERVER_URL, GITHUB_REPOSITORY } = process.env;
@@ -137,8 +177,9 @@ jobs:
               type: "module",
               sideEffects: false,
               main: "./index.mjs",
-              exports: { ".": "./index.mjs" },
-              files: ["index.mjs", "LICENSE", "NOTICE"],
+              types: "./types/host/index.d.ts",
+              exports: { ".": { types: "./types/host/index.d.ts", default: "./index.mjs" } },
+              files: ["index.mjs", "types", "LICENSE", "NOTICE"],
               repository: { type: "git", url: `git+${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git` },
             };
             writeFileSync(`${STAGE}/package.json`, JSON.stringify(manifest, null, 2) + "\n");
@@ -152,7 +193,7 @@ jobs:
           out="$RUNNER_TEMP/gen-ui-host-pack"
           rm -rf "$out"
           mkdir -p "$out"
-          expected=$'LICENSE\nNOTICE\nindex.mjs\npackage.json'
+          expected="$( (printf '%s\n' LICENSE NOTICE index.mjs package.json; cd "$stage" && find types -type f) | LC_ALL=C sort)"
           (cd "$stage" && npm pack --json --ignore-scripts --pack-destination "$out") > "$RUNNER_TEMP/pack.json"
           listed="$(node -e '
             const records = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
@@ -185,6 +226,42 @@ jobs:
             exit 1
           fi
           echo "tarball_name=$name" >> "$GITHUB_OUTPUT"
+
+      # The consumer has no NSH, DOM or Node types, so a declaration that leaks one fails here.
+      - name: Type-check a strict NodeNext consumer of the tarball
+        env:
+          PKG_NAME: ${{ inputs.package_name }}
+          TARBALL_NAME: ${{ steps.pack.outputs.tarball_name }}
+        run: |
+          set -euo pipefail
+          tsc="$PWD/node_modules/.bin/tsc"
+          consumer="$RUNNER_TEMP/gen-ui-host-consumer"
+          rm -rf "$consumer"
+          mkdir -p "$consumer"
+          cd "$consumer"
+          printf '%s\n' '{ "name": "gen-ui-host-consumer", "private": true, "type": "module" }' > package.json
+          npm install --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/gen-ui-host-pack/$TARBALL_NAME"
+          cat > tsconfig.json <<'JSON'
+          {
+            "compilerOptions": {
+              "strict": true,
+              "module": "nodenext",
+              "moduleResolution": "nodenext",
+              "target": "es2023",
+              "lib": ["es2023"],
+              "types": [],
+              "skipLibCheck": false,
+              "noEmit": true
+            },
+            "files": ["consumer.ts"]
+          }
+          JSON
+          cat > consumer.ts <<TS
+          import { admitModelSubmission, createNumberComparator, HostSurfaceItem, registerCatalog } from "$PKG_NAME";
+          export type Item = HostSurfaceItem;
+          export const api = [admitModelSubmission, createNumberComparator(), HostSurfaceItem.create, registerCatalog] as const;
+          TS
+          "$tsc" -p tsconfig.json
 
       - name: Record the tarball SHA-256
         id: digest
@@ -258,6 +335,33 @@ jobs:
             exit 1
           fi
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+      # The tag can be moved or deleted while `build` runs or the environment waits for
+      # approval, so it is resolved again on origin right before the publish.
+      - name: Require tag v<version> to still name the build commit
+        env:
+          PKG_VERSION: ${{ needs.build.outputs.version }}
+          BUILD_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BUILD_COMMIT" =~ ^[0-9a-f]{64}$ ]] || ! [[ "$PKG_VERSION" =~ ^[0-9A-Za-z.-]+$ ]]; then
+            echo "::error::build outputs are malformed"
+            exit 1
+          fi
+          tag="refs/tags/v$PKG_VERSION"
+          refs="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$tag" "$tag^{}")"
+          # An annotated tag lists its peeled commit as `<tag>^{}`.
+          target="$(awk -v peeled="$tag^{}" '$2 == peeled { print $1 }' <<<"$refs")"
+          if [ -z "$target" ]; then
+            target="$(awk -v ref="$tag" '$2 == ref { print $1 }' <<<"$refs")"
+          fi
+          if [ -z "$target" ]; then
+            echo "::error::tag v$PKG_VERSION no longer exists on origin"
+            exit 1
+          fi
+          if [ "$target" != "$BUILD_COMMIT" ]; then
+            echo "::error::tag v$PKG_VERSION now points at $target, not at the build commit $BUILD_COMMIT"
+            exit 1
+          fi
       - name: npm publish --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -278,7 +382,7 @@ jobs:
       - name: Read back the version, tarball and attestation
         env:
           PKG_NAME: ${{ inputs.package_name }}
-          PKG_VERSION: ${{ inputs.version }}
+          PKG_VERSION: ${{ needs.build.outputs.version }}
           EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
         run: |
           set -euo pipefail
