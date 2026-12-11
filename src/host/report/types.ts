@@ -244,7 +244,8 @@ export type RetryResult =
     }
   | {
       readonly ok: false;
-      readonly code: RetryErrorCode;
+      /** A `ReportErrorCode` when the candidate revision fails the committed-state re-admission. */
+      readonly code: RetryErrorCode | ReportErrorCode;
       readonly currentRev: number;
       readonly message: string;
     };

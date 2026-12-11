@@ -6,7 +6,6 @@ import {
   type ComponentInstance,
 } from "../admission/index.ts";
 import {
-  checkPayloadBytesLimit,
   resolveReportRoleSets,
   type TurnQuotaTracker,
 } from "../presentation/index.ts";
@@ -237,6 +236,18 @@ function parseHostItemRecord(
   return { ok: true, record: raw as unknown as HostItemRecord };
 }
 
+/**
+ * Re-admits a committed surface with every binding as prior state: no resolver runs, no Turn
+ * quota is charged, and the text, citation and evidence checks see the same state a renderer
+ * reads. Every committed revision (create, edit, retry) must pass it so `restore` accepts it.
+ */
+function readmitCommittedState(config: HostItemConfig, state: PriorReportSurfaceState) {
+  return admitReportSubmission(
+    { components: state.components, bindings: {} },
+    { ...config, resolver: undefined, prior: state },
+  );
+}
+
 function sameIdentity(a: HostBoundIdentity | undefined, b: HostBoundIdentity): boolean {
   return (
     a !== undefined &&
@@ -382,19 +393,12 @@ export class HostSurfaceItem {
 
     const recordedBindings = new Map(Object.entries(rec.bindings));
     const recordedIdentities = new Map(Object.entries(rec.hostBoundByComponentId));
-    const admitted = admitReportSubmission(
-      { components: rec.components, bindings: {} },
-      {
-        ...config,
-        resolver: undefined,
-        prior: {
-          components: rec.components,
-          bindings: recordedBindings,
-          hostBoundIdentities: recordedIdentities,
-          retiredHostBoundIds: new Set(rec.retiredHostBoundIds),
-        },
-      },
-    );
+    const admitted = readmitCommittedState(config, {
+      components: rec.components,
+      bindings: recordedBindings,
+      hostBoundIdentities: recordedIdentities,
+      retiredHostBoundIds: new Set(rec.retiredHostBoundIds),
+    });
     if (!admitted.ok) return admitted;
 
     // Admission drops unreferenced bindings and re-derives identities and statuses; a record whose
@@ -718,6 +722,8 @@ export class HostSurfaceItem {
           { attemptId, status: "failed", failureCode: rerunResult.failureCode },
         ],
       };
+      const rejected = this.#rejectRetryCandidate(updatedBinding);
+      if (rejected) return rejected;
       this.#bindings.set(liveIdentity.bindingName, updatedBinding);
       this.#statusByComponentId = withStatusEntry(this.#statusByComponentId, componentId, "failed");
       this.#rev += 1;
@@ -762,25 +768,6 @@ export class HostSurfaceItem {
     const nextDigest = snapshotDigest(clonedSnapshot);
     const nextEvidence = nextStatus === "ready" ? [...adapter.extractEvidence(clonedSnapshot)] : [];
 
-    const nextBindingsPreview: Record<string, unknown> = Object.create(null);
-    for (const [name, rec] of this.#bindings.entries()) {
-      nextBindingsPreview[name] =
-        name === liveIdentity.bindingName ? clonedSnapshot : rec.snapshotRoot;
-    }
-    const payloadErr = checkPayloadBytesLimit(
-      { components: this.#components, bindings: nextBindingsPreview },
-      this.#config.policy,
-      "",
-    );
-    if (payloadErr) {
-      return {
-        ok: false,
-        code: "limit_exceeded",
-        currentRev: this.#rev,
-        message: payloadErr.message,
-      };
-    }
-
     const updatedBinding: ReportBindingRecord = {
       ...liveBinding,
       sourceId: rerunResult.sourceId,
@@ -790,6 +777,8 @@ export class HostSurfaceItem {
       evidence: nextEvidence,
       attempts: [...liveBinding.attempts, { attemptId, status: nextStatus, digest: nextDigest }],
     };
+    const rejected = this.#rejectRetryCandidate(updatedBinding);
+    if (rejected) return rejected;
 
     this.#bindings.set(liveIdentity.bindingName, updatedBinding);
     this.#statusByComponentId = withStatusEntry(
@@ -800,6 +789,26 @@ export class HostSurfaceItem {
     this.#rev += 1;
 
     return { ok: true, rev: this.#rev, attemptId, status: nextStatus };
+  }
+
+  /** Returns the retry failure when the candidate revision fails re-admission; commits nothing. */
+  #rejectRetryCandidate(candidate: ReportBindingRecord): RetryResult | null {
+    const bindings = new Map(this.#bindings);
+    bindings.set(candidate.bindingName, candidate);
+    const admitted = readmitCommittedState(this.#config, {
+      components: this.#components,
+      bindings,
+      hostBoundIdentities: this.#hostBoundByComponentId,
+      retiredHostBoundIds: this.#retiredHostBoundIds,
+    });
+    if (admitted.ok) return null;
+    const first = admitted.errors[0]!;
+    return {
+      ok: false,
+      code: first.code,
+      currentRev: this.#rev,
+      message: `Retry ${candidate.bindingName} rejected at ${first.pointer || "/"}: ${first.message}`,
+    };
   }
 
   #retryFailure(code: RetryErrorCode, componentId: string): RetryResult {

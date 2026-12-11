@@ -1165,6 +1165,38 @@ export async function runReportSuite(
     assertEqual(afterRetry.modelCalls, parsed.modelCalls, "restore and retry call no model");
   });
 
+  await runCase("report.retry_rejected_by_text_check_commits_nothing", async () => {
+    // The app accepts a KPI title only for the 2026-12-09 observation; a retry that pins a
+    // later snapshot must fail the same check admission runs, or its record could not restore.
+    const config = makeConfig("r_retry_text", "report", {
+      statusOverrides: new Map([["kpi_blk", "failed"]]),
+      checkText: (input) =>
+        input.ownBinding && (input.ownBinding.snapshotRoot as KpiSnapshot).asOf !== "2026-12-09"
+          ? { ok: false, reason: "title is only valid for the 2026-12-09 observation" }
+          : APP_CHECK_TEXT(input),
+    });
+    const created = HostSurfaceItem.create(config, {
+      components: [
+        { id: "root", component: "Column", children: ["kpi_blk"] },
+        { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", title: "Quarterly KPIs", snapshot: { "@path": "/bindings/kpi_b" } },
+      ],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    const before = JSON.stringify(created.item.record());
+
+    const retry = await created.item.retryBlock("kpi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(!retry.ok && retry.code === "text_rejected", `Expected text_rejected retry, got ${JSON.stringify(retry)}`);
+    assertEqual(retry.currentRev, 1, "rejected retry reports the unchanged rev");
+    parityLog.push(`retry_text_rejected=>${retry.code}`);
+    assertEqual(JSON.stringify(created.item.record()), before, "rejected retry commits nothing");
+    assert(HostSurfaceItem.restore(config, JSON.parse(before)).ok, "record after the rejected retry restores");
+  });
+
   await runCase("report.restore_fails_closed", () => {
     const config = makeConfig("r_restore_neg", "report");
     const created = HostSurfaceItem.create(config, {
