@@ -1,0 +1,311 @@
+name: Release @aimpact-inc/gen-ui-host
+
+# Trust boundary: `build` runs repository and dependency code with a read-only token
+# and no OIDC. `publish` runs no repository or dependency code: it holds OIDC and the
+# npm token, and publishes only the tarball whose artifact ID and SHA-256 `build`
+# recorded. `verify` holds neither credential. Pass every input and job output through
+# `env`; an inline expression in `run` is a shell injection.
+# Actions are pinned by commit SHA; the trailing comment names the release tag.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semver version to publish (for example 0.1.0)"
+        type: string
+        required: true
+      dry_run:
+        description: "Build, test and pack only; skip publish and verify"
+        type: boolean
+        required: true
+        default: true
+      npm_tag:
+        description: "npm dist-tag"
+        type: choice
+        required: true
+        default: latest
+        options:
+          - latest
+          - next
+      package_name:
+        description: "Scoped npm package name"
+        type: string
+        required: true
+        default: "@aimpact-inc/gen-ui-host"
+
+concurrency:
+  group: release-gen-ui-host
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    name: Test, bundle and pack the UI-free Host entry
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      tarball_sha256: ${{ steps.digest.outputs.tarball_sha256 }}
+    steps:
+      - name: Require main for a publishing run
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::a publishing run must start from refs/heads/main, not $GITHUB_REF"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - name: Validate release inputs
+        env:
+          PKG_NAME: ${{ inputs.package_name }}
+          PKG_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          name_re='^@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$'
+          pre_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          version_re="^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-$pre_id(\\.$pre_id)*)?\$"
+          if ! [[ "$PKG_NAME" =~ $name_re ]] || [ "${#PKG_NAME}" -gt 214 ]; then
+            echo "::error::package_name is not a scoped npm package name"
+            exit 1
+          fi
+          if ! [[ "$PKG_VERSION" =~ $version_re ]]; then
+            echo "::error::version is not a semver version without build metadata"
+            exit 1
+          fi
+          if [ "$DRY_RUN" != "true" ] && [ "$PKG_VERSION" = "0.0.0" ]; then
+            echo "::error::refusing to publish version 0.0.0"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: bun install
+      - name: Fetch pinned upstreams
+        run: npm run s0:setup
+
+      # The two workerd runners each bundle src/host/index.ts, reject forbidden
+      # dependencies and patterns, and load the bundle in workerd. They leave the
+      # bundle in their output directories; the package ships those tested bytes.
+      - name: Run the Host admission and report suites (Node, Bun, workerd)
+        run: |
+          set -euo pipefail
+          npm run test:host:node
+          npm run test:host:bun
+          npm run test:host:workerd
+          node tests/host/report/run-report-tests.mjs
+          bun tests/host/report/run-report-tests.mjs
+          node tests/host/report/run-workerd.mjs
+
+      - name: Stage the package from the tested bundle
+        env:
+          PKG_NAME: ${{ inputs.package_name }}
+          PKG_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          admission_bundle=node_modules/.gen-ui-host-workerd-tmp/host-entry.mjs
+          report_bundle=node_modules/.gen-ui-host-report-workerd-tmp/host-report-entry.mjs
+          test -s "$admission_bundle"
+          test -s "$report_bundle"
+          cmp "$admission_bundle" "$report_bundle"
+          stage="$RUNNER_TEMP/gen-ui-host"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp "$report_bundle" "$stage/index.mjs"
+          cp LICENSE NOTICE "$stage/"
+          STAGE="$stage" node --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            const { PKG_NAME, PKG_VERSION, STAGE, GITHUB_SERVER_URL, GITHUB_REPOSITORY } = process.env;
+            const manifest = {
+              name: PKG_NAME,
+              version: PKG_VERSION,
+              description: "UI-free A2UI v1.0 Host entry: admission, report semantics, presentations and upgrade projection for Node, Bun and workerd",
+              license: "Apache-2.0",
+              type: "module",
+              sideEffects: false,
+              main: "./index.mjs",
+              exports: { ".": "./index.mjs" },
+              files: ["index.mjs", "LICENSE", "NOTICE"],
+              repository: { type: "git", url: `git+${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git` },
+            };
+            writeFileSync(`${STAGE}/package.json`, JSON.stringify(manifest, null, 2) + "\n");
+          '
+
+      - name: Pack and assert the exact file listing
+        id: pack
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/gen-ui-host"
+          out="$RUNNER_TEMP/gen-ui-host-pack"
+          rm -rf "$out"
+          mkdir -p "$out"
+          expected=$'LICENSE\nNOTICE\nindex.mjs\npackage.json'
+          (cd "$stage" && npm pack --json --ignore-scripts --pack-destination "$out") > "$RUNNER_TEMP/pack.json"
+          listed="$(node -e '
+            const records = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            if (!Array.isArray(records) || records.length !== 1) throw new Error("expected one npm pack record");
+            console.log(records[0].filename);
+            for (const p of records[0].files.map((f) => f.path).sort()) console.log(p);
+          ' "$RUNNER_TEMP/pack.json")"
+          name="$(head -n 1 <<<"$listed")"
+          files="$(tail -n +2 <<<"$listed")"
+          if [ "$files" != "$expected" ]; then
+            printf '::error::npm pack listing differs from the package contract:\n%s\n' "$files"
+            exit 1
+          fi
+          if ! [[ "$name" =~ ^[A-Za-z0-9._-]+\.tgz$ ]]; then
+            echo "::error::unexpected tarball name: $name"
+            exit 1
+          fi
+          tarball="$out/$name"
+          if [ "$(ls -A "$out")" != "$name" ] || [ -L "$tarball" ] || [ ! -f "$tarball" ]; then
+            echo "::error::pack destination must hold only the tarball"
+            exit 1
+          fi
+          members="$(tar -tzf "$tarball" | LC_ALL=C sort)"
+          if [ "$members" != "$(sed 's#^#package/#' <<<"$expected")" ]; then
+            printf '::error::tarball members differ from the package contract:\n%s\n' "$members"
+            exit 1
+          fi
+          if tar -tvzf "$tarball" | grep -v '^-'; then
+            echo "::error::tarball holds a non-regular entry"
+            exit 1
+          fi
+          echo "tarball_name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Record the tarball SHA-256
+        id: digest
+        env:
+          TARBALL_NAME: ${{ steps.pack.outputs.tarball_name }}
+        run: |
+          set -euo pipefail
+          sha="$(sha256sum "$RUNNER_TEMP/gen-ui-host-pack/$TARBALL_NAME" | cut -d ' ' -f 1)"
+          echo "tarball_sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "\`$TARBALL_NAME\` SHA-256 \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the tarball
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/gen-ui-host-pack/${{ steps.pack.outputs.tarball_name }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish the sealed tarball with npm provenance
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    environment: npm-publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      # download-artifact reads an empty selector as every artifact in the run and a
+      # comma list as several, so the selector is validated before the download.
+      - name: Validate the build outputs
+        id: selector
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          TARBALL_NAME: ${{ needs.build.outputs.tarball_name }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]] || ! [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]] || ! [[ "$TARBALL_NAME" =~ ^[A-Za-z0-9._-]+\.tgz$ ]]; then
+            echo "::error::build outputs are malformed"
+            exit 1
+          fi
+          echo "artifact_id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.selector.outputs.artifact_id }}
+          path: ${{ runner.temp }}/sealed
+      - name: Require the tarball build recorded
+        id: sealed
+        env:
+          ARTIFACT_ID: ${{ steps.selector.outputs.artifact_id }}
+          TARBALL_NAME: ${{ needs.build.outputs.tarball_name }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/sealed"
+          tarball="$dir/$TARBALL_NAME"
+          if [ "$(ls -A "$dir")" != "$TARBALL_NAME" ] || [ -L "$tarball" ] || [ ! -f "$tarball" ]; then
+            echo "::error::artifact $ARTIFACT_ID must hold exactly $TARBALL_NAME"
+            exit 1
+          fi
+          actual="$(sha256sum "$tarball" | cut -d ' ' -f 1)"
+          if [ "$actual" != "$EXPECTED_SHA256" ]; then
+            echo "::error::tarball SHA-256 $actual differs from the build output $EXPECTED_SHA256"
+            exit 1
+          fi
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+      - name: npm publish --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TAG: ${{ inputs.npm_tag }}
+          TARBALL: ${{ steps.sealed.outputs.tarball }}
+        run: npm publish "$TARBALL" --provenance --access public --tag "$NPM_TAG" --ignore-scripts
+
+  verify:
+    name: Read back the published version and audit signatures
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Read back the version, tarball and attestation
+        env:
+          PKG_NAME: ${{ inputs.package_name }}
+          PKG_VERSION: ${{ inputs.version }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
+        run: |
+          set -euo pipefail
+          spec="$PKG_NAME@$PKG_VERSION"
+          for attempt in $(seq 1 12); do
+            if [ "$(npm view "$spec" version 2>/dev/null || true)" = "$PKG_VERSION" ]; then
+              break
+            fi
+            if [ "$attempt" -eq 12 ]; then
+              echo "::error::$spec is not visible in the registry"
+              exit 1
+            fi
+            sleep 10
+          done
+          predicate="$(npm view "$spec" dist.attestations.provenance.predicateType)"
+          if [ "$predicate" != "https://slsa.dev/provenance/v1" ]; then
+            echo "::error::$spec has no SLSA provenance attestation (got: $predicate)"
+            exit 1
+          fi
+          work="$(mktemp -d)"
+          cd "$work"
+          npm pack "$spec" --ignore-scripts --pack-destination "$work" >/dev/null
+          actual="$(sha256sum "$work"/*.tgz | cut -d ' ' -f 1)"
+          if [ "$actual" != "$EXPECTED_SHA256" ]; then
+            echo "::error::published tarball SHA-256 $actual differs from the build output $EXPECTED_SHA256"
+            exit 1
+          fi
+          npm init -y >/dev/null
+          npm install --ignore-scripts --no-audit --no-fund "$spec"
+          npm audit signatures
