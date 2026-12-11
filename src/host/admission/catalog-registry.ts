@@ -54,6 +54,8 @@ const STRUCTURAL_CHILD_DEFS: ReadonlySet<JsonSchema> = new Set([
   BUILTIN_COMMON_DEFS.ComponentId!,
 ]);
 
+const RESERVED_COMPONENT_DEF_NAMES = new Set(["Child", "ChildList", "ComponentId", "CheckRule"]);
+
 // The guards classify a `$ref` by what the validator resolves it to (catalog `$defs`, then the
 // component root's `$defs`, then the common types), and follow only an authored local `$defs`
 // target: common types are checked by identity, never walked.
@@ -532,6 +534,19 @@ export function registerV1Catalog(rawCatalog: unknown): RegisterCatalogResult {
           }
         }
 
+        // Topology and the renderer resolve these names to the common types, so a component-local
+        // definition would make the guards and the validator disagree with them.
+        if (isPlainObject(compSchema.$defs)) {
+          for (const defName of Object.keys(compSchema.$defs)) {
+            if (RESERVED_COMPONENT_DEF_NAMES.has(defName)) {
+              errors.push({
+                code: "schema_invalid",
+                pointer: joinPointer(joinPointer(compPtr, "$defs"), defName),
+                message: `Component-local $defs must not redefine the common type "${defName}"`,
+              });
+            }
+          }
+        }
         validateSupportedSchemaSubset(compSchema, catalog, compPtr, errors);
         rejectCheckRuleRefsInComponentSchema(compSchema, catalog, compSchema, compPtr, errors);
         rejectChildRefsUnderCombiners(compSchema, catalog, compSchema, compPtr, null, true, errors);

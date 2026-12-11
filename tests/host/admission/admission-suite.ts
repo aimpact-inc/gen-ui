@@ -1135,6 +1135,34 @@ export async function runAdmissionSuite(
       );
     }
 
+    // A component-local `$defs` entry must not redefine a common type that topology and the
+    // renderer resolve by name.
+    for (const [label, defName, slot] of [
+      ["cat_component_def_reserved_child", "Child", { anyOf: [{ $ref: "#/$defs/Child" }, { type: "null" }] }],
+      ["cat_component_def_reserved_childlist", "ChildList", { anyOf: [{ $ref: "#/$defs/ChildList" }, { type: "null" }] }],
+      ["cat_component_def_reserved_componentid", "ComponentId", { anyOf: [{ $ref: "#/$defs/ComponentId" }, { type: "null" }] }],
+      ["cat_component_def_reserved_checkrule", "CheckRule", { $ref: "#/$defs/CheckRule" }],
+    ] as const) {
+      assertHasErrorCode(
+        registerCatalog({
+          catalogId: `test/${label}/v1`,
+          protocolVersion: "1.0",
+          components: {
+            Bad: {
+              type: "object",
+              $defs: { [defName]: { type: "string" } },
+              properties: { component: { const: "Bad" }, slot: slot as unknown as JsonSchema },
+              required: ["component"],
+            },
+          },
+        }),
+        "schema_invalid",
+        label,
+        parityLog,
+        `/components/Bad/$defs/${defName}`,
+      );
+    }
+
     // Supported keywords `minimum`, `maximum`, and `format` MUST be actively enforced at runtime.
     const strictKeywordsReg = registerCatalog({
       catalogId: "test/strict-keywords/v1",
