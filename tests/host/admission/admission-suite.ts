@@ -3,6 +3,7 @@ import {
   admitModelSubmission,
   canonicalJson,
   registerCatalog,
+  validateA2uiMessages,
   validateValueAgainstSchema,
   type AdmittedBindingRecord,
   type AdmissionError,
@@ -1435,6 +1436,47 @@ export async function runAdmissionSuite(
       ["split_first_fragment_input_binding", { value: { "@path": "/other/x" } }, "input_path_outside_ui", "/components/0/value/@path"],
     ] as const) {
       assertHasErrorCode(split(props), code, label, parityLog, pointer);
+    }
+
+    // A fragment's authored `allOf` still yields a child edge when the component is reached through
+    // an alias the registration guard does not walk.
+    const ct = (name: string) => ({ $ref: `common_types.json#/$defs/${name}` });
+    for (const [shape, slot, slotOk, slotMissing, pointer] of [
+      ["single", { allOf: [ct("Child")] }, "s", "missing", "/components/0/slot"],
+      ["list", { allOf: [ct("ChildList")] }, ["s"], ["missing"], "/components/0/slot/0"],
+      ["component_id_array", { allOf: [{ type: "array", items: ct("ComponentId") }] }, ["s"], ["missing"], "/components/0/slot/0"],
+      ["nested_row", { type: "array", items: { type: "object", properties: { a: { allOf: [ct("Child")] } } } }, [{ a: "s" }], [{ a: "missing" }], "/components/0/slot/0/a"],
+    ] as const) {
+      const mixin = { type: "object", properties: { slot } } as unknown as JsonSchema;
+      for (const alias of ["catalog.json#/$defs/anyComponent", "catalog.json#/$defs/anyFunction", "#/functions/Mixin"]) {
+        const label = `split_alias_allof_${shape}_${alias.slice(alias.lastIndexOf("/") + 1)}`;
+        const aliasReg = registerCatalog({
+          catalogId: "test/split-alias/v1",
+          protocolVersion: "1.0",
+          $defs: { anyComponent: mixin, anyFunction: mixin },
+          functions: { Mixin: { ...mixin, returnType: "any" } },
+          components: {
+            Host: { $ref: alias, properties: { component: { const: "Host" } }, required: ["component"] },
+            Leaf: { type: "object", properties: { component: { const: "Leaf" } }, required: ["component"] },
+          },
+        });
+        assert(aliasReg.ok, `${label}: catalog failed: ${JSON.stringify(aliasReg)}`);
+        const aliasCatalogs = new Map<string, RegisteredCatalog>([[aliasReg.catalog.catalogId, aliasReg.catalog]]);
+        const components = (value: unknown) => [{ id: "root", component: "Host", slot: value }, { id: "s", component: "Leaf" }];
+        const admit = (value: unknown) => admitModelSubmission({ components: components(value) }, {
+          ...splitOpts,
+          defaultCatalogId: aliasReg.catalog.catalogId,
+          catalogs: aliasCatalogs,
+        });
+        const wire = (value: unknown) => validateA2uiMessages([
+          { version: "1.0", createSurface: { surfaceId: "s1", catalogId: aliasReg.catalog.catalogId } },
+          { version: "1.0", updateComponents: { surfaceId: "s1", components: components(value) } },
+        ], aliasCatalogs);
+        const admitted = admit(slotOk);
+        assert(admitted.ok, `${label}: existing child must be admitted: ${JSON.stringify(admitted)}`);
+        assertHasErrorCode(admit(slotMissing), "schema_invalid", `${label}_admission`, parityLog, pointer);
+        assertHasErrorCode(wire(slotMissing), "schema_invalid", `${label}_wire`, parityLog, pointer);
+      }
     }
 
     // Profile predicates classify the conjunction of a split prop: an untyped fragment

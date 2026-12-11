@@ -85,9 +85,35 @@ function findNestedChildRefKeys(
 
 type ChildPropShape = "single" | "list" | ReadonlySet<string>;
 
-// Every fragment of a property applies. As in the renderer's plan merge, the first child shape
-// wins and nested item keys union. Child refs under an authored `allOf` never reach here:
-// registration rejects them.
+// As in the renderer's plan merge, the first child shape wins and nested item keys union.
+function mergeChildPropShape(shape: ChildPropShape | null, next: ChildPropShape | null): ChildPropShape | null {
+  if (next === null) return shape;
+  if (shape === null) return next;
+  if (typeof shape !== "string" && typeof next !== "string") return new Set([...shape, ...next]);
+  return shape;
+}
+
+// An authored `allOf` inside a fragment applies too: the registration guard does not walk a
+// component reached through `catalog.json#/$defs/anyComponent`, `anyFunction` or `#/functions/`.
+function fragmentShape(
+  fragment: JsonSchema,
+  catalog: CatalogDefinition | undefined,
+  allowNested: boolean,
+): ChildPropShape | null {
+  const kind = resolveChildRefKind(fragment, catalog);
+  let shape: ChildPropShape | null =
+    kind === "single" ? "single"
+    : kind === "list" || isComponentIdArraySchema(fragment, catalog) ? "list"
+    : allowNested ? findNestedChildRefKeys(fragment, catalog)
+    : null;
+  for (const branch of Array.isArray(fragment.allOf) ? fragment.allOf : []) {
+    if (!isPlainObject(branch)) continue;
+    shape = mergeChildPropShape(shape, fragmentShape(branch, catalog, allowNested));
+  }
+  return shape;
+}
+
+// Every fragment of a property applies.
 function childPropShape(
   fragments: readonly JsonSchema[],
   catalog: CatalogDefinition | undefined,
@@ -95,15 +121,7 @@ function childPropShape(
 ): ChildPropShape | null {
   let shape: ChildPropShape | null = null;
   for (const fragment of fragments) {
-    const kind = resolveChildRefKind(fragment, catalog);
-    const next: ChildPropShape | null =
-      kind === "single" ? "single"
-      : kind === "list" || isComponentIdArraySchema(fragment, catalog) ? "list"
-      : allowNested ? findNestedChildRefKeys(fragment, catalog)
-      : null;
-    if (next === null) continue;
-    if (shape === null) shape = next;
-    else if (typeof shape !== "string" && typeof next !== "string") shape = new Set([...shape, ...next]);
+    shape = mergeChildPropShape(shape, fragmentShape(fragment, catalog, allowNested));
   }
   return shape;
 }
