@@ -257,6 +257,30 @@ function projectEvidence(
   return { ok: true, value: projected.value as EvidenceNumber[] };
 }
 
+/**
+ * The submission with each component replaced by its persisted projection, so create and edit
+ * admit and commit exactly what `record()` writes and `restore` reads back. A component the walk
+ * rejects fails the submission with `schema_invalid`. A malformed submission passes through
+ * unchanged for admission to reject.
+ */
+function projectSubmittedComponents(
+  submission: unknown,
+):
+  | { readonly ok: true; readonly submission: unknown }
+  | { readonly ok: false; readonly error: ReportError } {
+  if (!isPlainObject(submission) || !Array.isArray(submission.components)) {
+    return { ok: true, submission };
+  }
+  const components: unknown[] = [];
+  for (let index = 0; index < submission.components.length; index += 1) {
+    const pointer = joinPointer("/components", index);
+    const projected = projectPersisted(submission.components[index], pointer);
+    if (!projected.ok) return { ok: false, error: unpersistableError("schema_invalid", projected) };
+    components.push(projected.value);
+  }
+  return { ok: true, submission: { ...submission, components } };
+}
+
 /** `AdmitOptions.projectSnapshot` for an item: the persisted projection, or why there is none. */
 function projectSnapshotRoot(raw: unknown): SnapshotProjectionResult {
   const projected = projectPersisted(raw, "");
@@ -592,8 +616,10 @@ export class HostSurfaceItem {
       const message = "/uiInitial must be an object";
       return { ok: false, errors: [{ code: "schema_invalid", pointer: "/uiInitial", message }] };
     }
+    const projectedSubmission = projectSubmittedComponents(submission);
+    if (!projectedSubmission.ok) return { ok: false, errors: [projectedSubmission.error] };
     const bounded = withCommittedProjection(config);
-    const admitted = admitReportSubmission(submission, {
+    const admitted = admitReportSubmission(projectedSubmission.submission, {
       ...bounded,
       turnQuota: options.turnQuota,
       quotaMode: "create",
@@ -842,6 +868,12 @@ export class HostSurfaceItem {
       }
     }
 
+    const projectedSubmission = projectSubmittedComponents(params.submission);
+    if (!projectedSubmission.ok) {
+      const error = projectedSubmission.error;
+      return { ok: false, code: error.code, currentRev: this.#rev, errors: [error] };
+    }
+
     const prior: PriorReportSurfaceState = {
       components: this.#components,
       bindings: this.#bindings,
@@ -852,7 +884,7 @@ export class HostSurfaceItem {
     this.#editInFlight = true;
     let admitted;
     try {
-      admitted = admitReportSubmission(params.submission, {
+      admitted = admitReportSubmission(projectedSubmission.submission, {
         ...this.#config,
         prior,
         turnQuota: params.turnQuota,

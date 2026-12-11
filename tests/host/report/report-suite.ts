@@ -2151,6 +2151,78 @@ export async function runReportSuite(
     parityLog.push(`shadowed_paipan=>rejected`);
   });
 
+  await runCase("report.components_commit_as_projection", () => {
+    // create and edit admit and commit the JSON projection of each submitted component, so what
+    // they accept is exactly what record() writes and restore reads back.
+    const regWidget = registerCatalog({
+      catalogId: "example.org/widget/v1",
+      protocolVersion: "1.0",
+      components: {
+        Widget: {
+          type: "object",
+          properties: {
+            component: { const: "Widget" },
+            payload: {
+              type: "object",
+              properties: {
+                datum: { not: { type: "null" } },
+                rows: { type: "array", items: { not: { type: "null" } } },
+                note: { type: "string" },
+              },
+              required: ["datum", "rows"],
+              additionalProperties: false,
+            },
+          },
+          required: ["component", "payload"],
+          additionalProperties: false,
+        },
+      },
+    });
+    assert(regWidget.ok, `Widget catalog must register: ${JSON.stringify(regWidget)}`);
+    const config = makeConfig("r_widget", "card", { catalogs: new Map([...catalogs, [regWidget.catalog.catalogId, regWidget.catalog]]) });
+    const widget = (payload: unknown) => ({
+      components: [{ id: "root", component: "Widget", "@catalogId": "example.org/widget/v1", payload }],
+      bindings: {},
+    });
+    const roundTrips = (item: HostSurfaceItem, label: string) => {
+      const stored = JSON.stringify(item.record());
+      const restored = HostSurfaceItem.restore(config, JSON.parse(stored));
+      assert(restored.ok, `${label}: restore failed: ${JSON.stringify(restored)}`);
+      assertEqual(JSON.stringify(restored.item.record()), stored, `${label} round trips`);
+    };
+    const rejected = [
+      ["undefined_required_member", () => ({ datum: undefined, rows: [] }), "/components/0/payload/datum"],
+      ["non_finite_member", () => JSON.parse('{"datum":1e400,"rows":[]}'), "/components/0/payload/datum"],
+      ["undefined_array_item", () => ({ datum: 1, rows: [undefined] }), "/components/0/payload/rows/0"],
+    ] as const;
+    for (const [label, payload, pointer] of rejected) {
+      const created = HostSurfaceItem.create(config, widget(payload()));
+      assert(
+        !created.ok && created.errors.some((e) => e.code === "schema_invalid" && e.pointer === pointer),
+        `create ${label}: expected schema_invalid@${pointer}, got ${JSON.stringify(created).slice(0, 300)}`,
+      );
+      const base = HostSurfaceItem.create(config, widget({ datum: 1, rows: [] }));
+      assert(base.ok, `Create failed: ${JSON.stringify(base)}`);
+      const before = JSON.stringify(base.item.record());
+      const edited = base.item.edit({ baseRev: 1, submission: widget(payload()) });
+      assert(
+        !edited.ok && edited.code === "schema_invalid" && edited.errors.some((e) => e.pointer === pointer),
+        `edit ${label}: expected schema_invalid@${pointer}, got ${JSON.stringify(edited).slice(0, 300)}`,
+      );
+      assertEqual(JSON.stringify(base.item.record()), before, `rejected edit changes nothing (${label})`);
+      parityLog.push(`component_projection_${label}=>${created.ok ? "ok" : created.errors[0]!.code}`);
+    }
+    // An optional member set to undefined projects to a valid component: committed without it.
+    const optional = HostSurfaceItem.create(config, widget({ datum: 1, rows: [2], note: undefined }));
+    assert(optional.ok, `create with an undefined optional member: ${JSON.stringify(optional)}`);
+    roundTrips(optional.item, "create with an undefined optional member");
+    const optionalBase = HostSurfaceItem.create(config, widget({ datum: 1, rows: [] }));
+    assert(optionalBase.ok, `Create failed: ${JSON.stringify(optionalBase)}`);
+    const optionalEdit = optionalBase.item.edit({ baseRev: 1, submission: widget({ datum: 2, rows: [], note: undefined }) });
+    assert(optionalEdit.ok, `edit with an undefined optional member: ${JSON.stringify(optionalEdit)}`);
+    roundTrips(optionalBase.item, "edit with an undefined optional member");
+  });
+
   await runCase("report.uncommittable_evidence_rejected", async () => {
     // Evidence is extracted from a valid snapshot, so the extractor can still produce rows
     // record() cannot write back: 1e303 million scales to Infinity, and an extra member is not
