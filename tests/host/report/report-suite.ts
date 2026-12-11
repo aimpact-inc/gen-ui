@@ -1420,6 +1420,87 @@ export async function runReportSuite(
     parityLog.push(`retry_snapshot_non_finite=>${retry.code}`);
   });
 
+  await runCase("report.uncommittable_evidence_rejected", async () => {
+    // Evidence is extracted from a valid snapshot, so the extractor can still produce rows
+    // record() cannot write back: 1e303 million scales to Infinity, and an extra member is not
+    // the closed row shape. create, edit and retry reject the snapshot and commit nothing.
+    const hugeKpi: KpiSnapshot = {
+      ...SAMPLE_KPI_SNAPSHOT,
+      items: [{ id: "rev", label: "Revenue", kind: "amount", value: 1e303 }],
+    };
+    const baseResolver = makeResolver();
+    const labelledAdapters = (statusOverrides?: ReadonlyMap<string, BlockStatus>) => {
+      const adapters = makeAdapters(statusOverrides);
+      const kpi = adapters.get("aimpact-inc/fin-ui/v1#KpiStrip")!;
+      adapters.set("aimpact-inc/fin-ui/v1#KpiStrip", {
+        ...kpi,
+        extractEvidence: (snap) => kpi.extractEvidence(snap).map((row) => ({ ...row, label: "Revenue" })),
+      });
+      return adapters;
+    };
+    const variants = [
+      {
+        name: "scaled_to_infinity",
+        config: (failed: boolean) =>
+          makeConfig("r_evidence", "report", {
+            statusOverrides: failed ? new Map([["kpi_blk", "failed"]]) : undefined,
+            resolver: (entry, name) => (failed || entry.ref !== "kpi-v1" ? baseResolver(entry, name) : { ok: true, snapshotRoot: hugeKpi, sourceId: "mcp:findata-verified" }),
+          }),
+        retrySnapshot: hugeKpi,
+      },
+      {
+        name: "extra_member",
+        config: (failed: boolean) =>
+          makeConfig("r_evidence", "report", {
+            adapters: labelledAdapters(failed ? new Map([["kpi_blk", "failed"]]) : undefined),
+          }),
+        retrySnapshot: SAMPLE_KPI_SNAPSHOT_V2,
+      },
+    ];
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } };
+    const baziBlock = { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } };
+    for (const variant of variants) {
+      const created = HostSurfaceItem.create(variant.config(false), {
+        components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assertHasErrorCode(created, "snapshot_invalid", `create_evidence_${variant.name}`, parityLog);
+      assert(!created.ok && created.errors.some((e) => e.pointer === "/bindings/kpi_b"), `create ${variant.name}: ${JSON.stringify(created)}`);
+
+      const editBase = HostSurfaceItem.create(variant.config(false), {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+        bindings: { bazi_b: { ref: "bazi-case-0" } },
+      });
+      assert(editBase.ok, `Create failed: ${JSON.stringify(editBase)}`);
+      const beforeEdit = JSON.stringify(editBase.item.record());
+      const edited = editBase.item.edit({
+        baseRev: 1,
+        submission: {
+          components: [{ id: "root", component: "Column", children: ["bazi_blk", "kpi_blk"] }, baziBlock, kpiBlock],
+          bindings: { kpi_b: { ref: "kpi-v1" } },
+        },
+      });
+      assertHasErrorCode(edited, "snapshot_invalid", `edit_evidence_${variant.name}`, parityLog);
+      assert(!edited.ok && edited.errors.some((e) => e.pointer === "/bindings/kpi_b"), `edit ${variant.name}: ${JSON.stringify(edited)}`);
+      assertEqual(JSON.stringify(editBase.item.record()), beforeEdit, `rejected edit commits nothing (${variant.name})`);
+
+      const retryBase = HostSurfaceItem.create(variant.config(true), {
+        components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assert(retryBase.ok, `Create failed: ${JSON.stringify(retryBase)}`);
+      const beforeRetry = JSON.stringify(retryBase.item.record());
+      const retry = await retryBase.item.retryBlock("kpi_blk", async () => ({
+        kind: "snapshot",
+        snapshotRoot: variant.retrySnapshot,
+        sourceId: "mcp:findata-verified",
+      }));
+      assert(!retry.ok && retry.code === "snapshot_invalid", `retry ${variant.name}: ${JSON.stringify(retry)}`);
+      assertEqual(JSON.stringify(retryBase.item.record()), beforeRetry, `rejected retry commits nothing (${variant.name})`);
+      parityLog.push(`retry_evidence_${variant.name}=>${retry.code}`);
+    }
+  });
+
   await runCase("report.restore_fails_closed", () => {
     const config = makeConfig("r_restore_neg", "report");
     const created = HostSurfaceItem.create(config, {

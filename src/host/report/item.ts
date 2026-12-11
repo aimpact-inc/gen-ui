@@ -160,6 +160,48 @@ function unpersistableError(
 }
 
 /**
+ * First way `evidence` departs from the closed v1 row shape (`value` a finite number, `unit` a
+ * known unit, no other member). An adapter's extractor can scale a finite snapshot value past
+ * `Number.MAX_VALUE` or add members; `record()` would then write rows `restore` rejects.
+ */
+function findInvalidEvidence(evidence: unknown, pointer: string): Unpersistable | null {
+  if (!Array.isArray(evidence)) return { pointer, problem: "must be an array" };
+  for (const [index, row] of evidence.entries()) {
+    const at = joinPointer(pointer, index);
+    if (!isPlainObject(row)) return { pointer: at, problem: "must be an object" };
+    const extra = Object.keys(row).find((key) => !(EVIDENCE_KEYS as readonly string[]).includes(key));
+    if (extra !== undefined) {
+      return { pointer: joinPointer(at, extra), problem: "is not an evidence member" };
+    }
+    if (typeof row.value !== "number" || !Number.isFinite(row.value)) {
+      return { pointer: joinPointer(at, "value"), problem: "must be a finite number" };
+    }
+    if (typeof row.unit !== "string" || !Object.hasOwn(EVIDENCE_UNITS, row.unit)) {
+      const units = Object.keys(EVIDENCE_UNITS).join(", ");
+      return { pointer: joinPointer(at, "unit"), problem: `must be one of ${units}` };
+    }
+  }
+  return null;
+}
+
+/** `snapshot_invalid` for the first admitted binding whose extracted evidence cannot be committed. */
+function findUncommittableEvidence(
+  bindings: ReadonlyMap<string, ReportBindingRecord>,
+): ReportError | null {
+  for (const [name, binding] of bindings) {
+    const found = findInvalidEvidence(binding.evidence, "");
+    if (found !== null) {
+      return {
+        code: "snapshot_invalid",
+        pointer: joinPointer("/bindings", name),
+        message: `Binding "${name}" evidence ${found.pointer || "/"} ${found.problem}`,
+      };
+    }
+  }
+  return null;
+}
+
+/**
  * Holds every snapshot validator to `findUnpersistable`. Admission (create, edit) and retry
  * validate a snapshot before hashing or cloning it, so such a snapshot fails as `snapshot_invalid`.
  */
@@ -310,13 +352,8 @@ function parseHostItemRecord(
         if (Object.hasOwn(attempt, key)) string(attempt[key], joinPointer(attemptPointer, key));
       }
     });
-    eachItem(binding.evidence, joinPointer(pointer, "evidence"), (evidence, evidencePointer) => {
-      if (!closedObject(evidence, evidencePointer, EVIDENCE_KEYS)) return;
-      if (typeof evidence.value !== "number" || !Number.isFinite(evidence.value)) {
-        fail(joinPointer(evidencePointer, "value"), "must be a finite number");
-      }
-      member(evidence.unit, joinPointer(evidencePointer, "unit"), EVIDENCE_UNITS);
-    });
+    const badEvidence = findInvalidEvidence(binding.evidence, joinPointer(pointer, "evidence"));
+    if (badEvidence !== null) fail(badEvidence.pointer, badEvidence.problem);
     checkAttemptHistory(binding, pointer);
   });
   eachEntry(raw.hostBoundByComponentId, "/hostBoundByComponentId", (identity, pointer) => {
@@ -480,6 +517,8 @@ export class HostSurfaceItem {
       quotaMode: "create",
     });
     if (!admitted.ok) return admitted;
+    const badEvidence = findUncommittableEvidence(admitted.bindings);
+    if (badEvidence !== null) return { ok: false, errors: [badEvidence] };
 
     const item = new HostSurfaceItem(bounded);
     item.#rev = 1;
@@ -750,6 +789,10 @@ export class HostSurfaceItem {
         errors: admitted.errors,
       };
     }
+    const badEvidence = findUncommittableEvidence(admitted.bindings);
+    if (badEvidence !== null) {
+      return { ok: false, code: badEvidence.code, currentRev: this.#rev, errors: [badEvidence] };
+    }
 
     const nextRetired = new Set(this.#retiredHostBoundIds);
     for (const prevId of this.#hostBoundByComponentId.keys()) {
@@ -935,6 +978,15 @@ export class HostSurfaceItem {
     });
     const nextDigest = snapshotDigest(clonedSnapshot);
     const nextEvidence = nextStatus === "ready" ? [...adapter.extractEvidence(clonedSnapshot)] : [];
+    const badEvidence = findInvalidEvidence(nextEvidence, "");
+    if (badEvidence !== null) {
+      return {
+        ok: false,
+        code: "snapshot_invalid",
+        currentRev: this.#rev,
+        message: `Retry evidence at ${badEvidence.pointer || "/"} ${badEvidence.problem}`,
+      };
+    }
 
     const updatedBinding: ReportBindingRecord = {
       ...liveBinding,
