@@ -135,7 +135,12 @@ export class MessageEngine {
       );
       return;
     }
-    const catalogId = typeof raw.catalogId === "string" ? raw.catalogId : undefined;
+    const invalid = invalidField(raw, CREATE_SURFACE_FIELDS);
+    if (invalid !== undefined) {
+      errors.push(errorEnvelope({ code: "VALIDATION_FAILED", surfaceId, path: `/createSurface/${invalid}`, message: `Invalid createSurface field '${invalid}'.` }));
+      return;
+    }
+    const catalogId = raw.catalogId as string | undefined;
     const catalog = catalogId === undefined ? undefined : this.#catalogs.get(catalogId);
     if (catalogId !== undefined && !catalog) {
       errors.push(
@@ -148,14 +153,13 @@ export class MessageEngine {
       return;
     }
 
-    // In v1.0, `theme` is dropped when present (surfaces are theme-independent) and `dataModel` is applied before `components`.
-    const initialDataModel = isPlainObject(raw.dataModel) ? raw.dataModel : undefined;
+    // `theme` is accepted and dropped as on main (surfaces are theme-independent); `dataModel` is applied before `components`.
     const surface = new ManagedSurface({
       id: surfaceId,
       catalog,
       catalogs: this.#catalogs,
       sendDataModel: raw.sendDataModel === true,
-      initialDataModel,
+      initialDataModel: raw.dataModel as Readonly<Record<string, unknown>> | undefined,
       callAgent: this.#outboundListener ? (owner, call) => this.#dispatchAgentCall(owner, call) : undefined,
       nextVersion: this.#nextSurfaceVersion,
       onVersionBump: this.#onSurfaceMutation,
@@ -208,6 +212,14 @@ export class MessageEngine {
       errors.push(errorEnvelope({ code: "VALIDATION_FAILED", message: "updateDataModel requires surfaceId and value." }));
       return;
     }
+    const invalid = invalidField(raw, UPDATE_DATA_MODEL_FIELDS);
+    if (invalid !== undefined) {
+      errors.push(errorEnvelope({
+        code: "VALIDATION_FAILED", surfaceId: raw.surfaceId, path: `/updateDataModel/${invalid}`,
+        message: invalid === "path" ? "updateDataModel path must be an absolute RFC 6901 JSON Pointer." : `Invalid updateDataModel field '${invalid}'.`,
+      }));
+      return;
+    }
     const surface = this.#surfaces.get(raw.surfaceId);
     if (!surface) {
       errors.push(
@@ -219,7 +231,7 @@ export class MessageEngine {
       );
       return;
     }
-    const path = typeof raw.path === "string" ? raw.path : "/";
+    const path = typeof raw.path === "string" && raw.path !== "" ? raw.path : "/";
     try {
       surface.dataModel.set(path, raw.value);
     } catch (err) {
@@ -232,6 +244,11 @@ export class MessageEngine {
   #handleDeleteSurface(raw: unknown, errors: ErrorEnvelope[]): void {
     if (!isPlainObject(raw) || typeof raw.surfaceId !== "string") {
       errors.push(errorEnvelope({ code: "VALIDATION_FAILED", message: "deleteSurface requires a string surfaceId." }));
+      return;
+    }
+    const invalid = invalidField(raw, DELETE_SURFACE_FIELDS);
+    if (invalid !== undefined) {
+      errors.push(errorEnvelope({ code: "VALIDATION_FAILED", surfaceId: raw.surfaceId, path: `/deleteSurface/${invalid}`, message: `Invalid deleteSurface field '${invalid}'.` }));
       return;
     }
     const surface = this.#surfaces.get(raw.surfaceId);
@@ -338,6 +355,38 @@ export class MessageEngine {
 
     return promise;
   }
+}
+
+type FieldCheck = (value: unknown) => boolean;
+
+const isString: FieldCheck = (value) => typeof value === "string";
+const any: FieldCheck = () => true;
+const ABSOLUTE_POINTER_RE = /^(?:\/(?:[^~/]|~[01])*)*$/;
+
+// Operation bodies per agent_to_renderer.json (additionalProperties: false); an
+// `undefined` value is an absent key. `""` and `"/"` both address the root.
+const CREATE_SURFACE_FIELDS: Readonly<Record<string, FieldCheck>> = {
+  surfaceId: isString,
+  catalogId: isString,
+  sendDataModel: (value) => typeof value === "boolean",
+  components: any,
+  dataModel: isPlainObject,
+  metadata: any,
+  theme: any,
+};
+const UPDATE_DATA_MODEL_FIELDS: Readonly<Record<string, FieldCheck>> = {
+  surfaceId: isString,
+  path: (value) => typeof value === "string" && ABSOLUTE_POINTER_RE.test(value),
+  value: any,
+};
+const DELETE_SURFACE_FIELDS: Readonly<Record<string, FieldCheck>> = { surfaceId: isString };
+
+function invalidField(body: Readonly<Record<string, unknown>>, fields: Readonly<Record<string, FieldCheck>>): string | undefined {
+  for (const [key, value] of Object.entries(body)) {
+    if (value === undefined) continue;
+    if (!Object.hasOwn(fields, key) || !fields[key]!(value)) return key;
+  }
+  return undefined;
 }
 
 type ErrorEnvelope = Extract<OutboundMessage, { error: SurfaceError }>;

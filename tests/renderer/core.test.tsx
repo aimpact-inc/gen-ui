@@ -139,6 +139,31 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(model.get("/")).toBe(false);
   });
 
+  test("rejects a malformed surface operation body before applying it", () => {
+    const { runtime } = makeBasicRuntime();
+    runtime.process([{ version: "1.0", createSurface: {
+      surfaceId: "s_body", catalogId: BASIC_ID,
+      components: [{ id: "root", component: "TextField", label: "Draft", value: { "@path": "/draft" } }],
+    } }]);
+    expect(runtime.write("s_body", runtime.root("s_body")!.props.value, "unsent")).toEqual({ ok: true });
+    for (const path of [null, 7, "draft", "/a~2"]) {
+      expect(runtime.process([{ version: "1.0", updateDataModel: { surfaceId: "s_body", path, value: "server edit" } }]))
+        .toMatchObject([{ error: { code: "VALIDATION_FAILED", surfaceId: "s_body" } }]);
+    }
+    expect(runtime.surface("s_body")!.dataModel.get("/")).toEqual({ draft: "unsent" });
+    expect(runtime.process([{ version: "1.0", updateDataModel: { surfaceId: "s_body", path: "", value: { draft: "root" } } }])).toEqual([]);
+    expect(runtime.surface("s_body")!.dataModel.get("/draft")).toBe("root");
+
+    for (const [field, value] of [["catalogId", 7], ["sendDataModel", "yes"], ["dataModel", [1]], ["unknown", 1]] as const) {
+      expect(runtime.process([{ version: "1.0", createSurface: { surfaceId: "s_bad", catalogId: BASIC_ID, [field]: value } }]))
+        .toMatchObject([{ error: { code: "VALIDATION_FAILED", surfaceId: "s_bad" } }]);
+      expect(runtime.surface("s_bad")).toBeUndefined();
+    }
+    expect(runtime.process([{ version: "1.0", deleteSurface: { surfaceId: "s_body", extra: true } }]))
+      .toMatchObject([{ error: { code: "VALIDATION_FAILED", surfaceId: "s_body" } }]);
+    expect(runtime.surface("s_body")).toBeDefined();
+  });
+
   test("path resolution resolves relative, dot, empty and trailing-slash contexts", () => {
     expect(resolveDataPath("name", "/user")).toBe("/user/name");
     expect(resolveDataPath("address/city", "/user/")).toBe("/user//address/city");
