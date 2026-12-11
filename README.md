@@ -69,7 +69,7 @@ mount(() => (
 ));
 ```
 
-[`tests/consumer/`](tests/consumer/) is a complete app that depends on `gen-ui` this way. CI builds it from a clean checkout, with no `node_modules`, and renders a standard-catalog surface in `nsh test`.
+[`tests/consumer/`](tests/consumer/) is a complete app that imports `gen-ui` this way. Its `nsh.json` declares `gen-ui` as a local path dependency (`"path": "../.."`) instead of a GitHub revision, and it exercises the same package imports as the GitHub-revision install. CI builds it from a clean checkout, with no `node_modules`, and renders a standard-catalog surface in `nsh test`.
 
 ## A2UI v1.0 Conformance Scope
 
