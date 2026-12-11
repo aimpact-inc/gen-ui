@@ -2575,6 +2575,275 @@ export async function runAdmissionSuite(
     parityLog.push(`core_text:earlier_projected_html=>${parsed.code}@${parsed.offset}`);
   });
 
+  // ---------------------------------------------------------------------------
+  // 3. Markdown-subset parsing via src/core/text before checkText (text_markup)
+  // ---------------------------------------------------------------------------
+  await runCase("admission.profile.markdown_subset_parsed_before_checkText", () => {
+    const mdCatalogReg = registerCatalog({
+      catalogId: "test/markdown-host/v1",
+      protocolVersion: "1.0",
+      components: {
+        Column: {
+          type: "object",
+          properties: {
+            component: { const: "Column" },
+            children: { $ref: "common_types.json#/$defs/ChildList" },
+          },
+          required: ["component", "children"],
+        },
+        RichNote: {
+          type: "object",
+          metadata: {
+            extensions: {
+              com_aimpact_genui: {
+                textFormat: { text: "markdown-subset" },
+              },
+            },
+          },
+          properties: {
+            component: { const: "RichNote" },
+            title: { type: "string" },
+            text: { $ref: "common_types.json#/$defs/DynamicString" },
+          },
+          required: ["component", "text"],
+        },
+        RichKpi: {
+          type: "object",
+          additionalProperties: false,
+          metadata: {
+            extensions: {
+              com_aimpact_genui: {
+                hostBound: true,
+                dataProp: "snapshot",
+                evidence: ["/items/*/value", "/items/*/change/value"],
+                citable: true,
+                asOf: "/asOf",
+                textFormat: { summary: "markdown-subset" },
+              },
+            },
+          },
+          properties: {
+            component: { const: "RichKpi" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            title: { type: "string" },
+            summary: { type: "string" },
+          },
+          required: ["component", "snapshot"],
+        },
+      },
+    });
+    assert(mdCatalogReg.ok, `markdown-host catalog failed registration: ${JSON.stringify(mdCatalogReg)}`);
+    const mdCatalogs = new Map<string, RegisteredCatalog>([
+      [mdCatalogReg.catalog.catalogId, mdCatalogReg.catalog],
+    ]);
+    const mdSnapshotValidators = new Map<string, SnapshotValidator>([
+      [
+        "test/markdown-host/v1#RichKpi",
+        (raw) => {
+          const res = validateKpiSnapshot(raw);
+          return res.ok ? { ok: true } : { ok: false, error: res.error };
+        },
+      ],
+    ]);
+
+    const observed: { pointer: string; text: string; hasOwnBinding: boolean }[] = [];
+    const mdCheckText: CheckTextHook = (input) => {
+      observed.push({
+        pointer: input.pointer,
+        text: input.text,
+        hasOwnBinding: input.ownBinding !== undefined,
+      });
+      const lower = input.text.toLowerCase();
+      for (const banned of BANNED_TERMS) {
+        if (lower.includes(banned)) {
+          return { ok: false, reason: `Banned term "${banned}" in ${input.pointer}` };
+        }
+      }
+      if (input.ownBinding && input.ownBinding.componentType === "RichKpi") {
+        const bad = findUnsupportedKpiNumber(input.text, input.ownBinding.snapshotRoot as KpiSnapshot);
+        if (bad !== null) {
+          return { ok: false, reason: `Unsupported number "${bad}" in Host-bound text` };
+        }
+      }
+      return { ok: true };
+    };
+
+    const makeMdOptions = (extra: Partial<Parameters<typeof admitModelSubmission>[1]> = {}) => ({
+      defaultCatalogId: mdCatalogReg.catalog.catalogId,
+      catalogs: mdCatalogs,
+      snapshotValidators: mdSnapshotValidators,
+      presentation: "card" as const,
+      profileEnabled: true,
+      resolver,
+      trustedSources,
+      checkText: mdCheckText,
+      ...extra,
+    });
+
+    // Valid markdown passes: checkText receives plain-text projection for markdown-subset props
+    // and raw strings unchanged for plain props (including plain HTML-like text and @accessibility).
+    observed.length = 0;
+    const okCreate = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["n1", "k1"] },
+          {
+            id: "n1",
+            component: "RichNote",
+            title: "Plain <b>title</b> & **stars**",
+            text: "## Outlook\n\n- Revenue **grew** in *Q3*, a < b and `<b>` stays.\n- See [note](https://example.com)",
+            "@accessibility": { label: "A11y <i>plain</i>" },
+          },
+          {
+            id: "k1",
+            component: "RichKpi",
+            snapshot: { "@path": "/bindings/kpi_md" },
+            title: "HK.0700 <b>125.5M</b>",
+            summary: "HK.0700 Revenue **1**25.5M (*45.6%*)",
+          },
+        ],
+        bindings: { kpi_md: { ref: "kpi-v1" } },
+      },
+      makeMdOptions(),
+    );
+    assert(okCreate.ok, `Valid markdown-subset submission should pass: ${JSON.stringify(okCreate)}`);
+    const byPtr = new Map(observed.map((o) => [o.pointer, o]));
+    assertEqual(
+      byPtr.get("/components/1/title")?.text,
+      "Plain <b>title</b> & **stars**",
+      "plain prop passes raw text unchanged to checkText",
+    );
+    assertEqual(
+      byPtr.get("/components/1/text")?.text,
+      "Outlook\n\nRevenue grew in Q3, a < b and <b> stays.\nSee [note](https://example.com)",
+      "markdown-subset prop passes plain-text projection to checkText",
+    );
+    assertEqual(
+      byPtr.get("/components/1/@accessibility/label")?.text,
+      "A11y <i>plain</i>",
+      "accessibility text stays plain and raw",
+    );
+    assertEqual(
+      byPtr.get("/components/2/title")?.text,
+      "HK.0700 <b>125.5M</b>",
+      "Host-bound plain prop stays raw",
+    );
+    assertEqual(
+      byPtr.get("/components/2/summary")?.text,
+      "HK.0700 Revenue 125.5M (45.6%)",
+      "Host-bound markdown-subset prop passes plain-text projection with ownBinding",
+    );
+    assert(
+      byPtr.get("/components/2/summary")?.hasOwnBinding === true,
+      "Host-bound markdown-subset prop keeps ownBinding context",
+    );
+    parityLog.push("md:valid_projection_and_plain_unchanged=>ok");
+
+    const mdPrior: PriorSurfaceState = {
+      components: okCreate.components,
+      bindings: okCreate.bindings,
+      hostBoundIdentities: okCreate.hostBoundByComponentId,
+      retiredHostBoundIds: new Set<string>(),
+    };
+
+    // Banned word split across emphasis/strong markup is caught via plain-text projection on create & edit.
+    const bannedSplitPayload = {
+      components: [
+        { id: "root", component: "Column", children: ["n1"] },
+        { id: "n1", component: "RichNote", text: "Promises a **guaran**teed *return*." },
+      ],
+      bindings: {},
+    };
+    assertHasErrorCode(
+      admitModelSubmission(bannedSplitPayload, makeMdOptions()),
+      "text_rejected",
+      "create:md_banned_word_split_by_markup",
+      parityLog,
+      "/components/1/text",
+    );
+    assertHasErrorCode(
+      admitModelSubmission(bannedSplitPayload, makeMdOptions({ prior: mdPrior })),
+      "text_rejected",
+      "edit:md_banned_word_split_by_markup",
+      parityLog,
+      "/components/1/text",
+    );
+
+    // Unchecked number in a markdown-subset prop (split by markup) is caught at the same pointer.
+    const uncheckedNumberPayload = (isEdit: boolean) => ({
+      components: [
+        { id: "root", component: "Column", children: [isEdit ? "k2" : "k1"] },
+        {
+          id: isEdit ? "k2" : "k1",
+          component: "RichKpi",
+          snapshot: { "@path": "/bindings/kpi_num" },
+          summary: "Net profit **9**,**999**",
+        },
+      ],
+      bindings: { kpi_num: { ref: "kpi-v1" } },
+    });
+    assertHasErrorCode(
+      admitModelSubmission(uncheckedNumberPayload(false), makeMdOptions()),
+      "text_rejected",
+      "create:md_unchecked_number_in_markdown",
+      parityLog,
+      "/components/1/summary",
+    );
+    assertHasErrorCode(
+      admitModelSubmission(uncheckedNumberPayload(true), makeMdOptions({ prior: mdPrior })),
+      "text_rejected",
+      "edit:md_unchecked_number_in_markdown",
+      parityLog,
+      "/components/1/summary",
+    );
+
+    // Raw HTML, markup-obfuscated HTML, and list-item code fences reject with text_markup at the field's
+    // pointer and never fall back to calling checkText on the raw string.
+    const markupFailures: readonly [string, string][] = [
+      ["raw_html", "Hello <b>world</b>"],
+      ["obfuscated_html", "See <**br**>"],
+      ["list_item_fence", "- ```\n  code\n  ```"],
+    ];
+    for (const [label, badText] of markupFailures) {
+      const payload = {
+        components: [
+          { id: "root", component: "Column", children: ["n1"] },
+          { id: "n1", component: "RichNote", title: "Plain <b>ok</b>", text: badText },
+        ],
+        bindings: {},
+      };
+      observed.length = 0;
+      assertHasErrorCode(
+        admitModelSubmission(payload, makeMdOptions()),
+        "text_markup",
+        `create:md_${label}`,
+        parityLog,
+        "/components/1/text",
+      );
+      assert(
+        !observed.some((o) => o.pointer === "/components/1/text"),
+        `create:md_${label} must not fall back to calling checkText on rejected markdown field`,
+      );
+      assert(
+        observed.some((o) => o.pointer === "/components/1/title" && o.text === "Plain <b>ok</b>"),
+        `create:md_${label} should still check sibling plain field unchanged`,
+      );
+
+      observed.length = 0;
+      assertHasErrorCode(
+        admitModelSubmission(payload, makeMdOptions({ prior: mdPrior })),
+        "text_markup",
+        `edit:md_${label}`,
+        parityLog,
+        "/components/1/text",
+      );
+      assert(
+        !observed.some((o) => o.pointer === "/components/1/text"),
+        `edit:md_${label} must not fall back to calling checkText on rejected markdown field`,
+      );
+    }
+  });
+
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   return {

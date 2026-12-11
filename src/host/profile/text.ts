@@ -1,3 +1,4 @@
+import { parseModelText } from "../../core/text/index.ts";
 import { joinPointer, unescapePointerToken } from "../admission/pointer.ts";
 import {
   validateValueAgainstSchemaWithText,
@@ -231,7 +232,7 @@ export function checkTextPropsAreStrings(
 
 /**
  * D3.5 `checkText` pass over already-collected fields (no second schema walk).
- * TODO(#16): parse `markdown-subset` props via `src/core/text/` once #16 merges.
+ * Parses `markdown-subset` fields with `src/core/text/` and passes the plain-text projection to `checkText`.
  */
 export function runCheckTextForFields(params: {
   readonly comp: ComponentInstance;
@@ -245,9 +246,22 @@ export function runCheckTextForFields(params: {
   for (const field of fields) {
     if (typeof field.value !== "string") continue;
 
-    // TODO(#16): parse `markdown-subset` fields with `src/core/text/` and emit `text_markup` on failure.
+    let text = field.value;
+    if (field.isMarkdownSubset) {
+      const parsed = parseModelText(field.value, "markdown-subset");
+      if (!parsed.ok) {
+        errors.push({
+          code: parsed.code,
+          pointer: field.pointer,
+          message: `${parsed.message} (offset ${parsed.offset})`,
+        });
+        continue;
+      }
+      text = parsed.plainText;
+    }
+
     const res = checkText({
-      text: field.value,
+      text,
       pointer: field.pointer,
       componentId: comp.id,
       componentType: comp.component,

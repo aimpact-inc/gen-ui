@@ -678,6 +678,128 @@ export function runHostlessAndTestkitSuite(
     parityLog.push(`std:table_cell=>${hit.code}@${hit.pointer}`);
   });
 
+  runCase("standard_catalog.markdown_subset_text_parsed_before_checkText", () => {
+    const reg = registerCatalog(fixtures.standardCatalog);
+    assert(reg.ok, `published standard catalog failed registration: ${JSON.stringify(reg)}`);
+    const stdCatalogs = new Map([[reg.catalog.catalogId, reg.catalog]]);
+
+    const seen: { pointer: string; text: string }[] = [];
+    const okRes = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["n1"] },
+          {
+            id: "n1",
+            component: "Narrative",
+            title: "Plain <b>Title</b>",
+            text: "## Summary\n\nRevenue **grew** in *Q3*.",
+          },
+        ],
+      },
+      {
+        defaultCatalogId: reg.catalog.catalogId,
+        catalogs: stdCatalogs,
+        presentation: "report",
+        checkText: (i) => {
+          seen.push({ pointer: i.pointer, text: i.text });
+          return { ok: true };
+        },
+      },
+    );
+    assert(okRes.ok, `published standard Narrative markdown should pass: ${JSON.stringify(okRes)}`);
+    assert(
+      seen.some((s) => s.pointer === "/components/1/title" && s.text === "Plain <b>Title</b>"),
+      `Narrative.title must remain plain: ${JSON.stringify(seen)}`,
+    );
+    assert(
+      seen.some((s) => s.pointer === "/components/1/text" && s.text === "Summary\n\nRevenue grew in Q3."),
+      `Narrative.text must pass plain-text projection: ${JSON.stringify(seen)}`,
+    );
+
+    const bannedRes = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["c1"] },
+          { id: "c1", component: "Callout", text: "Offers **guaran**teed *return*." },
+        ],
+      },
+      {
+        defaultCatalogId: reg.catalog.catalogId,
+        catalogs: stdCatalogs,
+        presentation: "report",
+        checkText: (i) =>
+          i.text.toLowerCase().includes("guaranteed return")
+            ? { ok: false, reason: "banned" }
+            : { ok: true },
+      },
+    );
+    assert(!bannedRes.ok, "Callout markdown hiding a banned word must reject");
+    const bannedHit = bannedRes.errors.find(
+      (e) => e.code === "text_rejected" && e.pointer === "/components/1/text",
+    );
+    assert(bannedHit !== undefined, `Expected text_rejected@/components/1/text, got ${JSON.stringify(bannedRes.errors)}`);
+    parityLog.push(`std:md_banned=>${bannedHit.code}@${bannedHit.pointer}`);
+
+    seen.length = 0;
+    const htmlRes = admitModelSubmission(
+      {
+        components: [
+          { id: "root", component: "Column", children: ["t1"] },
+          { id: "t1", component: "Text", text: "Click <a href='x'>here</a>" },
+        ],
+      },
+      {
+        defaultCatalogId: reg.catalog.catalogId,
+        catalogs: stdCatalogs,
+        presentation: "card",
+        checkText: (i) => {
+          seen.push({ pointer: i.pointer, text: i.text });
+          return { ok: true };
+        },
+      },
+    );
+    assert(!htmlRes.ok, "Text with raw HTML must reject with text_markup");
+    const htmlHit = htmlRes.errors.find(
+      (e) => e.code === "text_markup" && e.pointer === "/components/1/text",
+    );
+    assert(htmlHit !== undefined, `Expected text_markup@/components/1/text, got ${JSON.stringify(htmlRes.errors)}`);
+    assert(seen.length === 0, `checkText must not run on raw HTML rejection: ${JSON.stringify(seen)}`);
+    parityLog.push(`std:md_raw_html=>${htmlHit.code}@${htmlHit.pointer}`);
+
+    // Parser limits surface as admission results, never as a thrown RangeError.
+    const admitRootText = (text: string) =>
+      admitModelSubmission(
+        { components: [{ id: "root", component: "Text", text }] },
+        {
+          defaultCatalogId: reg.catalog.catalogId,
+          catalogs: stdCatalogs,
+          presentation: "card",
+          checkText: (i) => {
+            seen.push({ pointer: i.pointer, text: i.text });
+            return { ok: true };
+          },
+        },
+      );
+
+    seen.length = 0;
+    const unmatchedBackticks = "Prose " + "`".repeat(200000);
+    const backticksRes = admitRootText(unmatchedBackticks);
+    assert(backticksRes.ok, `Unmatched backticks must be admitted: ${JSON.stringify(backticksRes).slice(0, 500)}`);
+    assert(
+      seen.length === 1 && seen[0]?.pointer === "/components/0/text" && seen[0].text === unmatchedBackticks,
+      "Unmatched backticks must reach checkText as literal text",
+    );
+    parityLog.push(`std:md_unmatched_backticks=>ok:${seen[0]?.text.length}`);
+
+    seen.length = 0;
+    const deepRes = admitRootText("*".repeat(24000) + "Prose" + "*".repeat(24000));
+    assert(!deepRes.ok, "Over-deep emphasis nesting must reject with text_markup");
+    const deepHit = deepRes.errors.find((e) => e.code === "text_markup" && e.pointer === "/components/0/text");
+    assert(deepHit !== undefined, `Expected text_markup@/components/0/text, got ${JSON.stringify(deepRes.errors)}`);
+    assert(seen.length === 0, `checkText must not run on deep emphasis rejection: ${JSON.stringify(seen)}`);
+    parityLog.push(`std:md_deep_emphasis=>${deepHit.code}@${deepHit.pointer}`);
+  });
+
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   return {
