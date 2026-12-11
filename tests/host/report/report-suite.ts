@@ -2055,6 +2055,95 @@ export async function runReportSuite(
     parityLog.push(`adapter_receiver=>${retried.ok}`);
   });
 
+  await runCase("report.shipped_adapters_never_throw_on_shadowed_members", async () => {
+    // The shipped adapters read app data, so an own member named like an array method must not
+    // make them throw: the validator answers, and admission rejects or accepts as usual.
+    const outcome = async (run: () => unknown): Promise<unknown> => {
+      try {
+        return await run();
+      } catch (error) {
+        return { thrown: String(error) };
+      }
+    };
+    const rejectedWith = (res: unknown, code: string): boolean => {
+      const r = res as { ok?: boolean; code?: string; errors?: { code: string }[] };
+      return r.ok === false && (r.code === code || (r.errors ?? []).some((e) => e.code === code));
+    };
+    const shadowedSelection = () => ({
+      ...fixtures.baziSelection,
+      shenSha: { ...fixtures.baziSelection.shenSha, liunian: Object.assign([...fixtures.baziSelection.shenSha.liunian], { some: 1 }) },
+    });
+    assertEqual(validatePaipanSelectionSnapshot(shadowedSelection()).ok, true, "PaipanGrid validator walks shenSha by index");
+    const baseResolver = makeResolver();
+    const config = (statusOverrides?: ReadonlyMap<string, BlockStatus>) =>
+      makeConfig("r_shadowed", "report", {
+        statusOverrides,
+        resolver: (entry, name) =>
+          entry.ref === "shadowed"
+            ? { ok: true, snapshotRoot: shadowedSelection(), sourceId: "engine:iching-bazi-v0.9" }
+            : baseResolver(entry, name),
+      });
+    const baziBlock = { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } };
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } };
+    const created = await outcome(() =>
+      HostSurfaceItem.create(config(), {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+        bindings: { bazi_b: { ref: "shadowed" } },
+      }),
+    );
+    assert(rejectedWith(created, "snapshot_invalid"), `create: ${JSON.stringify(created)}`);
+    const editBase = HostSurfaceItem.create(config(), {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(editBase.ok, `Create failed: ${JSON.stringify(editBase)}`);
+    const edited = await outcome(() =>
+      editBase.item.edit({
+        baseRev: 1,
+        submission: {
+          components: [{ id: "root", component: "Column", children: ["kpi_blk", "bazi_blk"] }, kpiBlock, baziBlock],
+          bindings: { bazi_b: { ref: "shadowed" } },
+        },
+      }),
+    );
+    assert(rejectedWith(edited, "snapshot_invalid"), `edit: ${JSON.stringify(edited)}`);
+    const retryBase = HostSurfaceItem.create(config(new Map([["bazi_blk", "failed"]])), {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(retryBase.ok, `Create failed: ${JSON.stringify(retryBase)}`);
+    const before = JSON.stringify(retryBase.item.record());
+    const retried = await outcome(() =>
+      retryBase.item.retryBlock("bazi_blk", async () => ({ kind: "snapshot", snapshotRoot: shadowedSelection(), sourceId: "engine:iching-bazi-v0.9" })),
+    );
+    assert(rejectedWith(retried, "snapshot_invalid"), `retry: ${JSON.stringify(retried)}`);
+    assertEqual(JSON.stringify(retryBase.item.record()), before, "rejected retry commits nothing");
+
+    // KpiStrip status and evidence walk the validated items by index; admission without a
+    // projection hands them the snapshot as returned.
+    const shadowedItems = [
+      ["filter", (items: unknown[]) => Object.assign(items, { filter: 1 })],
+      ["iterator", (items: unknown[]) => Object.assign(items, { [Symbol.iterator]: 1 })],
+    ] as const;
+    for (const [label, shadow] of shadowedItems) {
+      const snapshot = { ...SAMPLE_KPI_SNAPSHOT, items: shadow([...SAMPLE_KPI_SNAPSHOT.items]) };
+      const admitted = await outcome(() =>
+        admitReportSubmission(
+          { components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock], bindings: { kpi_b: { ref: "kpi-v1" } } },
+          makeConfig("r_shadowed", "report", {
+            resolver: () => ({ ok: true, snapshotRoot: snapshot, sourceId: "mcp:findata-verified" }),
+          }),
+        ),
+      );
+      const ok = (admitted as { ok?: boolean }).ok === true;
+      assert(ok, `KpiStrip with shadowed items.${label}: ${JSON.stringify(admitted)}`);
+      const evidence = ok ? (admitted as { bindings: Map<string, { evidence: unknown }> }).bindings.get("kpi_b")!.evidence : null;
+      assertEqual(JSON.stringify(evidence), JSON.stringify(extractKpiEvidence(SAMPLE_KPI_SNAPSHOT)), `KpiStrip evidence with shadowed items.${label}`);
+      parityLog.push(`shadowed_kpi_${label}=>${ok}`);
+    }
+    parityLog.push(`shadowed_paipan=>rejected`);
+  });
+
   await runCase("report.uncommittable_evidence_rejected", async () => {
     // Evidence is extracted from a valid snapshot, so the extractor can still produce rows
     // record() cannot write back: 1e303 million scales to Infinity, and an extra member is not

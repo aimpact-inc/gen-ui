@@ -145,8 +145,13 @@ export function validateKpiSnapshot(raw: unknown): SnapshotValidationResult {
   return { ok: true };
 }
 
+// Index loops, not `items.filter` or `for...of`: the snapshot is app data, and an own `filter` or
+// `Symbol.iterator` member on the validated items array must not replace the walk or throw.
 export function deriveKpiStatus(snapshot: KpiSnapshot): BlockStatus {
-  const nonNull = snapshot.items.filter((item) => item.value !== null).length;
+  let nonNull = 0;
+  for (let i = 0; i < snapshot.items.length; i += 1) {
+    if (snapshot.items[i]!.value !== null) nonNull += 1;
+  }
   if (nonNull === 0) return "empty";
   if (nonNull < snapshot.items.length) return "partial";
   return "ready";
@@ -155,7 +160,8 @@ export function deriveKpiStatus(snapshot: KpiSnapshot): BlockStatus {
 export function extractKpiEvidence(snapshot: KpiSnapshot): EvidenceNumber[] {
   const evidence: EvidenceNumber[] = [];
   const scale = snapshot.unit ? UNIT_SCALE[snapshot.unit] : 1;
-  for (const item of snapshot.items) {
+  for (let i = 0; i < snapshot.items.length; i += 1) {
+    const item = snapshot.items[i]!;
     if (item.value !== null) {
       if (item.kind === "percent") {
         evidence.push({ value: item.value, unit: "percent" });
