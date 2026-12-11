@@ -429,6 +429,10 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     expect(update(runtime, "s_attach", [{ id: "root", component: "Page", child: "slot" }]))
       .toMatchObject([{ error: { code: "UNALLOWED_CHILD", surfaceId: "s_attach" } }]);
     expect(runtime.instance("s_attach", "root")).toEqual(detached[0]);
+    const strict = makeBasicRuntime({ extraCatalogs: [{ definition }], validationConfig: {} }).runtime;
+    expect(strict.process([{ version: "1.0", createSurface: { surfaceId: "s_masked", catalogId: definition.catalogId, components: [
+      { id: "root", component: "Box", child: "leaf" }, { id: "leaf", component: "Leaf" }, { id: "stray", component: "Leaf" },
+    ] } }])).toMatchObject([{ error: { code: "UNALLOWED_CHILD", surfaceId: "s_masked" } }]);
   });
 
   test("validates and retains createSurface metadata and reports its changes", () => {

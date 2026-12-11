@@ -128,8 +128,8 @@ export class ManagedSurface implements A2uiSurface {
       staged.set(component.id, component);
       paths.set(component.id, path);
     }
-    const error = (config && validateComponentGraph(new Map([...this.#components, ...staged]), paths, lookup, config)) ||
-      (this.#constrained && validateComposition((id) => staged.get(id) ?? this.#components.get(id), paths, lookup));
+    const error = (this.#constrained && validateComposition((id) => staged.get(id) ?? this.#components.get(id), paths, lookup)) ||
+      (config && validateComponentGraph(new Map([...this.#components, ...staged]), paths, lookup, config));
     if (error) return { ...error, surfaceId: this.id };
     for (const [id, component] of staged) this.#components.set(id, component);
     this.bumpVersion();
