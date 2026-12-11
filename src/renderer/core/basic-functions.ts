@@ -385,8 +385,8 @@ export function createBasicCatalogFunctions(options?: BasicFunctionsOptions): Fu
       returnType: "void",
       requiresUserActivation: true,
       execute: (args) => {
-        // The basic catalog guide's scheme allowlist. NSH has no document base, so a URL
-        // without an http: or https: scheme is refused rather than resolved.
+        // The basic catalog guide's scheme allowlist. NSH openUrl takes only absolute URLs,
+        // so a URL without an http: or https: scheme is refused rather than resolved.
         if (typeof args.url !== "string" || !HTTP_URL_RE.test(args.url)) {
           throw new ExpressionError("openUrl opens only absolute http: or https: URLs.", "EXECUTION_ERROR");
         }

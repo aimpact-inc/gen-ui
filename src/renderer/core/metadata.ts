@@ -13,7 +13,7 @@ export function isValidMetadataEnvelope(value: unknown): value is A2uiMetadata {
   return Object.keys(extensions).every((key) => isValidUax31Identifier(key));
 }
 
-/** A deep-frozen copy of a valid envelope; one without extensions is no metadata, as on main. */
+/** A deep-frozen copy of a valid envelope; an envelope without extensions is stored as no metadata. */
 export function freezeMetadata(metadata: A2uiMetadata | undefined): A2uiMetadata | undefined {
   if (!metadata?.extensions || Object.keys(metadata.extensions).length === 0) return undefined;
   return cloneFrozen(metadata) as A2uiMetadata;

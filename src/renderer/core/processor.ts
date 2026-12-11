@@ -23,7 +23,7 @@ interface PendingAgentCall {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
-// main's web_core RpcHandler default (`defaultTimeoutMs ?? 30000`); the pinned spec names no value.
+// v1.0 requires a pending agent call to time out but names no value; this is @a2ui/web_core RpcHandler's default.
 const AGENT_CALL_TIMEOUT_MS = 30_000;
 
 /**
@@ -163,7 +163,7 @@ export class MessageEngine {
       return;
     }
 
-    // `theme` is accepted and dropped as on main (surfaces are theme-independent); `dataModel` is applied before `components`.
+    // `theme` is accepted and dropped: v1.0 surfaces are theme-independent. `dataModel` is applied before `components`.
     const surface = new ManagedSurface({
       id: surfaceId,
       catalog,

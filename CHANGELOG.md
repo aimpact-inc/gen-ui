@@ -67,8 +67,9 @@ subpath exports and clean-checkout consumer packaging land in `#19` before the
     - Removed `SurfaceRuntime.processor` (replaced by `onSurfaceCreated`, `onSurfaceDeleted`, `surfaceIds`, `surfaceVersion`, and `invokeAction`).
     - Changed `A2uiSurface` (returned by `SurfaceRuntime.surface()` and `onSurfaceCreated`) from an alias of
       `@a2ui/web_core` `SurfaceModel<ComponentApi, FunctionImplementation>` to a gen-ui-owned interface. It keeps
-      `id`, `dataModel`, `theme`, `sendDataModel`, `metadata` (get and set), `onMetadataChanged`, `onAction`, and
-      `onError`; replaces `defaultCatalog` and `catalog` with `catalogId: string | undefined` and `componentsModel`
+      the members `id`, `dataModel`, `theme`, `sendDataModel`, `metadata` (get and set), `onMetadataChanged`,
+      `onAction`, and `onError`, now typed with gen-ui types (`DataModel`, `theme: Readonly<Record<string, unknown>>
+      | undefined`, `A2uiMetadata`, `ActionPayload`, and `SurfaceError` in place of `A2uiErrorPayload`); replaces `defaultCatalog` and `catalog` with `catalogId: string | undefined` and `componentsModel`
       with `component(componentId)` and `components()`; and drops the other `SurfaceModel` members (`rootId`,
       `availableCatalogs`, `protocolVersion`, `onWarning`, `metadataSignal`, `extensions`, `setExtension`,
       `removeExtension`, `resolveCatalog`, `callAgentFunction`, `agentFunctionCaller`, `maxAgentCallCacheEntries`,
