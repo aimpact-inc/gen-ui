@@ -819,6 +819,9 @@ export class HostSurfaceItem {
       },
       attemptId,
     );
+    // Every app callback from here to the commit (adapter, `checkText`, `numberComparator`) runs
+    // synchronously; an edit committed by one of them leaves the candidate on a stale revision.
+    const resumedRev = this.#rev;
 
     // Re-check live identity after await: discard if the block was deleted or replaced meanwhile.
     const liveIdentity = this.#hostBoundByComponentId.get(componentId);
@@ -875,7 +878,7 @@ export class HostSurfaceItem {
           { attemptId, status: "failed", failureCode: rerunResult.failureCode },
         ],
       };
-      const rejected = this.#rejectRetryCandidate(updatedBinding);
+      const rejected = this.#rejectRetryCandidate(updatedBinding, resumedRev);
       if (rejected) return rejected;
       this.#bindings.set(liveIdentity.bindingName, updatedBinding);
       this.#statusByComponentId = withStatusEntry(this.#statusByComponentId, componentId, "failed");
@@ -930,7 +933,7 @@ export class HostSurfaceItem {
       evidence: nextEvidence,
       attempts: [...liveBinding.attempts, { attemptId, status: nextStatus, digest: nextDigest }],
     };
-    const rejected = this.#rejectRetryCandidate(updatedBinding);
+    const rejected = this.#rejectRetryCandidate(updatedBinding, resumedRev);
     if (rejected) return rejected;
 
     this.#bindings.set(liveIdentity.bindingName, updatedBinding);
@@ -944,8 +947,11 @@ export class HostSurfaceItem {
     return { ok: true, rev: this.#rev, attemptId, status: nextStatus };
   }
 
-  /** Returns the retry failure when the candidate revision fails re-admission; commits nothing. */
-  #rejectRetryCandidate(candidate: ReportBindingRecord): RetryResult | null {
+  /**
+   * Returns the retry failure when the candidate revision fails re-admission, or when an app
+   * callback committed an edit after the rerun resumed at `resumedRev`; commits nothing.
+   */
+  #rejectRetryCandidate(candidate: ReportBindingRecord, resumedRev: number): RetryResult | null {
     const bindings = new Map(this.#bindings);
     bindings.set(candidate.bindingName, candidate);
     const admitted = readmitCommittedState(this.#config, {
@@ -954,6 +960,14 @@ export class HostSurfaceItem {
       hostBoundIdentities: this.#hostBoundByComponentId,
       retiredHostBoundIds: this.#retiredHostBoundIds,
     });
+    if (this.#rev !== resumedRev) {
+      return {
+        ok: false,
+        code: "block_replaced",
+        currentRev: this.#rev,
+        message: `Retry ${candidate.bindingName} discarded: an edit committed rev ${this.#rev} after the rerun resumed at rev ${resumedRev}`,
+      };
+    }
     if (admitted.ok) return null;
     const first = admitted.errors[0]!;
     return {

@@ -1198,6 +1198,62 @@ export async function runReportSuite(
     assert(HostSurfaceItem.restore(config, JSON.parse(before)).ok, "record after the rejected retry restores");
   });
 
+  await runCase("report.retry_discarded_after_reentrant_edit", async () => {
+    // An app callback that commits an edit while retry re-admits its candidate leaves the
+    // candidate built on a revision that no longer exists; the retry must commit nothing.
+    for (const result of [
+      { kind: "failed", failureCode: "upstream_timeout" },
+      { kind: "snapshot", snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2, sourceId: "mcp:findata-verified" },
+    ] as const) {
+      let item: HostSurfaceItem | undefined;
+      let trap: (() => void) | undefined;
+      const config = makeConfig(`r_retry_reentrant_${result.kind}`, "report", {
+        statusOverrides: new Map([["kpi_blk", "failed"]]),
+        checkText: (input) => {
+          const fire = trap;
+          trap = undefined;
+          fire?.();
+          return APP_CHECK_TEXT(input);
+        },
+      });
+      const created = HostSurfaceItem.create(config, {
+        components: [
+          { id: "root", component: "Column", children: ["kpi_blk"] },
+          { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", title: "Quarterly KPIs", snapshot: { "@path": "/bindings/kpi_b" } },
+        ],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      });
+      assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+      item = created.item;
+      let replaced: unknown;
+      const retry = await item.retryBlock("kpi_blk", async () => {
+        trap = () => {
+          replaced = item!.edit({
+            baseRev: 1,
+            submission: {
+              components: [
+                { id: "root", component: "Column", children: ["nar1"] },
+                { id: "nar1", component: "Narrative", text: "Figures pending refresh." },
+              ],
+              bindings: {},
+            },
+          });
+        };
+        return result;
+      });
+      assert(
+        typeof replaced === "object" && replaced !== null && (replaced as { ok: boolean }).ok,
+        `Reentrant edit (${result.kind}) did not commit: ${JSON.stringify(replaced)}`,
+      );
+      assert(!retry.ok && retry.code === "block_replaced" && retry.currentRev === 2, `Expected block_replaced at rev 2 (${result.kind}), got ${JSON.stringify(retry)}`);
+      const rec = item.record();
+      assertEqual(rec.rev, 2, `only the reentrant edit committed (${result.kind})`);
+      assertEqual(Object.keys(rec.bindings).length, 0, `the replaced block's binding is gone (${result.kind})`);
+      assert(HostSurfaceItem.restore(config, JSON.parse(JSON.stringify(rec))).ok, `record after the discarded retry restores (${result.kind})`);
+      parityLog.push(`retry_reentrant_${result.kind}=>${retry.code}`);
+    }
+  });
+
   await runCase("report.restore_round_trips_deep_committed_json", async () => {
     // create and retry cap neither uiInitial nor a snapshot; 49 levels is one past the depth the
     // record walk once capped, 1000 is far past MAX_GLOBAL_DEPTH.
