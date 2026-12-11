@@ -1389,6 +1389,36 @@ export async function runReportSuite(
           ["restore_attempt_status_conflict", (b: MutableRecord) => { b.attempts[0].status = "partial"; }, "/bindings/kpi_b/attempts/0/status"],
           ["restore_attempt_digest_conflict", (b: MutableRecord) => { b.attempts[0].digest = "fnv1a64:0000000000000000"; }, "/bindings/kpi_b/attempts/0/digest"],
           [
+            "restore_attempt_initial_unpinned",
+            (b: MutableRecord) => {
+              b.attempts = [
+                { attemptId: "a1", status: "failed", failureCode: "upstream_timeout" },
+                { ...b.attempts[0], attemptId: "a2" },
+              ];
+            },
+            "/bindings/kpi_b/attempts/0/digest",
+          ],
+          ["restore_attempt_digest_and_failure", (b: MutableRecord) => { b.attempts[0].failureCode = "upstream_timeout"; }, "/bindings/kpi_b/attempts/0"],
+          [
+            "restore_attempt_failure_not_failed",
+            (b: MutableRecord) => {
+              b.status = "partial";
+              b.evidence = [];
+              b.attempts[0].status = "partial";
+              b.attempts.push({ attemptId: "a2", status: "partial", failureCode: "upstream_timeout" });
+            },
+            "/bindings/kpi_b/attempts/1/status",
+          ],
+          [
+            "restore_attempt_after_ready",
+            (b: MutableRecord) => {
+              b.status = "failed";
+              b.evidence = [];
+              b.attempts.push({ attemptId: "a2", status: "failed", failureCode: "upstream_timeout" });
+            },
+            "/bindings/kpi_b/attempts/1",
+          ],
+          [
             "restore_evidence_on_non_ready",
             (b: MutableRecord) => {
               b.status = "failed";
@@ -1400,6 +1430,8 @@ export async function runReportSuite(
       ).map(([label, mutate, pointer]) => {
         const rec = fresh();
         mutate(rec.bindings.kpi_b);
+        // Keep the block status projection consistent so only the attempt history is at fault.
+        rec.statusByComponentId.kpi_blk = rec.bindings.kpi_b.status;
         return { label, record: rec, code: "schema_invalid", pointer };
       }),
       { label: "restore_non_finite_number", record: { ...fresh(), uiInitial: { limit: JSON.parse("1e400") } }, code: "schema_invalid", pointer: "/uiInitial/limit" },

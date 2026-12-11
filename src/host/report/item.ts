@@ -236,6 +236,9 @@ function parseHostItemRecord(
 
   // Retry numbering and the attempt cap read this history, and the binding's status, digest and
   // evidence are the outcome of its latest attempts; a record that disagrees with itself is rejected.
+  // A committed attempt either pins a snapshot (`digest`, with the status the adapter derived,
+  // which may be `failed`) or records a failed rerun (`failureCode`, status `failed`). The
+  // initial attempt pins the snapshot, and a ready block takes no further attempt.
   const checkAttemptHistory = (binding: Record<string, unknown>, pointer: string): void => {
     const attempts = binding.attempts;
     if (!Array.isArray(attempts) || !attempts.every(isPlainObject)) return;
@@ -245,9 +248,16 @@ function parseHostItemRecord(
       return;
     }
     attempts.forEach((attempt, index) => {
-      if (attempt.attemptId !== `a${index + 1}`) {
-        fail(joinPointer(joinPointer(attemptsPointer, index), "attemptId"), `must be "a${index + 1}"`);
+      const at = joinPointer(attemptsPointer, index);
+      if (attempt.attemptId !== `a${index + 1}`) fail(joinPointer(at, "attemptId"), `must be "a${index + 1}"`);
+      const pinned = Object.hasOwn(attempt, "digest");
+      if (pinned === Object.hasOwn(attempt, "failureCode")) {
+        fail(at, "must hold exactly one of digest and failureCode");
+      } else if (!pinned && attempt.status !== "failed") {
+        fail(joinPointer(at, "status"), "must be failed on an attempt with a failureCode");
       }
+      if (index === 0 && !pinned) fail(joinPointer(at, "digest"), "is required on the initial attempt");
+      if (index > 0 && attempts[index - 1]!.status === "ready") fail(at, "must not follow a ready attempt");
     });
     const lastIndex = attempts.length - 1;
     if (attempts[lastIndex]!.status !== binding.status) {
@@ -255,9 +265,7 @@ function parseHostItemRecord(
     }
     // A failed rerun keeps the previous snapshot, so the binding digest is the latest pinned one.
     const pinnedIndex = attempts.findLastIndex((attempt) => Object.hasOwn(attempt, "digest"));
-    if (pinnedIndex < 0) {
-      fail(attemptsPointer, "must record the attempt that pinned the snapshot");
-    } else if (attempts[pinnedIndex]!.digest !== binding.digest) {
+    if (pinnedIndex >= 0 && attempts[pinnedIndex]!.digest !== binding.digest) {
       fail(joinPointer(joinPointer(attemptsPointer, pinnedIndex), "digest"), "must equal the binding digest");
     }
     if (binding.status !== "ready" && Array.isArray(binding.evidence) && binding.evidence.length > 0) {
