@@ -1,6 +1,7 @@
 import {
   isPlainObject,
   joinPointer,
+  MAX_GLOBAL_DEPTH,
   snapshotDigest,
   unescapePointerToken,
   type ComponentInstance,
@@ -115,6 +116,43 @@ const ATTEMPT_OPTIONAL_KEYS: readonly (keyof BlockAttemptRecord)[] = ["digest", 
 const EVIDENCE_KEYS: readonly (keyof EvidenceNumber)[] = ["value", "unit"];
 const IDENTITY_KEYS: readonly (keyof HostBoundIdentity)[] = ["component", "catalogId", "bindingName"];
 
+/**
+ * A record must be JSON as `JSON.parse` produces it: finite numbers, dense arrays and plain objects
+ * within `MAX_GLOBAL_DEPTH`. Anything else would be rewritten by the JSON round trip (`1e400` →
+ * `null`, holes → `null`) or overflow the recursive digest and clone.
+ */
+function findNonJsonValue(value: unknown, pointer: string, depth: number): ReportError | null {
+  const invalid = (at: string, message: string): ReportError => ({
+    code: "schema_invalid",
+    pointer: at,
+    message: `HostItemRecord ${at || "/"} ${message}`,
+  });
+  if (depth > MAX_GLOBAL_DEPTH) return invalid(pointer, `nests deeper than ${MAX_GLOBAL_DEPTH}`);
+  if (value === null || typeof value === "string" || typeof value === "boolean") return null;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? null : invalid(pointer, "must be a finite number");
+  }
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      const at = joinPointer(pointer, index);
+      if (!Object.hasOwn(value, index)) return invalid(at, "must not be an array hole");
+      const hit = findNonJsonValue(value[index], at, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (typeof value === "object") {
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return invalid(pointer, "must be a plain object");
+    for (const key of Object.keys(value)) {
+      const hit = findNonJsonValue((value as Record<string, unknown>)[key], joinPointer(pointer, key), depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  return invalid(pointer, "must be a JSON value");
+}
+
 /** Closed `recordVersion: 1` shape check; every failure is `schema_invalid` at the offending pointer. */
 function parseHostItemRecord(
   raw: unknown,
@@ -211,6 +249,8 @@ function parseHostItemRecord(
     }
   };
 
+  const nonJson = findNonJsonValue(raw, "", 0);
+  if (nonJson) return { ok: false, errors: [nonJson] };
   if (!closedObject(raw, "", RECORD_KEYS)) return { ok: false, errors };
   if (raw.recordVersion !== 1) fail("/recordVersion", "must be 1");
   string(raw.itemId, "/itemId");
@@ -229,7 +269,6 @@ function parseHostItemRecord(
     for (const key of ["componentType", "catalogId", "sourceId", "digest"] as const) {
       string(binding[key], joinPointer(pointer, key));
     }
-    if (binding.snapshotRoot === undefined) fail(joinPointer(pointer, "snapshotRoot"), "must be JSON");
     member(binding.status, joinPointer(pointer, "status"), BLOCK_STATUSES);
     eachItem(binding.attempts, joinPointer(pointer, "attempts"), (attempt, attemptPointer) => {
       if (!closedObject(attempt, attemptPointer, ATTEMPT_KEYS, ATTEMPT_OPTIONAL_KEYS)) return;

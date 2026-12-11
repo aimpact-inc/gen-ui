@@ -1303,6 +1303,30 @@ export async function runReportSuite(
         mutate(rec.bindings.kpi_b);
         return { label, record: rec, code: "schema_invalid", pointer };
       }),
+      { label: "restore_non_finite_number", record: { ...fresh(), uiInitial: { limit: JSON.parse("1e400") } }, code: "schema_invalid", pointer: "/uiInitial/limit" },
+      {
+        label: "restore_sparse_array",
+        record: (() => {
+          const rec = fresh();
+          rec.bindings.kpi_b.evidence.length += 1;
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: `/bindings/kpi_b/evidence/${fresh().bindings.kpi_b.evidence.length}`,
+      },
+      {
+        label: "restore_excessive_nesting",
+        record: (() => {
+          const rec = fresh();
+          let nested: unknown = 0;
+          for (let i = 0; i < 100000; i += 1) nested = [nested];
+          rec.bindings.kpi_b.snapshotRoot = nested;
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: `/bindings/kpi_b/snapshotRoot${"/0".repeat(48)}`,
+      },
+      { label: "restore_non_json_object", record: { ...fresh(), uiInitial: { at: new Date(0) } }, code: "schema_invalid", pointer: "/uiInitial/at" },
       {
         label: "restore_catalog_not_installed",
         record: fresh(),
