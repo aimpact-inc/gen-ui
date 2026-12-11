@@ -9,10 +9,6 @@ name: Release @aimpact-inc/gen-ui-host
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "Semver version to publish (for example 0.1.0)"
-        type: string
-        required: true
       dry_run:
         description: "Build, test and pack only; skip publish and verify"
         type: boolean
@@ -49,6 +45,7 @@ jobs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       tarball_name: ${{ steps.pack.outputs.tarball_name }}
       tarball_sha256: ${{ steps.digest.outputs.tarball_sha256 }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - name: Require main for a publishing run
         env:
@@ -69,13 +66,19 @@ jobs:
         with:
           bun-version: "1.4.5"
 
-      - name: Validate release inputs
+      # nsh.json `version` is the only version of the release.
+      - name: Validate release inputs and read the version from nsh.json
+        id: release
         env:
           PKG_NAME: ${{ inputs.package_name }}
-          PKG_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          PKG_VERSION="$(node -e '
+            const { version } = JSON.parse(require("node:fs").readFileSync("nsh.json", "utf8"));
+            if (typeof version !== "string") throw new Error("nsh.json version must be a string");
+            console.log(version);
+          ')"
           name_re='^@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$'
           pre_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
           version_re="^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-$pre_id(\\.$pre_id)*)?\$"
@@ -84,13 +87,14 @@ jobs:
             exit 1
           fi
           if ! [[ "$PKG_VERSION" =~ $version_re ]]; then
-            echo "::error::version is not a semver version without build metadata"
+            echo "::error::nsh.json version is not a semver version without build metadata"
             exit 1
           fi
           if [ "$DRY_RUN" != "true" ] && [ "$PKG_VERSION" = "0.0.0" ]; then
             echo "::error::refusing to publish version 0.0.0"
             exit 1
           fi
+          echo "version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         run: bun install
@@ -113,7 +117,7 @@ jobs:
       - name: Stage the package from the tested bundle
         env:
           PKG_NAME: ${{ inputs.package_name }}
-          PKG_VERSION: ${{ inputs.version }}
+          PKG_VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
           admission_bundle=node_modules/.gen-ui-host-workerd-tmp/host-entry.mjs
@@ -321,7 +325,7 @@ jobs:
       - name: Read back the version, tarball and attestation
         env:
           PKG_NAME: ${{ inputs.package_name }}
-          PKG_VERSION: ${{ inputs.version }}
+          PKG_VERSION: ${{ needs.build.outputs.version }}
           EXPECTED_SHA256: ${{ needs.build.outputs.tarball_sha256 }}
         run: |
           set -euo pipefail
