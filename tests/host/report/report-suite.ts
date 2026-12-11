@@ -1198,6 +1198,49 @@ export async function runReportSuite(
     assert(HostSurfaceItem.restore(config, JSON.parse(before)).ok, "record after the rejected retry restores");
   });
 
+  await runCase("report.restore_round_trips_deep_committed_json", async () => {
+    // create and retry cap neither uiInitial nor a snapshot; 49 levels is one past the depth the
+    // record walk once capped, 1000 is far past MAX_GLOBAL_DEPTH.
+    const nest = (levels: number): unknown => {
+      let value: unknown = 0;
+      for (let i = 0; i < levels; i += 1) value = [value];
+      return value;
+    };
+    for (const levels of [49, 1000]) {
+      const config = makeConfig(`r_deep_${levels}`, "report", {
+        statusOverrides: new Map([["bazi_blk", "failed"]]),
+      });
+      const created = HostSurfaceItem.create(
+        config,
+        {
+          components: [
+            { id: "root", component: "Column", children: ["bazi_blk"] },
+            { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/panel" } },
+          ],
+          bindings: { panel: { ref: "bazi-case-0" } },
+        },
+        { uiInitial: { tree: nest(levels) } },
+      );
+      assert(created.ok, `Deep create (${levels}) failed: ${JSON.stringify(created)}`);
+      const createdRecord = JSON.stringify(created.item.record());
+      const restoredCreated = HostSurfaceItem.restore(config, JSON.parse(createdRecord));
+      assert(restoredCreated.ok, `Deep uiInitial restore (${levels}) failed: ${JSON.stringify(restoredCreated)}`);
+      assertEqual(JSON.stringify(restoredCreated.item.record()), createdRecord, `deep uiInitial (${levels}) round trips`);
+
+      const retry = await created.item.retryBlock("bazi_blk", async () => ({
+        kind: "snapshot",
+        snapshotRoot: { ...fixtures.baziSelection, interactions: nest(levels) },
+        sourceId: "engine:iching-bazi-v0.9",
+      }));
+      assert(retry.ok && retry.rev === 2, `Deep snapshot retry (${levels}) failed: ${JSON.stringify(retry)}`);
+      const retriedRecord = JSON.stringify(created.item.record());
+      const restoredRetried = HostSurfaceItem.restore(config, JSON.parse(retriedRecord));
+      assert(restoredRetried.ok, `Deep snapshot restore (${levels}) failed: ${JSON.stringify(restoredRetried)}`);
+      assertEqual(JSON.stringify(restoredRetried.item.record()), retriedRecord, `deep snapshot (${levels}) round trips`);
+    }
+    parityLog.push("restore_deep_json=>ok");
+  });
+
   await runCase("report.restore_fails_closed", () => {
     const config = makeConfig("r_restore_neg", "report");
     const created = HostSurfaceItem.create(config, {
@@ -1315,7 +1358,7 @@ export async function runReportSuite(
         pointer: `/bindings/kpi_b/evidence/${fresh().bindings.kpi_b.evidence.length}`,
       },
       {
-        label: "restore_excessive_nesting",
+        label: "restore_nesting_past_call_stack",
         record: (() => {
           const rec = fresh();
           let nested: unknown = 0;
@@ -1324,7 +1367,17 @@ export async function runReportSuite(
           return rec;
         })(),
         code: "schema_invalid",
-        pointer: `/bindings/kpi_b/snapshotRoot${"/0".repeat(48)}`,
+        pointer: "",
+      },
+      {
+        label: "restore_cycle",
+        record: (() => {
+          const rec = fresh();
+          rec.uiInitial.self = rec.uiInitial;
+          return rec;
+        })(),
+        code: "schema_invalid",
+        pointer: "/uiInitial/self",
       },
       { label: "restore_non_json_object", record: { ...fresh(), uiInitial: { at: new Date(0) } }, code: "schema_invalid", pointer: "/uiInitial/at" },
       {
