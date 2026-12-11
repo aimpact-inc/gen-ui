@@ -6,7 +6,70 @@ An open-source [A2UI v1.0](https://a2ui.org/) generative UI renderer for [Native
 
 `gen-ui` is preparing its initial `v0.1.0` release (`nsh.json` version `0.1.0`).
 
-The installation and quickstart guide lands before `v0.1.0` is tagged, alongside public `nsh.json` subpath exports and clean-checkout `@a2ui/web_core` consumer packaging (tracked in [aimpact-inc/gen-ui#19](https://github.com/aimpact-inc/gen-ui/issues/19)).
+### Install
+
+Add `gen-ui` to your NSH app's `nsh.json` `dependencies` by git ref:
+
+```sh
+nsh add github:aimpact-inc/gen-ui --rev <commit>
+```
+
+```json
+{
+  "dependencies": {
+    "gen-ui": { "github": "aimpact-inc/gen-ui", "rev": "<commit>" }
+  }
+}
+```
+
+Once `v0.1.0` is tagged, `nsh add github:aimpact-inc/gen-ui --tag v0.1.0` pins the release. NSH resolves these imports from `gen-ui`'s `nsh.json` `exports`:
+
+| Import | Module | Contents |
+| :--- | :--- | :--- |
+| `gen-ui` | `src/index.ts` | `GenUiRenderer`, `GenUiItem`, `CatalogRegistry`, reader state, model text |
+| `gen-ui/standard` | `catalogs/standard/nsh/index.ts` | Standard catalog `aimpact-inc/gen-ui/standard/v1` (`standardCatalog`, block appearances) |
+| `gen-ui/select` | `src/core/select/index.ts` | The `visibleWhen` filter rule (`isVisible`, `collectFilters`, `selectionOf`) |
+| `gen-ui/testkit` | `testkit/catalog-checks.ts` | Catalog checks for a domain catalog's CI (`checkPropNames`, `checkVisibleWhenCopy`) |
+| `gen-ui/testkit/render` | `testkit/render-checks.ts` | Render checks for a domain catalog's `nsh test` app |
+
+`gen-ui`'s sources import with `.ts` and `.tsx` extensions, so `nsh check` needs `allowImportingTsExtensions`:
+
+```json
+{
+  "extends": "./.nsh/tsconfig.json",
+  "compilerOptions": { "allowImportingTsExtensions": true },
+  "include": ["**/*.ts", "**/*.tsx"]
+}
+```
+
+### Quickstart
+
+Register the standard catalog, give the renderer a source of committed surfaces, and mount one `GenUiItem` per item:
+
+```tsx
+import { mount } from "nsh";
+import { CatalogRegistry, GenUiItem, GenUiRenderer, type RendererSource } from "gen-ui";
+import { standardBlockAppearance, standardCatalog, standardUpgradeAppearance, type StandardStrings } from "gen-ui/standard";
+
+const strings: StandardStrings = { /* the reader-facing strings in your app's language */ };
+// `myHost` stands for your app's client of its Host.
+const source: RendererSource = {
+  read: (botId, itemKey) => myHost.read(botId, itemKey), // the item's committed `createSurface` revision
+  act: (action) => myHost.act(action), // a user submission
+  retryBlock: (itemKey, componentId) => myHost.retry(itemKey, componentId), // a Host-side retry of one block
+};
+
+const registry = new CatalogRegistry();
+registry.register(standardCatalog({ strings, allowLink: (url) => url.startsWith("https://example.org/") }));
+const renderer = new GenUiRenderer({ registry, source, profile: true, diagnostics: (d) => console.error(d) });
+const appearance = { ...standardBlockAppearance(strings), upgradeRequired: standardUpgradeAppearance(strings) };
+
+mount(() => (
+  <GenUiItem renderer={renderer} botId="bot" itemKey="item-1" projection={() => ({ rev: 1, acceptedActions: [] })} appearance={appearance} />
+));
+```
+
+[`tests/consumer/`](tests/consumer/) is a complete app that depends on `gen-ui` this way. CI builds it from a clean checkout, with no `node_modules`, and renders a standard-catalog surface in `nsh test`.
 
 ## A2UI v1.0 Conformance Scope
 
