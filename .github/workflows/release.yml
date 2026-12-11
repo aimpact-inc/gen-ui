@@ -2,8 +2,8 @@ name: Release @aimpact-inc/gen-ui-host
 
 # Trust boundary: `build` runs repository and dependency code with a read-only token
 # and no OIDC. `publish` runs no repository or dependency code: it holds OIDC and the
-# npm token, and publishes only the tarball whose artifact ID and SHA-256 `build`
-# recorded. `verify` holds neither credential. Pass every input and job output through
+# npm token, requires the release tag to still name the commit `build` built, and
+# publishes only the tarball whose artifact ID and SHA-256 `build` recorded. `verify` holds neither credential. Pass every input and job output through
 # `env`; an inline expression in `run` is a shell injection.
 # Actions are pinned by commit SHA; the trailing comment names the release tag.
 on:
@@ -46,6 +46,7 @@ jobs:
       tarball_name: ${{ steps.pack.outputs.tarball_name }}
       tarball_sha256: ${{ steps.digest.outputs.tarball_sha256 }}
       version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.tag.outputs.commit }}
     steps:
       - name: Require main for a publishing run
         env:
@@ -98,16 +99,18 @@ jobs:
 
       # The owner creates the release tag; a publishing run builds only the commit it names.
       - name: Require tag v<version> at the built commit for a publishing run
+        id: tag
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           PKG_VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          echo "commit=$head" >> "$GITHUB_OUTPUT"
           if [ "$DRY_RUN" = "true" ]; then
             exit 0
           fi
           tag="refs/tags/v$PKG_VERSION"
-          head="$(git rev-parse HEAD)"
           refs="$(git ls-remote origin "$tag" "$tag^{}")"
           # An annotated tag lists its peeled commit as `<tag>^{}`.
           target="$(awk -v peeled="$tag^{}" '$2 == peeled { print $1 }' <<<"$refs")"
@@ -332,6 +335,33 @@ jobs:
             exit 1
           fi
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+      # The tag can be moved or deleted while `build` runs or the environment waits for
+      # approval, so it is resolved again on origin right before the publish.
+      - name: Require tag v<version> to still name the build commit
+        env:
+          PKG_VERSION: ${{ needs.build.outputs.version }}
+          BUILD_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BUILD_COMMIT" =~ ^[0-9a-f]{64}$ ]] || ! [[ "$PKG_VERSION" =~ ^[0-9A-Za-z.-]+$ ]]; then
+            echo "::error::build outputs are malformed"
+            exit 1
+          fi
+          tag="refs/tags/v$PKG_VERSION"
+          refs="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$tag" "$tag^{}")"
+          # An annotated tag lists its peeled commit as `<tag>^{}`.
+          target="$(awk -v peeled="$tag^{}" '$2 == peeled { print $1 }' <<<"$refs")"
+          if [ -z "$target" ]; then
+            target="$(awk -v ref="$tag" '$2 == ref { print $1 }' <<<"$refs")"
+          fi
+          if [ -z "$target" ]; then
+            echo "::error::tag v$PKG_VERSION no longer exists on origin"
+            exit 1
+          fi
+          if [ "$target" != "$BUILD_COMMIT" ]; then
+            echo "::error::tag v$PKG_VERSION now points at $target, not at the build commit $BUILD_COMMIT"
+            exit 1
+          fi
       - name: npm publish --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

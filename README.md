@@ -155,7 +155,9 @@ npm run test:conformance
 
 1. Optionally dispatch `release.yml` with `dry_run=true`. A dry run tests, bundles, packs and type-checks a consumer of the tarball, and does not need the tag.
 2. Tag the release commit on `main` as `v<nsh.json version>` (for `0.1.0`, `v0.1.0`) and push the tag.
-3. Dispatch `release.yml` from `main` with `dry_run=false`. The build job refuses to publish unless the tag exists and points at the commit it builds, so land nothing on `main` between steps 2 and 3.
+3. Dispatch `release.yml` from `main` with `dry_run=false`. The build job refuses to publish unless the tag exists and points at the commit it builds, so land nothing on `main` between steps 2 and 3. The publish job resolves the tag on origin again right before `npm publish` and refuses if it was moved or deleted in the meantime.
+
+As an owner option, a tag ruleset on `v*` that blocks updates and deletions keeps the tag from moving at all after step 2.
 
 ## License
 
