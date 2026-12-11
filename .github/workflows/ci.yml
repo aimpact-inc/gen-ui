@@ -371,43 +371,63 @@ jobs:
       # No `bun install`: the consumer resolves gen-ui only through nsh.json "dependencies" and "exports".
       - name: Require a checkout with no node_modules
         run: test -z "$(find . -name node_modules -print -quit)"
+      - name: Define the consumer nsh runner (fails on any nsh warning)
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/nsh-run.sh" <<'EOF'
+          set -o pipefail
+          # nsh_run <log> <nsh args...>: tees nsh output to <log> with ANSI colors removed, fails the step on a line starting with warn, returns nsh's exit status.
+          nsh_run() {
+            local log=$1 status=0
+            shift
+            nsh "$@" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$log" || status=$?
+            if grep -E '^warn' "$log"; then
+              echo "::error::nsh $* in tests/consumer printed warnings."
+              exit 1
+            fi
+            return "$status"
+          }
+          EOF
       - name: Build the consumer app with 0 nsh warnings (nsh build)
         working-directory: tests/consumer
         shell: bash
         run: |
-          set -o pipefail
-          nsh build 2>&1 | tee "$RUNNER_TEMP/consumer-build.log"
-          if sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/consumer-build.log" | grep -E '^warn'; then
-            echo "::error::nsh build of tests/consumer printed warnings."
-            exit 1
-          fi
-      - name: Type check the consumer app (nsh check)
+          source "$RUNNER_TEMP/nsh-run.sh"
+          nsh_run "$RUNNER_TEMP/consumer-build.log" build
+      - name: Type check the consumer app with 0 nsh warnings (nsh check)
         working-directory: tests/consumer
-        run: nsh check
-      - name: Render a standard-catalog surface in the consumer app (nsh test)
+        shell: bash
+        run: |
+          source "$RUNNER_TEMP/nsh-run.sh"
+          nsh_run "$RUNNER_TEMP/consumer-check.log" check
+      - name: Render a standard-catalog surface in the consumer app with 0 nsh warnings (nsh test)
         working-directory: tests/consumer
-        run: nsh test
+        shell: bash
+        run: |
+          source "$RUNNER_TEMP/nsh-run.sh"
+          nsh_run "$RUNNER_TEMP/consumer-test.log" test
       - name: Negative check (a removed nsh.json exports entry fails the consumer)
         working-directory: tests/consumer
         shell: bash
         run: |
-          set -uo pipefail
+          set -u
+          source "$RUNNER_TEMP/nsh-run.sh"
           full="$RUNNER_TEMP/nsh.full.json"
           log="$RUNNER_TEMP/consumer-negative.log"
           cp ../../nsh.json "$full"
-          fail() { sed 's/\x1b\[[0-9;]*m//g' "$log"; echo "::error::$1"; exit 1; }
+          fail() { echo "::error::$1"; exit 1; }
           for entry in gen-ui/standard gen-ui/select gen-ui/testkit gen-ui/testkit/render; do
             jq --arg e "$entry" 'del(.exports[$e])' "$full" > ../../nsh.json
-            nsh check > "$log" 2>&1 && fail "nsh check passed without exports[\"$entry\"]"
+            nsh_run "$log" check && fail "nsh check passed without exports[\"$entry\"]"
             grep -qF "Cannot find module '$entry'" "$log" || fail "nsh check without exports[\"$entry\"] failed for another reason"
             echo "nsh check fails without exports[\"$entry\"]"
           done
           # App.tsx imports these two as values, so nsh build must fail too.
           for entry in gen-ui/standard gen-ui/select; do
             jq --arg e "$entry" 'del(.exports[$e])' "$full" > ../../nsh.json
-            nsh build > "$log" 2>&1 && fail "nsh build passed without exports[\"$entry\"]"
-            sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF "Package subpath is not defined by exports" || fail "nsh build without exports[\"$entry\"] failed for another reason"
-            sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qF "\"$entry\"" || fail "nsh build without exports[\"$entry\"] did not name it"
+            nsh_run "$log" build && fail "nsh build passed without exports[\"$entry\"]"
+            grep -qF "Package subpath is not defined by exports" "$log" || fail "nsh build without exports[\"$entry\"] failed for another reason"
+            grep -qF "\"$entry\"" "$log" || fail "nsh build without exports[\"$entry\"] did not name it"
             echo "nsh build fails without exports[\"$entry\"]"
           done
           cp "$full" ../../nsh.json
