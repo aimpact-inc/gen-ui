@@ -2130,6 +2130,7 @@ export async function runReportSuite(
     const shadowedItems = [
       ["filter", (items: unknown[]) => Object.assign(items, { filter: 1 })],
       ["iterator", (items: unknown[]) => Object.assign(items, { [Symbol.iterator]: 1 })],
+      ["species", (items: unknown[]) => Object.assign(items, { constructor: { [Symbol.species]: Uint8Array } })],
     ] as const;
     for (const [label, shadow] of shadowedItems) {
       const snapshot = { ...SAMPLE_KPI_SNAPSHOT, items: shadow([...SAMPLE_KPI_SNAPSHOT.items]) };

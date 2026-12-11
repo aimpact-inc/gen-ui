@@ -145,11 +145,15 @@ export function validateKpiSnapshot(raw: unknown): SnapshotValidationResult {
   return { ok: true };
 }
 
-// The intrinsic `filter` and an index loop, not `items.filter` or `for...of`: the snapshot is app
-// data, and an own `filter` or `Symbol.iterator` member on the items array must not replace the
-// walk or make the adapter throw. Both visit holes exactly as the method and `for...of` did.
+// The intrinsic `forEach` and an index loop, not `items.filter` or `for...of`: the snapshot is app
+// data, so an own `filter`, `Symbol.iterator` or species `constructor` on the items array must not
+// replace the walk or make the adapter throw. `forEach` allocates nothing and, like `filter`, skips
+// holes; the index loop visits them as `for...of` did.
 export function deriveKpiStatus(snapshot: KpiSnapshot): BlockStatus {
-  const nonNull = Array.prototype.filter.call(snapshot.items, (item: KpiItem) => item.value !== null).length;
+  let nonNull = 0;
+  Array.prototype.forEach.call(snapshot.items, (item: KpiItem) => {
+    if (item.value !== null) nonNull += 1;
+  });
   if (nonNull === 0) return "empty";
   if (nonNull < snapshot.items.length) return "partial";
   return "ready";
