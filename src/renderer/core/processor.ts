@@ -58,7 +58,7 @@ export class MessageEngine {
       this.#catalogs.set(catalog.id, catalog);
     }
     this.#constrained = options.catalogs.some((catalog) => Array.from(catalog.components.values())
-      .some(({ schema }) => schema.allowedChildren !== undefined || schema.allowedParents !== undefined));
+      .some(({ schema }) => isPlainObject(schema) && (schema.allowedChildren !== undefined || schema.allowedParents !== undefined)));
     this.#outboundListener = options.outboundListener;
     this.#onSurfaceMutation = options.onSurfaceMutation;
     this.#validationConfig = options.validationConfig;

@@ -384,6 +384,7 @@ describe("gen-ui A2UI v1.0 renderer core", () => {
     const definition = {
       catalogId: "test/composition/v1", protocolVersion: "1.0",
       components: {
+        Unused: null,
         Box: box("Box", { allowedChildren: ["Other"] }),
         Holder: box("Holder"),
         Leaf: leaf("Leaf"),
