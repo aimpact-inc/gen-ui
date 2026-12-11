@@ -79,16 +79,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// Index loop, not `list.some`: the snapshot is app data, and an own `some` member on the array
-// must neither replace the check nor make the validator throw.
-function isStringArray(value: unknown): value is string[] {
-  if (!Array.isArray(value)) return false;
-  for (let i = 0; i < value.length; i += 1) {
-    if (typeof value[i] !== "string") return false;
-  }
-  return true;
-}
-
 /** Closed snapshot validator for bazi-ui PaipanGrid (astrozi-ai/bazi@063e941). */
 export function validatePaipanSelectionSnapshot(raw: unknown): SnapshotValidationResult {
   if (!isPlainRecord(raw)) return { ok: false, error: "PaipanSelection must be an object" };
@@ -133,7 +123,9 @@ export function validatePaipanSelectionSnapshot(raw: unknown): SnapshotValidatio
   if (!isPlainRecord(raw.shenSha)) return { ok: false, error: "PaipanSelection.shenSha must be an object" };
   for (const colKey of COLUMN_KEYS) {
     const list = raw.shenSha[colKey];
-    if (!isStringArray(list)) {
+    // The intrinsic, not `list.some`: an own `some` member on app data must not replace the check
+    // or make the validator throw. Holes are skipped, as `list.some` skips them.
+    if (!Array.isArray(list) || Array.prototype.some.call(list, (item: unknown) => typeof item !== "string")) {
       return { ok: false, error: `PaipanSelection.shenSha.${colKey} must be string[]` };
     }
   }

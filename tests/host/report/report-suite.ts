@@ -2073,7 +2073,13 @@ export async function runReportSuite(
       ...fixtures.baziSelection,
       shenSha: { ...fixtures.baziSelection.shenSha, liunian: Object.assign([...fixtures.baziSelection.shenSha.liunian], { some: 1 }) },
     });
-    assertEqual(validatePaipanSelectionSnapshot(shadowedSelection()).ok, true, "PaipanGrid validator walks shenSha by index");
+    assertEqual(validatePaipanSelectionSnapshot(shadowedSelection()).ok, true, "PaipanGrid validator ignores an own some member");
+    // Without a projection (hostless admission) the validator keeps its earlier answer for holes:
+    // like list.some, the intrinsic skips them, so a one-slot empty shenSha list is accepted.
+    for (const field of ["liunian", "dayun", "year", "month", "day", "hour"] as const) {
+      const holey = { ...fixtures.baziSelection, shenSha: { ...fixtures.baziSelection.shenSha, [field]: Array(1) } };
+      assertEqual(validatePaipanSelectionSnapshot(holey).ok, true, `PaipanGrid validator skips a hole in shenSha.${field}`);
+    }
     const baseResolver = makeResolver();
     const config = (statusOverrides?: ReadonlyMap<string, BlockStatus>) =>
       makeConfig("r_shadowed", "report", {
