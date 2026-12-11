@@ -1340,6 +1340,114 @@ export async function runReportSuite(
     }
   });
 
+  await runCase("report.committed_state_is_json_projection", async () => {
+    // Live state equals what record() writes: a snapshot or evidence row is committed as its JSON
+    // projection, so restore reads back exactly the state the original item checks against.
+    const kpiKey = "aimpact-inc/fin-ui/v1#KpiStrip";
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", title: "Quarterly KPIs", snapshot: { "@path": "/bindings/kpi_b" } };
+    const baziBlock = { id: "bazi_blk", component: "PaipanGrid", "@catalogId": "astrozi-ai/bazi-ui/v1", selection: { "@path": "/bindings/bazi_b" } };
+    const roundTrips = (config: HostItemConfig, item: HostSurfaceItem, label: string) => {
+      const stored = JSON.stringify(item.record());
+      const restored = HostSurfaceItem.restore(config, JSON.parse(stored));
+      assert(restored.ok, `${label}: restore failed: ${JSON.stringify(restored)}`);
+      assertEqual(JSON.stringify(restored.item.record()), stored, `${label} round trips`);
+      return restored.item;
+    };
+
+    // 1. An own undefined member is dropped before the digest is computed.
+    const percentOnly = {
+      asOf: "2026-12-09",
+      currency: undefined,
+      subject: SAMPLE_KPI_SNAPSHOT.subject,
+      items: [{ id: "gm", label: "Gross Margin", kind: "percent", value: 45.6 }],
+    };
+    const baseResolver = makeResolver();
+    const percentConfig = makeConfig("r_projection", "report", {
+      resolver: (entry, name) =>
+        entry.ref === "kpi-v1" ? { ok: true, snapshotRoot: percentOnly, sourceId: "mcp:findata-verified" } : baseResolver(entry, name),
+    });
+    const created = HostSurfaceItem.create(percentConfig, {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    roundTrips(percentConfig, created.item, "create with an undefined member");
+    const editBase = HostSurfaceItem.create(percentConfig, {
+      components: [{ id: "root", component: "Column", children: ["bazi_blk"] }, baziBlock],
+      bindings: { bazi_b: { ref: "bazi-case-0" } },
+    });
+    assert(editBase.ok, `Create failed: ${JSON.stringify(editBase)}`);
+    const added = editBase.item.edit({
+      baseRev: 1,
+      submission: {
+        components: [{ id: "root", component: "Column", children: ["bazi_blk", "kpi_blk"] }, baziBlock, kpiBlock],
+        bindings: { kpi_b: { ref: "kpi-v1" } },
+      },
+    });
+    assert(added.ok, `Adding edit failed: ${JSON.stringify(added)}`);
+    roundTrips(percentConfig, editBase.item, "adding edit with an undefined member");
+
+    // 2. Signed zeros from a retry extractor are committed as 0, so a comparator that tells
+    //    -0 from 0 judges the original and the restored item alike.
+    let strict = false;
+    const signedAdapters = makeAdapters(new Map([["kpi_blk", "failed"]]));
+    const signedKpi = signedAdapters.get(kpiKey)!;
+    signedAdapters.set(kpiKey, {
+      ...signedKpi,
+      extractEvidence: (snap) => [
+        ...signedKpi.extractEvidence(snap),
+        { value: -0, unit: "plain" },
+        { value: -Number.MIN_VALUE / 100, unit: "plain" },
+      ],
+    });
+    const signedConfig = makeConfig("r_projection", "report", {
+      adapters: signedAdapters,
+      numberComparator: (scope) =>
+        strict && scope.evidence.some((e) => Object.is(e.value, -0))
+          ? { ok: false, token: "-0", reason: "evidence holds a signed zero" }
+          : FIN_UI_NUMBER_HOOK(scope),
+    });
+    const signed = HostSurfaceItem.create(signedConfig, {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(signed.ok, `Create failed: ${JSON.stringify(signed)}`);
+    const signedRetry = await signed.item.retryBlock("kpi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(signedRetry.ok, `Retry failed: ${JSON.stringify(signedRetry)}`);
+    const signedRestored = roundTrips(signedConfig, signed.item, "signed-zero evidence");
+    strict = true;
+    const sameEdit = { baseRev: 2, submission: { components: signed.item.record().components, bindings: {} } };
+    const originalEdit = signed.item.edit(sameEdit);
+    const restoredEdit = signedRestored.edit(sameEdit);
+    assert(originalEdit.ok && restoredEdit.ok, `original and restored item judge the edit alike: ${JSON.stringify([originalEdit, restoredEdit])}`);
+
+    // 3. The item keeps no reference to an evidence row the extractor caches.
+    const cachedRow = { value: 7, unit: "plain" as const };
+    const cachingAdapters = makeAdapters(new Map([["kpi_blk", "failed"]]));
+    const cachingKpi = cachingAdapters.get(kpiKey)!;
+    cachingAdapters.set(kpiKey, { ...cachingKpi, extractEvidence: (snap) => [...cachingKpi.extractEvidence(snap), cachedRow] });
+    const cachingConfig = makeConfig("r_projection", "report", { adapters: cachingAdapters });
+    const caching = HostSurfaceItem.create(cachingConfig, {
+      components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock],
+      bindings: { kpi_b: { ref: "kpi-v1" } },
+    });
+    assert(caching.ok, `Create failed: ${JSON.stringify(caching)}`);
+    const cachingRetry = await caching.item.retryBlock("kpi_blk", async () => ({
+      kind: "snapshot",
+      snapshotRoot: SAMPLE_KPI_SNAPSHOT_V2,
+      sourceId: "mcp:findata-verified",
+    }));
+    assert(cachingRetry.ok, `Retry failed: ${JSON.stringify(cachingRetry)}`);
+    cachedRow.value = Infinity;
+    assertEqual(caching.item.record().bindings.kpi_b!.evidence.at(-1)!.value, 7, "committed evidence ignores the cached row");
+    roundTrips(cachingConfig, caching.item, "evidence after the cached row changed");
+    parityLog.push("committed_json_projection=>ok");
+  });
+
   await runCase("report.persisted_depth_limit", async () => {
     // One JSON nesting bound (64 levels, root = 1) for uiInitial and every snapshot: depth 64
     // commits and round trips; depth 65 is rejected at create, retry and restore alike.

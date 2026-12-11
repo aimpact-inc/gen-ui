@@ -143,6 +143,7 @@ function findUnpersistable(root: unknown, rootPointer: string): Unpersistable | 
     if (typeof value === "number" && !Number.isFinite(value)) {
       return { pointer, problem: "must be a finite number" };
     }
+    if (typeof value === "bigint") return { pointer, problem: "must be a JSON value" };
     if (value === null || typeof value !== "object") continue;
     if (depth > MAX_PERSISTED_DEPTH) {
       return { pointer, problem: `nests deeper than ${MAX_PERSISTED_DEPTH} levels` };
@@ -204,10 +205,22 @@ function findUncommittableEvidence(
 }
 
 /**
- * Holds every snapshot validator to `findUnpersistable`. Admission (create, edit) and retry
- * validate a snapshot before hashing or cloning it, so such a snapshot fails as `snapshot_invalid`.
+ * The JSON projection `record()` writes and `restore` reads: own `undefined` members dropped, `-0`
+ * written as `0`, and no reference to the caller's object kept. A snapshot that fails
+ * `findUnpersistable` is returned as is, for the bounded validator to reject before any hash.
  */
-function withPersistableSnapshots(config: HostItemConfig): HostItemConfig {
+function projectSnapshot(raw: unknown): unknown {
+  const persistable = raw !== null && typeof raw === "object" && findUnpersistable(raw, "") === null;
+  return persistable ? cloneJson(raw) : raw;
+}
+
+/**
+ * The commit point create, edit and retry share. Admission (create, edit) and retry hash, validate
+ * and commit a snapshot only as `projectSnapshot` returns it, the bounded validator rejects an
+ * unpersistable one as `snapshot_invalid`, and extracted evidence that passes the closed row check
+ * is committed and number-checked as its JSON projection.
+ */
+function withCommittedProjection(config: HostItemConfig): HostItemConfig {
   const adapters = new Map<string, DomainComponentAdapter>();
   for (const [key, adapter] of config.adapters) {
     adapters.set(key, {
@@ -217,10 +230,24 @@ function withPersistableSnapshots(config: HostItemConfig): HostItemConfig {
         return { ok: false, error: `Snapshot ${found.pointer || "/"} ${found.problem}` };
       },
       deriveStatus: (snapshot, context) => adapter.deriveStatus(snapshot, context),
-      extractEvidence: (snapshot) => adapter.extractEvidence(snapshot),
+      extractEvidence: (snapshot) => {
+        const rows = adapter.extractEvidence(snapshot);
+        return findInvalidEvidence(rows, "") === null ? cloneJson(rows) : rows;
+      },
     });
   }
-  return { ...config, adapters };
+  const { resolver } = config;
+  return {
+    ...config,
+    adapters,
+    resolver:
+      resolver &&
+      ((entry, bindingName) => {
+        const resolved = resolver(entry, bindingName);
+        if (!resolved.ok) return resolved;
+        return { ...resolved, snapshotRoot: projectSnapshot(resolved.snapshotRoot) };
+      }),
+  };
 }
 
 /** Closed `recordVersion: 1` shape check; every failure is `schema_invalid` at the offending pointer. */
@@ -515,7 +542,7 @@ export class HostSurfaceItem {
   ): { readonly ok: true; readonly item: HostSurfaceItem } | { readonly ok: false; readonly errors: ReportError[] } {
     const badUi = findUnpersistable(options.uiInitial ?? {}, "/uiInitial");
     if (badUi !== null) return { ok: false, errors: [unpersistableError("schema_invalid", badUi)] };
-    const bounded = withPersistableSnapshots(config);
+    const bounded = withCommittedProjection(config);
     const admitted = admitReportSubmission(submission, {
       ...bounded,
       turnQuota: options.turnQuota,
@@ -569,7 +596,7 @@ export class HostSurfaceItem {
       const found = findUnpersistable(component, joinPointer("/components", index));
       if (found !== null) return { ok: false, errors: [unpersistableError("schema_invalid", found)] };
     }
-    const bounded = withPersistableSnapshots(config);
+    const bounded = withCommittedProjection(config);
 
     const configErrors: ReportError[] = [];
     const expected = [
@@ -966,7 +993,8 @@ export class HostSurfaceItem {
       };
     }
 
-    const valid = adapter.validateSnapshot(rerunResult.snapshotRoot);
+    const snapshot = projectSnapshot(rerunResult.snapshotRoot);
+    const valid = adapter.validateSnapshot(snapshot);
     if (!valid.ok) {
       return this.#staleRetry(resumedRev, liveIdentity.bindingName) ?? {
         ok: false,
@@ -976,13 +1004,12 @@ export class HostSurfaceItem {
       };
     }
 
-    const clonedSnapshot = cloneJson(rerunResult.snapshotRoot);
-    const nextStatus = adapter.deriveStatus(clonedSnapshot, {
+    const nextStatus = adapter.deriveStatus(snapshot, {
       componentId,
       bindingName: liveIdentity.bindingName,
     });
-    const nextDigest = snapshotDigest(clonedSnapshot);
-    const nextEvidence = nextStatus === "ready" ? [...adapter.extractEvidence(clonedSnapshot)] : [];
+    const nextDigest = snapshotDigest(snapshot);
+    const nextEvidence = nextStatus === "ready" ? [...adapter.extractEvidence(snapshot)] : [];
     const badEvidence = findInvalidEvidence(nextEvidence, "");
     if (badEvidence !== null) {
       return this.#staleRetry(resumedRev, liveIdentity.bindingName) ?? {
@@ -996,7 +1023,7 @@ export class HostSurfaceItem {
     const updatedBinding: ReportBindingRecord = {
       ...liveBinding,
       sourceId: rerunResult.sourceId,
-      snapshotRoot: clonedSnapshot,
+      snapshotRoot: snapshot,
       digest: nextDigest,
       status: nextStatus,
       evidence: nextEvidence,
