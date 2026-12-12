@@ -5,7 +5,35 @@ All notable changes to `gen-ui` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.1] - Unreleased
+## [0.1.2] - Unreleased
+
+### Changed
+
+- **Breaking for standard catalog consumers: `standardCatalog({ strings, openLink })`.**
+  The required `openLink: (url: string) => void` replaces `allowLink`. `Link` hands the
+  pressed URL to `openLink` synchronously inside the press and opens nothing itself, so the
+  standard catalog no longer imports NSH `openUrl`. The app checks its allow-list and calls
+  `openUrl` from its own link module, keeping the user activation. This lets a consumer's
+  release-isolation check allow `openUrl` in one app module only (aimpact-inc/byok-sdk#2975).
+  Migrate `allowLink: (url) => allowed(url)` to
+  `openLink: (url) => { if (allowed(url)) void openUrl(url); }`.
+- **Host: `HostSurfaceItem.edit({ baseRev, submission, uiInitial? })`.** `uiInitial` is the
+  initial reader state (`/ui`) of the revision the edit commits, admitted by the same check
+  `create` uses (`schema_invalid` at `/uiInitial...`). The previous revision's `uiInitial` never
+  carries over: an edit without it commits a revision with an empty `/ui`. Before, every edit
+  kept rev 1's `uiInitial`, so a new input had no default and a changed binding path stayed
+  unset. `record()` and `restore` keep the current revision's `uiInitial`. This changes
+  `@aimpact-inc/gen-ui-host`.
+
+### Fixed
+
+- **Reader `/ui` drafts survive an unmount.** A reader's `/ui` data-model writes (a
+  `ChoicePicker` or `TextField` value, or a catalog function's write) are kept in the
+  renderer's `ReaderStateStore`, keyed by item and revision. A `GenUiItem` remounted at the
+  same revision, such as an NSH `List` row scrolled out and back, restores them. A new
+  revision starts from its own Host `/ui`; a draft of an older revision is dropped.
+
+## [0.1.1] - 2026-12-12
 
 ### Added
 
@@ -16,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `with { type: "json" }` and passes it to `registerCatalog`. The release workflow packs
   it and the consumer smoke type-checks the import and admits the catalog at runtime.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-12
 
 Release preparation for the initial open-source `v0.1.0` release. Public `nsh.json`
 subpath exports and clean-checkout consumer packaging land in `#19` before the

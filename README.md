@@ -4,7 +4,7 @@ An open-source [A2UI v1.0](https://a2ui.org/) generative UI renderer for [Native
 
 ## Status & Installation
 
-`gen-ui` `v0.1.0` is released. `nsh.json` version `0.1.1` prepares the next release.
+`gen-ui` `v0.1.1` is released. `nsh.json` version `0.1.2` prepares the next release.
 
 ### Install
 
@@ -22,7 +22,7 @@ nsh add github:aimpact-inc/gen-ui --rev <commit>
 }
 ```
 
-`nsh add github:aimpact-inc/gen-ui --tag v0.1.0` pins the release. NSH resolves these imports from `gen-ui`'s `nsh.json` `exports`:
+`nsh add github:aimpact-inc/gen-ui --tag v0.1.1` pins the release. NSH resolves these imports from `gen-ui`'s `nsh.json` `exports`:
 
 | Import | Module | Contents |
 | :--- | :--- | :--- |
@@ -47,7 +47,7 @@ nsh add github:aimpact-inc/gen-ui --rev <commit>
 Register the standard catalog, give the renderer a source of committed surfaces, and mount one `GenUiItem` per item:
 
 ```tsx
-import { mount } from "nsh";
+import { mount, openUrl } from "nsh";
 import { CatalogRegistry, GenUiItem, GenUiRenderer, type RendererSource } from "gen-ui";
 import { standardBlockAppearance, standardCatalog, standardUpgradeAppearance, type StandardStrings } from "gen-ui/standard";
 
@@ -60,7 +60,11 @@ const source: RendererSource = {
 };
 
 const registry = new CatalogRegistry();
-registry.register(standardCatalog({ strings, allowLink: (url) => url.startsWith("https://example.org/") }));
+// `Link` hands the pressed URL to `openLink` inside the press; the catalog never calls `openUrl` itself.
+const openLink = (url: string) => {
+  if (url.startsWith("https://example.org/")) void openUrl(url);
+};
+registry.register(standardCatalog({ strings, openLink }));
 const renderer = new GenUiRenderer({ registry, source, profile: true, diagnostics: (d) => console.error(d) });
 const appearance = { ...standardBlockAppearance(strings), upgradeRequired: standardUpgradeAppearance(strings) };
 
@@ -68,6 +72,8 @@ mount(() => (
   <GenUiItem renderer={renderer} botId="bot" itemKey="item-1" projection={() => ({ rev: 1, acceptedActions: [] })} appearance={appearance} />
 ));
 ```
+
+Reader state lives in the renderer's `ReaderStateStore`, outside the A2UI surface, and is never sent to the Host. Tab and filter selections are kept per component and revalidated against each new revision. A reader's `/ui` writes (input values) are kept per item and revision: a `GenUiItem` unmounted and mounted again at the same revision, such as a `List` row scrolled out and back, shows them again, and a new revision starts from the Host's `/ui`.
 
 [`tests/consumer/`](tests/consumer/) is a complete app that imports `gen-ui` this way. Its `nsh.json` declares `gen-ui` as a local path dependency (`"path": "../.."`) instead of a GitHub revision, and it exercises the same package imports as the GitHub-revision install. CI builds it from a clean checkout, with no `node_modules`, and renders a standard-catalog surface in `nsh test`.
 
@@ -166,6 +172,8 @@ import standardCatalog from "@aimpact-inc/gen-ui-host/catalogs/standard" with { 
 
 const registered = registerCatalog(standardCatalog);
 ```
+
+Each committed revision of a `HostSurfaceItem` carries its own initial reader state, the `/ui` a renderer reads: `HostSurfaceItem.create(config, submission, { uiInitial })` for rev 1 and `item.edit({ baseRev, submission, uiInitial })` for each edit. Both admit `uiInitial` with the same check. An edit without `uiInitial` commits a revision with an empty `/ui`, so the previous revision's values never carry over to components that replaced them.
 
 The `nsh.json` `version` is the release version; the workflow has no version input. The repository owner releases in this order:
 
