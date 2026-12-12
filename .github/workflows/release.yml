@@ -1,8 +1,9 @@
 name: Release @aimpact-inc/gen-ui-host
 
 # Trust boundary: `build` runs repository and dependency code with a read-only token
-# and no OIDC. `publish` runs no repository or dependency code: it holds OIDC and the
-# npm token, requires the release tag to still name the commit `build` built, and
+# and no OIDC. `publish` runs no repository or dependency code: it holds OIDC only and
+# publishes through npm trusted publishing (npm refuses 2FA-bypass tokens), requires
+# the release tag to still name the commit `build` built, and
 # publishes only the tarball whose artifact ID and SHA-256 `build` recorded. `verify` holds neither credential. Pass every input and job output through
 # `env`; an inline expression in `run` is a shell injection.
 # Actions are pinned by commit SHA; the trailing comment names the release tag.
@@ -380,9 +381,17 @@ jobs:
             echo "::error::tag v$PKG_VERSION now points at $target, not at the build commit $BUILD_COMMIT"
             exit 1
           fi
+      # Trusted publishing authenticates with the job's OIDC token; it needs npm 11.5.1+.
+      - name: Require npm 11.5.1 or later for trusted publishing
+        run: |
+          set -euo pipefail
+          v="$(npm --version)"
+          if ! printf '%s\n%s\n' 11.5.1 "$v" | sort -V -C; then
+            echo "::error::npm $v cannot publish through trusted publishing (needs 11.5.1+)"
+            exit 1
+          fi
       - name: npm publish --provenance
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_TAG: ${{ inputs.npm_tag }}
           TARBALL: ${{ steps.sealed.outputs.tarball }}
         run: npm publish "$TARBALL" --provenance --access public --tag "$NPM_TAG" --ignore-scripts

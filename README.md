@@ -175,6 +175,8 @@ const registered = registerCatalog(standardCatalog);
 
 Each committed revision of a `HostSurfaceItem` carries its own initial reader state, the `/ui` a renderer reads: `HostSurfaceItem.create(config, submission, { uiInitial })` for rev 1 and `item.edit({ baseRev, submission, uiInitial })` for each edit. Both admit `uiInitial` with the same check. An edit without `uiInitial` commits a revision with an empty `/ui`, so the previous revision's values never carry over to components that replaced them.
 
+The workflow publishes through npm trusted publishing: npm refuses tokens that bypass 2FA, so the publish job holds no npm token and authenticates with its GitHub OIDC identity. This needs a one-time trusted publisher on npmjs.com (package settings of `@aimpact-inc/gen-ui-host`: GitHub Actions, organization `aimpact-inc`, repository `gen-ui`, workflow `release.yml`, environment `npm-publish`, direct `npm publish` allowed).
+
 The `nsh.json` `version` is the release version; the workflow has no version input. The repository owner releases in this order:
 
 1. Optionally dispatch `release.yml` with `dry_run=true`. A dry run tests, bundles, packs and type-checks a consumer of the tarball, and does not need the tag.
