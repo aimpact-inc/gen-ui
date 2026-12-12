@@ -1,4 +1,4 @@
-import { AudioPlayer as NativeAudioPlayer, Image as NativeImage, openUrl, Text, Video as NativeVideo, View, type JSX } from "nsh";
+import { AudioPlayer as NativeAudioPlayer, Image as NativeImage, Text, Video as NativeVideo, View, type JSX } from "nsh";
 import { Button, Input, Link as NativeLink, Progress as NativeProgress, Tab, Tabs as NativeTabs } from "nsh/base";
 import {
   isComponentNode,
@@ -17,8 +17,12 @@ import { MODEL_TEXT, MUTED_TEXT, StatusLine, UpgradeNotice, ValueText, type Stan
 
 export interface StandardCatalogOptions {
   readonly strings: StandardStrings;
-  /** Whether `Link` may open `url`. A URL it refuses stays shown and does not open. */
-  readonly allowLink: (url: string) => boolean;
+  /**
+   * Opens `url` when the reader presses a `Link`, or refuses it. Called synchronously inside the press, so the
+   * app's NSH `openUrl` call keeps the user activation. The catalog opens nothing itself: the app owns its
+   * external-link allow-list and the one module that reaches `openUrl`.
+   */
+  readonly openLink: (url: string) => void;
 }
 
 type Tone = "neutral" | "positive" | "warning" | "negative";
@@ -300,7 +304,7 @@ const progress: ComponentImplementation = {
   },
 };
 
-function link(allowLink: (url: string) => boolean): ComponentImplementation {
+function link(openLink: (url: string) => void): ComponentImplementation {
   return {
     render: (ctx) => {
       const url = () => text(ctx.props().url) ?? "";
@@ -310,9 +314,7 @@ function link(allowLink: (url: string) => boolean): ComponentImplementation {
             testID={`${ctx.testID}-link`}
             href={url()}
             openWith="app"
-            onOpen={({ href }) => {
-              if (allowLink(href)) void openUrl(href);
-            }}
+            onOpen={({ href }) => openLink(href)}
           >
             <Text class="text-sm text-primary underline">{text(ctx.props().label) ?? ""}</Text>
           </NativeLink>
@@ -547,7 +549,7 @@ export function standardCatalog(options: StandardCatalogOptions): CatalogImpleme
       Badge: badge,
       Status: status(strings),
       Progress: progress,
-      Link: link(options.allowLink),
+      Link: link(options.openLink),
       ChoicePicker: choicePicker,
       Form: form,
       Confirm: confirm(strings),

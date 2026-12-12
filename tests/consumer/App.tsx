@@ -38,7 +38,7 @@ const source: RendererSource = {
 };
 
 const registry = new CatalogRegistry();
-registry.register(standardCatalog({ strings: STRINGS, allowLink: () => false }));
+registry.register(standardCatalog({ strings: STRINGS, openLink: () => {} }));
 const diagnostics = signal(0);
 const renderer = new GenUiRenderer({ registry, source, profile: true, diagnostics: () => diagnostics.set(diagnostics() + 1) });
 const appearance = { ...standardBlockAppearance(STRINGS), upgradeRequired: standardUpgradeAppearance(STRINGS) };
