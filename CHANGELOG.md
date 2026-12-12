@@ -5,6 +5,17 @@ All notable changes to `gen-ui` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - Unreleased
+
+### Added
+
+- **Standard catalog export:** `@aimpact-inc/gen-ui-host` ships the standard catalog
+  definition `aimpact-inc/gen-ui/standard/v1` as the JSON subpath export
+  `@aimpact-inc/gen-ui-host/catalogs/standard`, copied byte for byte from
+  `catalogs/standard/catalog.json`. A Host imports it with
+  `with { type: "json" }` and passes it to `registerCatalog`. The release workflow packs
+  it and the consumer smoke type-checks the import and admits the catalog at runtime.
+
 ## [0.1.0] - Unreleased
 
 Release preparation for the initial open-source `v0.1.0` release. Public `nsh.json`

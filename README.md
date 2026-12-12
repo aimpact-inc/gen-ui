@@ -4,7 +4,7 @@ An open-source [A2UI v1.0](https://a2ui.org/) generative UI renderer for [Native
 
 ## Status & Installation
 
-`gen-ui` is preparing its initial `v0.1.0` release (`nsh.json` version `0.1.0`).
+`gen-ui` `v0.1.0` is released. `nsh.json` version `0.1.1` prepares the next release.
 
 ### Install
 
@@ -22,7 +22,7 @@ nsh add github:aimpact-inc/gen-ui --rev <commit>
 }
 ```
 
-Once `v0.1.0` is tagged, `nsh add github:aimpact-inc/gen-ui --tag v0.1.0` pins the release. NSH resolves these imports from `gen-ui`'s `nsh.json` `exports`:
+`nsh add github:aimpact-inc/gen-ui --tag v0.1.0` pins the release. NSH resolves these imports from `gen-ui`'s `nsh.json` `exports`:
 
 | Import | Module | Contents |
 | :--- | :--- | :--- |
@@ -151,10 +151,26 @@ npm run test:conformance
 
 ## Releasing `@aimpact-inc/gen-ui-host`
 
-`.github/workflows/release.yml` publishes the UI-free Host entry (`src/host/index.ts`) to npm as `@aimpact-inc/gen-ui-host`, with its TypeScript declarations under `types/`. The `nsh.json` `version` is the release version; the workflow has no version input. The repository owner releases in this order:
+`.github/workflows/release.yml` publishes the UI-free Host entry (`src/host/index.ts`) to npm as `@aimpact-inc/gen-ui-host`, with its TypeScript declarations under `types/`. The package has two exports:
+
+| Import | Contents |
+| :--- | :--- |
+| `@aimpact-inc/gen-ui-host` | The Host entry: admission, report semantics, presentations and upgrade projection |
+| `@aimpact-inc/gen-ui-host/catalogs/standard` | The standard catalog definition `aimpact-inc/gen-ui/standard/v1`, the unmodified `catalogs/standard/catalog.json` |
+
+The catalog is a JSON module, so Node and a NodeNext TypeScript consumer import it with an import attribute:
+
+```ts
+import { registerCatalog } from "@aimpact-inc/gen-ui-host";
+import standardCatalog from "@aimpact-inc/gen-ui-host/catalogs/standard" with { type: "json" };
+
+const registered = registerCatalog(standardCatalog);
+```
+
+The `nsh.json` `version` is the release version; the workflow has no version input. The repository owner releases in this order:
 
 1. Optionally dispatch `release.yml` with `dry_run=true`. A dry run tests, bundles, packs and type-checks a consumer of the tarball, and does not need the tag.
-2. Tag the release commit on `main` as `v<nsh.json version>` (for `0.1.0`, `v0.1.0`) and push the tag.
+2. Tag the release commit on `main` as `v<nsh.json version>` (for `0.1.1`, `v0.1.1`) and push the tag.
 3. Dispatch `release.yml` from `main` with `dry_run=false`. The build job refuses to publish unless the tag exists and points at the commit it builds, so land nothing on `main` between steps 2 and 3. The publish job resolves the tag on origin again right before `npm publish` and refuses if it was moved or deleted in the meantime.
 
 As an owner option, a tag ruleset on `v*` that blocks updates and deletions keeps the tag from moving at all after step 2.
