@@ -1,4 +1,4 @@
-import { host, mount, signal, token, View } from "nsh";
+import { host, mount, openUrl, signal, token, View } from "nsh";
 import {
   CatalogRegistry,
   GenUiItem,
@@ -144,7 +144,11 @@ const BLOCKS: Readonly<Record<string, (strings: StandardStrings) => ComponentImp
 };
 
 const registry = new CatalogRegistry();
-registry.register(standardCatalog({ strings: STRINGS, allowLink: (url) => url.startsWith("https://example.org/") }));
+// The app's link gate: it checks its allow-list and opens the URL itself, synchronously inside the press.
+const openLink = (url: string): void => {
+  if (url.startsWith("https://example.org/")) void openUrl(url);
+};
+registry.register(standardCatalog({ strings: STRINGS, openLink }));
 registry.register(exampleCatalog(BLOCKS[variant]!(STRINGS)));
 const renderer = new GenUiRenderer({ registry, source, profile: true, diagnostics: (d) => host.post("diagnostic", d) });
 

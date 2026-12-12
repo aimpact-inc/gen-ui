@@ -1166,6 +1166,48 @@ export async function runReportSuite(
     assertEqual(afterRetry.modelCalls, parsed.modelCalls, "restore and retry call no model");
   });
 
+  await runCase("report.edit_sets_ui_initial_of_the_new_rev", async () => {
+    // An edit's uiInitial is the new rev's /ui; omitted, the new rev has none. The previous rev's
+    // never carries over, and record/restore keep the current rev's.
+    const config = makeConfig("r_ui_edit", "card");
+    const supported = new Set(["aimpact-inc/gen-ui/standard/v1", "aimpact-inc/fin-ui/v1"]);
+    const uiOf = (item: HostSurfaceItem) => {
+      const read = item.readForRenderer(supported);
+      return read.kind === "surface" ? canonicalJson(read.createSurface.createSurface.dataModel.ui) : read.kind;
+    };
+    const kpiBlock = { id: "kpi_blk", component: "KpiStrip", "@catalogId": "aimpact-inc/fin-ui/v1", snapshot: { "@path": "/bindings/kpi_b" } };
+    const single = { id: "period", component: "ChoicePicker", label: "Period", value: { "@path": "/ui/period" }, options: [{ value: "annual", label: "Annual" }, { value: "quarterly", label: "Quarterly" }] };
+    const multi = { ...single, value: { "@path": "/ui/periods" } };
+    const created = HostSurfaceItem.create(
+      config,
+      { components: [{ id: "root", component: "Column", children: ["kpi_blk", "period"] }, kpiBlock, single], bindings: { kpi_b: { ref: "kpi-v1" } } },
+      { uiInitial: { period: "annual" } },
+    );
+    assert(created.ok, `Create failed: ${JSON.stringify(created)}`);
+    const item = created.item;
+    assertEqual(uiOf(item), canonicalJson({ period: "annual" }), "rev 1 reads its uiInitial");
+
+    const toMulti = item.edit({
+      baseRev: 1,
+      submission: { components: [{ id: "root", component: "Column", children: ["kpi_blk", "period"] }, kpiBlock, multi], bindings: {} },
+      uiInitial: { periods: ["annual"] },
+    });
+    assert(toMulti.ok && toMulti.rev === 2, `Edit with uiInitial failed: ${JSON.stringify(toMulti)}`);
+    assertEqual(uiOf(item), canonicalJson({ periods: ["annual"] }), "the edit's uiInitial reaches rev 2 and rev 1's does not carry over");
+    const restored = HostSurfaceItem.restore(config, JSON.parse(JSON.stringify(item.record())));
+    assert(restored.ok, `Restore failed: ${JSON.stringify(restored)}`);
+    assertEqual(uiOf(restored.item), canonicalJson({ periods: ["annual"] }), "record and restore keep rev 2's uiInitial");
+
+    const withoutUi = item.edit({
+      baseRev: 2,
+      submission: { components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock], bindings: {} },
+    });
+    assert(withoutUi.ok && withoutUi.rev === 3, `Edit without uiInitial failed: ${JSON.stringify(withoutUi)}`);
+    assertEqual(uiOf(item), canonicalJson({}), "an edit without uiInitial starts rev 3 with none");
+    assertEqual(canonicalJson(item.record().uiInitial), canonicalJson({}), "record carries rev 3's empty uiInitial");
+    parityLog.push(`edit_ui_initial=>${uiOf(item)}`);
+  });
+
   await runCase("report.retry_rejected_by_text_check_commits_nothing", async () => {
     // The app accepts a KPI title only for the 2026-12-09 observation; a retry that pins a
     // later snapshot must fail the same check admission runs, or its record could not restore.
@@ -1770,6 +1812,19 @@ export async function runReportSuite(
         }, { uiInitial: make() as Record<string, unknown> }),
       );
       assert(rejectedWith(uiCreated, "schema_invalid"), `uiInitial ${label}: ${JSON.stringify(uiCreated)}`);
+      const uiEdited = await outcome(() =>
+        editBase.item.edit({
+          baseRev: 1,
+          submission: { components: [{ id: "root", component: "Column", children: ["kpi_blk"] }, kpiBlock], bindings: {} },
+          uiInitial: make() as Record<string, unknown>,
+        }),
+      );
+      assertEqual(
+        JSON.stringify((uiEdited as { errors?: unknown }).errors),
+        JSON.stringify((uiCreated as { errors?: unknown }).errors),
+        `edit refuses uiInitial ${label} as create does`,
+      );
+      assertEqual(editBase.item.record().rev, 1, `edit with uiInitial ${label} commits nothing`);
       parityLog.push(`plain_json_${label}=>rejected`);
     }
   });

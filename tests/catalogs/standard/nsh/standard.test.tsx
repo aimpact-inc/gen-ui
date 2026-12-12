@@ -136,7 +136,7 @@ describe("standard catalog in nsh test (light and dark)", () => {
     expect(app.shows("id:a2ui-cat-flt")).toBe(true);
   });
 
-  test("Link opens only what the app's allow-list accepts", async () => {
+  test("Link hands the pressed URL to the app's openLink, which opens only its allow-list", async () => {
     const app = await openScene("catalog", "light");
     await app.press("id:a2ui-cat-lnk_blocked-link");
     await app.press("id:a2ui-cat-lnk_ok-link");

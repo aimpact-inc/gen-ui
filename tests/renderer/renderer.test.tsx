@@ -104,6 +104,26 @@ describe("A2UI v1.0 NSH renderer: revisions and surface lifecycle (ADR-068 D2)",
     expect(app.texts()).toContain("125.5M");
   });
 
+  test("a reader's /ui write survives an unmount and remount of its rev; a new rev starts from its own /ui", async () => {
+    const app = await open("./App.tsx", DESKTOP);
+    await app.host.send("scene", "draft");
+    await app.waitFor("text:Draft r1");
+    expect(app.shows("text:mode=annual")).toBe(true);
+    await app.press("id:choice-draft1-mode_pick-quarterly");
+    expect(app.shows("text:mode=quarterly")).toBe(true);
+
+    await app.host.send("draft_remount");
+    await app.waitFor("text:DRAFT_REMOUNT:rev=1");
+    expect(app.shows("text:mode=quarterly")).toBe(true);
+
+    // Rev 2 arrives while the item is off screen: rev 1's draft is not carried into it.
+    await app.host.send("draft_remount", 2);
+    await app.waitFor("text:DRAFT_REMOUNT:rev=2");
+    expect(app.shows("text:Draft r2")).toBe(true);
+    expect(app.shows("text:mode=annual")).toBe(true);
+    expect((await post<{ actions: unknown[] }>(app, "source_log", "source_log")).actions).toEqual([]);
+  });
+
   test("a result older than the projection is dropped without a re-read loop; one fresh read follows the next advance", async () => {
     const app = await open("./App.tsx", DESKTOP);
     await app.host.send("scene", "lifecycle");

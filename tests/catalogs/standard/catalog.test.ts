@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import esbuild from "esbuild";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
@@ -15,6 +16,24 @@ const catalogDefinition = load("node_modules/.gen-ui-upstream/a2ui/specification
 test("standard catalog passes the catalog checks", () => {
   assert.deepEqual(checkVisibleWhenCopy(standard, published), []);
   assert.deepEqual(checkPropNames([standard]), []);
+});
+
+test("the gen-ui and standard catalog bundles never name openUrl", async () => {
+  // A consumer's release-isolation check lets only its own link module name `openUrl`; any identifier or string
+  // `openUrl` in a gen-ui chunk fails its bundle.
+  const built = await esbuild.build({
+    entryPoints: ["src/index.ts", "catalogs/standard/nsh/index.ts"],
+    absWorkingDir: ROOT,
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "neutral",
+    outdir: "out",
+    external: ["nsh", "nsh/*"],
+    jsx: "preserve",
+    legalComments: "none",
+  });
+  for (const file of built.outputFiles) assert.doesNotMatch(file.text, /\bopenUrl\b/, file.path);
 });
 
 test("standard catalog lists the ADR-068 D4 components", () => {

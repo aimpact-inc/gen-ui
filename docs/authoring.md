@@ -137,15 +137,17 @@ state, so colour is never the only signal.
 ## What the app injects
 
 gen-ui reads these from the app and has no default of its own. The app passes them to
-`standardCatalog({ strings, allowLink })` from `catalogs/standard/nsh`:
+`standardCatalog({ strings, openLink })` from `catalogs/standard/nsh`:
 
 - i18n strings (`StandardStrings`), including "no value", "Data as of" and
   "AI interpretation";
 - brand tokens, through `nsh.json` `"theme"`, in light and dark: `ai-narrative`,
   `ai-narrative-foreground`, `ai-narrative-rule`, `muted`, `muted-foreground`,
   `foreground`, `background`, `border`, `primary` and `primary-foreground`;
-- the allow-list for external links opened by `Link` (`allowLink`). A URL it refuses
-  does not open; the app also grants `openUrl` in `nsh.json` `capabilities`;
+- the opener for external links (`openLink`). `Link` passes the pressed URL to it
+  synchronously inside the press and opens nothing itself. The app checks its allow-list and
+  calls NSH `openUrl` from its own link module, which keeps the user activation, and grants
+  `openUrl` in `nsh.json` `capabilities`. A URL it refuses does not open;
 - export hooks for CSV and print. Print follows the reader's current filter selection
   (`selectionOf` and `visibleIds` from `src/core/select/`); CSV covers every block.
 
