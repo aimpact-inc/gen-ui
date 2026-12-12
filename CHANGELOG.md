@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release-isolation check allow `openUrl` in one app module only (aimpact-inc/byok-sdk#2975).
   Migrate `allowLink: (url) => allowed(url)` to
   `openLink: (url) => { if (allowed(url)) void openUrl(url); }`.
-- **Host: `HostSurfaceItem.edit({ baseRev, submission, uiInitial? })`.** `uiInitial` is the
+- **Breaking for Host callers: `HostSurfaceItem.edit({ baseRev, submission, uiInitial? })`.**
+  Pass `uiInitial` on every edit whose revision has `/ui` bindings. `uiInitial` is the
   initial reader state (`/ui`) of the revision the edit commits, admitted by the same check
   `create` uses (`schema_invalid` at `/uiInitial...`). The previous revision's `uiInitial` never
   carries over: an edit without it commits a revision with an empty `/ui`. Before, every edit
