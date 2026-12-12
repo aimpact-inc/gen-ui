@@ -272,7 +272,27 @@ const catalogSurface = (rev: number) =>
     { bindings: {}, status: {}, ui: {} },
   );
 
+/** A reader choice bound to `/ui/mode`; the Host's initial `/ui` is the same in every revision. */
+const draftSurface = (rev: number) =>
+  surface(
+    "draft1",
+    rev,
+    [
+      { id: "root", component: "Column", children: ["title", "mode_pick"] },
+      { id: "title", component: "Text", text: `Draft r${rev}` },
+      {
+        id: "mode_pick",
+        component: "ChoicePicker",
+        label: "Period",
+        value: { "@path": "/ui/mode" },
+        options: [{ value: "annual", label: "Annual" }, { value: "quarterly", label: "Quarterly" }],
+      },
+    ],
+    { bindings: {}, status: {}, ui: { mode: "annual" } },
+  );
+
 const synthetic = new Map<string, (rev: number) => SurfaceRead>([
+  ["draft1", draftSurface],
   ["cat1", catalogSurface],
   ["rich1", richSurface],
   ["misc1", miscSurface],
@@ -412,15 +432,17 @@ const catalogProjection = projection("cat1", 1);
 const miscProjection = projection("misc1", 1);
 const blockProjection = projection("blk1", 1);
 const upgradeProjection = projection("upg1", 1);
+const draftProjection = projection("draft1", 1);
 const advance = (p: Signal<ItemProjection>, rev: number) => p.set({ rev, acceptedActions: [] });
 
 const controllers = new Map<string, ItemController>();
 const inspections = new Map<string, () => SurfaceInspection>();
 
 // --- Scenes ---------------------------------------------------------------------------------------------------------
-type Scene = "list" | "filter" | "lifecycle" | "siblings" | "kline" | "profile" | "o2" | "rich" | "misc" | "block" | "upgrade" | "catalog";
+type Scene = "list" | "filter" | "lifecycle" | "siblings" | "kline" | "profile" | "o2" | "rich" | "misc" | "block" | "upgrade" | "catalog" | "draft";
 const scene = signal<Scene>("list");
 const lifeMounted = signal(true);
+const draftMounted = signal(true);
 const statusLine = signal("ready");
 const printSummary = signal("");
 const summary = signal("");
@@ -481,6 +503,16 @@ host.on("check_same_rev_and_remount", async () => {
   summary.set(
     `REMOUNT:sameRevNoRead=${sameRevNoRead}:deleted=${deleted}:surfaceGone=${surfaceGone}:recreated=${creates("life1") === before + 1}:mountedRev=${lifeController().mounted?.rev}`,
   );
+});
+
+/** The draft item leaves the screen and comes back, like a List row scrolled out and in; `rev` advances it meanwhile. */
+host.on("draft_remount", async (rev: unknown) => {
+  const before = creates("draft1");
+  draftMounted.set(false);
+  if (typeof rev === "number") advance(draftProjection, rev);
+  draftMounted.set(true);
+  await waitFor(() => creates("draft1") === before + 1);
+  summary.set(`DRAFT_REMOUNT:rev=${controllers.get("draft1")?.mounted?.rev}`);
 });
 
 /** The Host lags and answers the mounted rev for a newer projection: dropped, no second createSurface, no error. */
@@ -743,6 +775,9 @@ function App() {
       </If>
       <If when={scene() === "rich"}>
         <Item itemKey="rich1" projection={richProjection} />
+      </If>
+      <If when={scene() === "draft" && draftMounted()}>
+        <Item itemKey="draft1" projection={draftProjection} />
       </If>
       <If when={scene() === "o2"}>
         <ListScene itemKey="o2report" projection={reportProjection} height="h-96" />

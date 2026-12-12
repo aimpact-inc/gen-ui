@@ -22,7 +22,8 @@ export interface GenUiItemProps {
 
 /**
  * One generative UI item. Mounting reads the projected revision; unmounting emits `deleteSurface`,
- * so a later mount creates the surface again.
+ * so a later mount creates the surface again, with the reader state the renderer kept for it: tab and
+ * filter values, and the reader's `/ui` writes when the revision is the same.
  */
 export function GenUiItem(props: GenUiItemProps): JSX.Element {
   const { renderer } = props;

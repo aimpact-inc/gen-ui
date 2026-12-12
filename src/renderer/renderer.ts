@@ -1,6 +1,6 @@
 import type { CatalogRegistry } from "../registry/index.ts";
 import { ReaderStateStore } from "../reader-state/index.ts";
-import type { ActionPayload } from "./core/types.ts";
+import type { ActionPayload, DataModel } from "./core/types.ts";
 import { SurfaceRuntime } from "./runtime.ts";
 import type {
   AcceptedAction,
@@ -238,12 +238,14 @@ export class ItemController {
       return;
     }
     runtime.process([result.createSurface]);
-    if (!runtime.surface(surfaceId)) return;
+    const created = runtime.surface(surfaceId);
+    if (!created) return;
 
     this.#upgradeRequired = null;
     this.#mounted = { rev: result.rev, surfaceId };
     this.#hooks.bind(surfaceId, this);
     this.#revalidateReaderState(surfaceId);
+    this.#keepUiDraft(surfaceId, created.dataModel, result.rev);
     this.#hooks.emit({ type: "createSurface", itemKey: this.itemKey, surfaceId, rev: result.rev });
     this.#notify();
 
@@ -262,6 +264,21 @@ export class ItemController {
       if (!instance || !catalogId) return undefined;
       const revalidate = registry.component(catalogId, instance.component)?.implementation.revalidateReaderState;
       return revalidate ? revalidate(value, instance) : value;
+    });
+  }
+
+  /**
+   * Restores the reader's `/ui` draft of this revision, then keeps every later `/ui` write in reader state, so a
+   * remount at the same revision shows it again. Once created, a mounted surface takes no Host message but
+   * `deleteSurface` (`RendererSource` reads whole revisions only), so each `/ui` change is the reader's. The
+   * subscription ends with the surface's data model.
+   */
+  #keepUiDraft(surfaceId: string, dataModel: DataModel, rev: number): void {
+    const { readerState } = this.#renderer;
+    const draft = readerState.uiDraft(this.botId, this.itemKey, rev);
+    if (draft !== undefined) dataModel.set("/ui", draft);
+    dataModel.subscribe("/ui", (ui) => {
+      if (this.#mounted?.surfaceId === surfaceId) readerState.setUiDraft(this.botId, this.itemKey, rev, ui);
     });
   }
 
