@@ -4,7 +4,7 @@ An open-source [A2UI v1.0](https://a2ui.org/) generative UI renderer for [Native
 
 ## Status & Installation
 
-`gen-ui` is preparing its initial `v0.1.0` release (`nsh.json` version `0.1.0`).
+`gen-ui` `v0.1.0` is released. `nsh.json` version `0.1.1` prepares the next release.
 
 ### Install
 
@@ -22,7 +22,7 @@ nsh add github:aimpact-inc/gen-ui --rev <commit>
 }
 ```
 
-Once `v0.1.0` is tagged, `nsh add github:aimpact-inc/gen-ui --tag v0.1.0` pins the release. NSH resolves these imports from `gen-ui`'s `nsh.json` `exports`:
+`nsh add github:aimpact-inc/gen-ui --tag v0.1.0` pins the release. NSH resolves these imports from `gen-ui`'s `nsh.json` `exports`:
 
 | Import | Module | Contents |
 | :--- | :--- | :--- |
