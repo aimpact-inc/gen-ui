@@ -228,6 +228,21 @@ function unpersistableError(
 }
 
 /**
+ * `uiInitial` as a revision commits it, at create, edit and restore alike: a plain JSON object the
+ * record round trips, or the first way it departs from one.
+ */
+function admitUiInitial(
+  value: unknown,
+): { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false; readonly error: ReportError } {
+  const projected = projectPersisted(value, "/uiInitial");
+  if (!projected.ok) return { ok: false, error: unpersistableError("schema_invalid", projected) };
+  if (!isPlainObject(projected.value)) {
+    return { ok: false, error: { code: "schema_invalid", pointer: "/uiInitial", message: "/uiInitial must be an object" } };
+  }
+  return { ok: true, value: projected.value };
+}
+
+/**
  * The persisted form of `evidence`, or the first way it departs from the closed v1 row shape
  * (`value` a finite number, `unit` a known unit, no other member). An adapter's extractor can
  * scale a finite snapshot value past `Number.MAX_VALUE` or add members; `record()` would then
@@ -626,12 +641,8 @@ export class HostSurfaceItem {
       readonly turnQuota?: TurnQuotaTracker;
     } = {},
   ): { readonly ok: true; readonly item: HostSurfaceItem } | { readonly ok: false; readonly errors: ReportError[] } {
-    const uiInitial = projectPersisted(options.uiInitial ?? {}, "/uiInitial");
-    if (!uiInitial.ok) return { ok: false, errors: [unpersistableError("schema_invalid", uiInitial)] };
-    if (!isPlainObject(uiInitial.value)) {
-      const message = "/uiInitial must be an object";
-      return { ok: false, errors: [{ code: "schema_invalid", pointer: "/uiInitial", message }] };
-    }
+    const uiInitial = admitUiInitial(options.uiInitial ?? {});
+    if (!uiInitial.ok) return { ok: false, errors: [uiInitial.error] };
     const projectedSubmission = projectSubmittedComponents(submission);
     if (!projectedSubmission.ok) return { ok: false, errors: [projectedSubmission.error] };
     const bounded = withCommittedProjection(config);
@@ -682,8 +693,8 @@ export class HostSurfaceItem {
     const parsed = parseHostItemRecord(record);
     if (!parsed.ok) return parsed;
     const rec = parsed.record;
-    const badUi = projectPersisted(rec.uiInitial, "/uiInitial");
-    if (!badUi.ok) return { ok: false, errors: [unpersistableError("schema_invalid", badUi)] };
+    const uiInitial = admitUiInitial(rec.uiInitial);
+    if (!uiInitial.ok) return { ok: false, errors: [uiInitial.error] };
     for (const [index, component] of rec.components.entries()) {
       const found = projectPersisted(component, joinPointer("/components", index));
       if (!found.ok) return { ok: false, errors: [unpersistableError("schema_invalid", found)] };
@@ -815,7 +826,7 @@ export class HostSurfaceItem {
     );
     item.#retiredHostBoundIds = new Set(rec.retiredHostBoundIds);
     item.#statusByComponentId = copyStatusMap(admitted.statusByComponentId);
-    item.#uiInitial = cloneJson(rec.uiInitial);
+    item.#uiInitial = uiInitial.value;
     return { ok: true, item };
   }
 
@@ -843,9 +854,15 @@ export class HostSurfaceItem {
     });
   }
 
+  /**
+   * Commits the next revision from `submission`. `uiInitial` is the initial reader state (`/ui`) of
+   * that revision, admitted as `create` admits it; omitted, the revision starts with none. The
+   * previous revision's `uiInitial` never carries over: it described the components being replaced.
+   */
   edit(params: {
     readonly baseRev: number;
     readonly submission: unknown;
+    readonly uiInitial?: Readonly<Record<string, unknown>>;
     readonly turnQuota?: TurnQuotaTracker;
   }): EditResult {
     if (this.#editInFlight) {
@@ -926,6 +943,10 @@ export class HostSurfaceItem {
       const error = projectedSubmission.error;
       return { ok: false, code: error.code, currentRev: this.#rev, errors: [error] };
     }
+    const uiInitial = admitUiInitial(params.uiInitial ?? {});
+    if (!uiInitial.ok) {
+      return { ok: false, code: uiInitial.error.code, currentRev: this.#rev, errors: [uiInitial.error] };
+    }
 
     const prior: PriorReportSurfaceState = {
       components: this.#components,
@@ -974,6 +995,7 @@ export class HostSurfaceItem {
     );
     this.#retiredHostBoundIds = nextRetired;
     this.#statusByComponentId = copyStatusMap(admitted.statusByComponentId);
+    this.#uiInitial = uiInitial.value;
     this.#rev += 1;
     this.#editsUsed += 1;
 
