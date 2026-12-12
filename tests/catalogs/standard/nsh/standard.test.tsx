@@ -160,6 +160,29 @@ describe("standard catalog in nsh test (light and dark)", () => {
     await app.press("id:a2ui-cat-confirm-cancel");
     expect(app.shows("text:Run the refresh?")).toBe(false);
   });
+
+  test("Host acceptance locks only the accepted Form's inputs at the same revision", async () => {
+    const app = await openScene("catalog", "light");
+    const monthly = "id:a2ui-cat-frequency-option-monthly";
+    const weekly = "id:a2ui-cat-frequency-option-weekly";
+    const note = "id:a2ui-cat-note-input";
+    await app.press(monthly);
+    await app.type(note, "ok");
+    await app.press("id:a2ui-cat-form-submit");
+    expect(app.enabled(weekly)).toBe(true);
+    expect(app.enabled(note)).toBe(true);
+
+    await app.host.send("accept_feedback");
+    expect(app.enabled("id:a2ui-cat-form-submit")).toBe(false);
+    await expect(app.press(weekly)).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+    expect(app.enabled(note)).toBe(false);
+    await expect(app.type(note, "!")).rejects.toThrow();
+    expect(app.accessibility(monthly)).toMatchObject({ selected: true, disabled: true });
+    expect(app.value(note)).toBe("ok");
+
+    await app.press("id:a2ui-cat-choice-option-full");
+    expect(app.accessibility("id:a2ui-cat-choice-option-full")?.selected).toBe(true);
+  });
 });
 
 describe("test kit render checks on a Host-bound block", () => {

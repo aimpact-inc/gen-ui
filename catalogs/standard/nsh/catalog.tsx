@@ -1,4 +1,4 @@
-import { AudioPlayer as NativeAudioPlayer, Image as NativeImage, Text, Video as NativeVideo, View, type JSX } from "nsh";
+import { AudioPlayer as NativeAudioPlayer, context, Image as NativeImage, Text, Video as NativeVideo, View, type JSX } from "nsh";
 import { Button, Input, Link as NativeLink, Progress as NativeProgress, Tab, Tabs as NativeTabs } from "nsh/base";
 import {
   isComponentNode,
@@ -324,8 +324,12 @@ function link(openLink: (url: string) => void): ComponentImplementation {
   };
 }
 
+// The Host can accept a form without changing the revision or remounting its inputs.
+const FormSubmitted = context<() => boolean>(() => false);
+
 const choicePicker: ComponentImplementation = {
   render: (ctx) => {
+    const submitted = FormSubmitted();
     const p = () => ctx.props();
     const options = () => (p().options ?? []) as Array<{ label?: unknown; value: string }>;
     const multiple = () => p().selectionMode === "multiple";
@@ -350,9 +354,10 @@ const choicePicker: ComponentImplementation = {
             {(option) => (
               <Button
                 testID={`${ctx.testID}-option-${option().value}`}
-                accessibilityState={{ selected: chosen().includes(option().value) }}
+                disabled={submitted()}
+                selected={chosen().includes(option().value)}
                 onPress={() => pick(option().value)}
-                class={chosen().includes(option().value) ? "rounded bg-primary px-2 py-1" : "rounded bg-muted px-2 py-1"}
+                class={`rounded px-2 py-1 disabled:opacity-70 ${chosen().includes(option().value) ? "bg-primary" : "bg-muted"}`}
               >
                 <Text class={chosen().includes(option().value) ? "text-xs text-primary-foreground" : `text-xs ${MODEL_TEXT}`}>
                   {text(option().label) ?? ""}
@@ -372,8 +377,10 @@ const form: ComponentImplementation = {
     return (
       <Box ctx={ctx} class="gap-2 rounded border border-border p-3">
         <ModelLine value={() => text(ctx.props().title)} class="text-sm font-semibold" />
-        {ctx.children(() => nodesIn(ctx.props().children))}
-        <Button testID={`${ctx.testID}-submit`} disabled={submitted()} onPress={() => ctx.dispatch("action")} class="self-start rounded bg-primary px-3 py-1">
+        <FormSubmitted.Provider value={submitted}>
+          {ctx.children(() => nodesIn(ctx.props().children))}
+        </FormSubmitted.Provider>
+        <Button testID={`${ctx.testID}-submit`} disabled={submitted()} onPress={() => ctx.dispatch("action")} class="self-start rounded bg-primary px-3 py-1 disabled:opacity-70">
           <Text class="text-sm text-primary-foreground">{text(ctx.props().submitLabel) ?? ""}</Text>
         </Button>
       </Box>
@@ -504,18 +511,20 @@ const audioPlayer: ComponentImplementation = {
 
 const textField: ComponentImplementation = {
   render: (ctx) => {
+    const submitted = FormSubmitted();
     const p = () => ctx.props();
     return (
       <Box ctx={ctx} class="gap-1">
         <Text class={`text-xs ${MUTED_TEXT}`}>{text(p().label) ?? ""}</Text>
         <Input
           testID={`${ctx.testID}-input`}
+          readonly={submitted()}
           value={text(p().value) ?? ""}
           multiline={p().multiline === true}
           placeholder={text(p().placeholder)}
           accessibilityLabel={text(p().label)}
           onChange={({ value }) => ctx.write("value", value)}
-          class="rounded border border-border px-2 py-1 text-sm text-foreground"
+          class={`rounded border border-border px-2 py-1 text-sm text-foreground ${submitted() ? "bg-muted" : ""}`}
         />
       </Box>
     );

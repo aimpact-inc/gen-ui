@@ -3,6 +3,7 @@ import {
   CatalogRegistry,
   GenUiItem,
   GenUiRenderer,
+  type AcceptedAction,
   type ComponentImplementation,
   type ComponentInstance,
   type ItemAppearance,
@@ -39,7 +40,7 @@ const CATALOG_COMPONENTS: ComponentInstance[] = [
   {
     id: "root",
     component: "Column",
-    children: ["flt", "nar_ann", "nar_qtr", "txt", "cal", "tbl", "kv", "mt", "mt_missing", "badge", "st_failed", "st_ready", "prog", "lnk_ok", "lnk_blocked", "choice", "form", "confirm", "upg", "img", "vid", "aud", "tabs", "card", "row", "lst"],
+    children: ["flt", "nar_ann", "nar_qtr", "txt", "cal", "tbl", "kv", "mt", "mt_missing", "badge", "st_failed", "st_ready", "prog", "lnk_ok", "lnk_blocked", "modeForm", "form", "confirm", "upg", "img", "vid", "aud", "tabs", "card", "row", "lst"],
   },
   { id: "flt", component: "FilterBar", filterId: "period", label: "Period", defaultValue: "annual", options: [{ label: "Annual", value: "annual" }, { label: "Quarterly", value: "quarterly" }, { label: "2026", value: "y2026" }] },
   { id: "nar_ann", component: "Narrative", title: "Outlook", text: "Annual revenue rose **12%**.", visibleWhen: { filter: "period", in: ["annual"] } },
@@ -62,8 +63,14 @@ const CATALOG_COMPONENTS: ComponentInstance[] = [
   { id: "prog", component: "Progress", label: "Coverage 40%", fraction: 0.4 },
   { id: "lnk_ok", component: "Link", label: "Allowed source", url: "https://example.org/allowed" },
   { id: "lnk_blocked", component: "Link", label: "Other source", url: "https://example.net/blocked" },
+  { id: "modeForm", component: "Form", children: ["choice"], submitLabel: "Set mode", action: { event: { name: "set_mode" } } },
   { id: "choice", component: "ChoicePicker", label: "Mode", options: [{ label: "Brief", value: "brief" }, { label: "Full", value: "full" }, { label: "41.5%", value: "pct" }], value: { "@path": "/ui/mode" } },
-  { id: "form", component: "Form", title: "Feedback", children: ["note"], submitLabel: "Send", action: { event: { name: "send_feedback" } } },
+  {
+    id: "form", component: "Form", title: "Feedback", children: ["fields"], submitLabel: "Send",
+    action: { event: { name: "send_feedback", context: { frequency: { "@path": "/ui/frequency" }, note: { "@path": "/ui/note" } } } },
+  },
+  { id: "fields", component: "Column", children: ["frequency", "note"] },
+  { id: "frequency", component: "ChoicePicker", label: "Frequency", options: [{ label: "Weekly", value: "weekly" }, { label: "Monthly", value: "monthly" }], value: { "@path": "/ui/frequency" } },
   { id: "note", component: "TextField", label: "Note", value: { "@path": "/ui/note" }, placeholder: "Write a note" },
   { id: "confirm", component: "Confirm", message: "Run the refresh?", confirmLabel: "Run", cancelLabel: "12%", action: { event: { name: "refresh" } } },
   { id: "upg", component: "UpgradeRequired", missingCatalogId: "example.org/other/v2" },
@@ -124,7 +131,7 @@ function read(itemKey: string): ReadResult {
       { bindings: { reading: kit.snapshot }, status: { blk: kit.status }, ui: {} },
     );
   }
-  return surface(itemKey, CATALOG_COMPONENTS, { bindings: {}, status: {}, ui: { mode: "brief", note: "" } });
+  return surface(itemKey, CATALOG_COMPONENTS, { bindings: {}, status: {}, ui: { mode: "brief", frequency: "weekly", note: "" } });
 }
 
 const source: RendererSource = {
@@ -171,6 +178,8 @@ host.on("tokens", () =>
 );
 
 host.on("audio_rev2", () => audioRev.set(2));
+const acceptedActions = signal<readonly AcceptedAction[]>([]);
+host.on("accept_feedback", () => acceptedActions.set([{ sourceComponentId: "form", name: "send_feedback" }]));
 
 const items = params.scene === "kit" ? Object.keys(KIT_ITEMS) : params.scene === "audio" ? ["aud1"] : ["cat"];
 
@@ -178,7 +187,7 @@ mount(() => (
   <View class="flex-1 gap-3 bg-background p-4">
     <Each of={items} key={(itemKey) => itemKey}>
       {(itemKey) => (
-        <GenUiItem renderer={renderer} botId="bot" itemKey={itemKey()} projection={() => ({ rev: itemKey() === "aud1" ? audioRev() : 1, acceptedActions: [] })} appearance={appearance} />
+        <GenUiItem renderer={renderer} botId="bot" itemKey={itemKey()} projection={() => ({ rev: itemKey() === "aud1" ? audioRev() : 1, acceptedActions: acceptedActions() })} appearance={appearance} />
       )}
     </Each>
   </View>
