@@ -3,3 +3,4 @@ node_modules/
 target/
 nsh.lock
 bun.lock
+Cargo.lock

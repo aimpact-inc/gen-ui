@@ -2,7 +2,7 @@
   "name": "gen-ui consumer",
   "id": "io.aimpact.genui.consumer",
   "dependencies": {
-    "gen-ui": { "path": "../.." }
+    "nsh-gen-ui": { "path": "../.." }
   },
   "theme": {
     "cssVars": {

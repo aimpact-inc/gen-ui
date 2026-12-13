@@ -4,36 +4,37 @@ An open-source [A2UI v1.0](https://a2ui.org/) generative UI renderer for [Native
 
 ## Status & Installation
 
-The current release is `v0.1.3`. `@aimpact-inc/gen-ui-host` on npm stays at `0.1.2`: its contents did not change in `v0.1.3`.
+The NSH package is `nsh-gen-ui`, on crates.io and in this repository. Releases up to `v0.1.3` call it `gen-ui`. `@aimpact-inc/gen-ui-host` on npm stays at `0.1.2`: its contents have not changed since.
 
 ### Install
 
-Add `gen-ui` to your NSH app's `nsh.json` `dependencies` by git ref:
+Add `nsh-gen-ui` to your NSH app's `nsh.json` `dependencies` from crates.io, or by git ref:
 
 ```sh
+nsh add nsh-gen-ui
 nsh add github:aimpact-inc/gen-ui --rev <commit>
 ```
 
 ```json
 {
   "dependencies": {
-    "gen-ui": { "github": "aimpact-inc/gen-ui", "rev": "<commit>" }
+    "nsh-gen-ui": { "github": "aimpact-inc/gen-ui", "rev": "<commit>" }
   }
 }
 ```
 
-`nsh add github:aimpact-inc/gen-ui --tag v0.1.3` pins the release. NSH resolves these imports from `gen-ui`'s `nsh.json` `exports`:
+`nsh add github:aimpact-inc/gen-ui --tag v0.2.0` pins the release on GitHub. NSH resolves these imports from `nsh-gen-ui`'s `nsh.json` `exports`:
 
 | Import | Module | Contents |
 | :--- | :--- | :--- |
-| `gen-ui` | `src/index.ts` | `GenUiRenderer`, `GenUiItem`, `CatalogRegistry`, reader state, model text |
-| `gen-ui/standard` | `catalogs/standard/nsh/index.ts` | Standard catalog `aimpact-inc/gen-ui/standard/v1` (`standardCatalog`, block appearances) |
-| `gen-ui/select` | `src/core/select/index.ts` | The `visibleWhen` filter rule (`isVisible`, `collectFilters`, `selectionOf`) |
-| `gen-ui/testkit` | `testkit/catalog-checks.ts` | Catalog checks for a domain catalog's CI (`checkPropNames`, `checkVisibleWhenCopy`) |
-| `gen-ui/testkit/standard` | `testkit/standard.ts` | Typed standard catalog definition for NSH catalog checks |
-| `gen-ui/testkit/render` | `testkit/render-checks.ts` | Render checks for a domain catalog's `nsh test` app |
+| `nsh-gen-ui` | `src/index.ts` | `GenUiRenderer`, `GenUiItem`, `CatalogRegistry`, reader state, model text |
+| `nsh-gen-ui/standard` | `catalogs/standard/nsh/index.ts` | Standard catalog `aimpact-inc/gen-ui/standard/v1` (`standardCatalog`, block appearances) |
+| `nsh-gen-ui/select` | `src/core/select/index.ts` | The `visibleWhen` filter rule (`isVisible`, `collectFilters`, `selectionOf`) |
+| `nsh-gen-ui/testkit` | `testkit/catalog-checks.ts` | Catalog checks for a domain catalog's CI (`checkPropNames`, `checkVisibleWhenCopy`) |
+| `nsh-gen-ui/testkit/standard` | `testkit/standard.ts` | Typed standard catalog definition for NSH catalog checks |
+| `nsh-gen-ui/testkit/render` | `testkit/render-checks.ts` | Render checks for a domain catalog's `nsh test` app |
 
-`gen-ui`'s sources import with `.ts` and `.tsx` extensions, so `nsh check` needs `allowImportingTsExtensions`:
+`nsh-gen-ui`'s sources import with `.ts` and `.tsx` extensions, so `nsh check` needs `allowImportingTsExtensions`:
 
 ```json
 {
@@ -49,8 +50,8 @@ Register the standard catalog, give the renderer a source of committed surfaces,
 
 ```tsx
 import { mount, openUrl } from "nsh";
-import { CatalogRegistry, GenUiItem, GenUiRenderer, type RendererSource } from "gen-ui";
-import { standardBlockAppearance, standardCatalog, standardUpgradeAppearance, type StandardStrings } from "gen-ui/standard";
+import { CatalogRegistry, GenUiItem, GenUiRenderer, type RendererSource } from "nsh-gen-ui";
+import { standardBlockAppearance, standardCatalog, standardUpgradeAppearance, type StandardStrings } from "nsh-gen-ui/standard";
 
 const strings: StandardStrings = { /* the reader-facing strings in your app's language */ };
 // `myHost` stands for your app's client of its Host.
@@ -76,7 +77,7 @@ mount(() => (
 
 Reader state lives in the renderer's `ReaderStateStore`, outside the A2UI surface, and is never sent to the Host. Tab and filter selections are kept per component and revalidated against each new revision. A reader's `/ui` writes (input values) are kept per item and revision: a `GenUiItem` unmounted and mounted again at the same revision, such as a `List` row scrolled out and back, shows them again, and a new revision starts from the Host's `/ui`.
 
-[`tests/consumer/`](tests/consumer/) is a complete app that imports `gen-ui` this way. Its `nsh.json` declares `gen-ui` as a local path dependency (`"path": "../.."`) instead of a GitHub revision, and it exercises the same package imports as the GitHub-revision install. CI builds it from a clean checkout, with no `node_modules`, and renders a standard-catalog surface in `nsh test`.
+[`tests/consumer/`](tests/consumer/) is a complete app that imports `nsh-gen-ui` this way. Its `nsh.json` declares `nsh-gen-ui` as a local path dependency (`"path": "../.."`) instead of a GitHub revision, and it exercises the same package imports as the GitHub-revision install. CI builds it from a clean checkout, with no `node_modules`, and renders a standard-catalog surface in `nsh test`.
 
 ### Optional NSH Design cards
 
@@ -100,7 +101,7 @@ manifest use `setTheme(null)`. The catalog stays registered across these changes
 
 ## A2UI v1.0 Conformance Scope
 
-**`gen-ui` does not claim full A2UI conformance.** Its declared conformance scope is limited strictly to the executed-case record produced by `conformance/run-conformance.mjs` and verified on every CI run by the `conformance` job in `.github/workflows/ci.yml` (gated under `ADR-068 S0 Gates` and published as the `a2ui-conformance-record` artifact).
+**`nsh-gen-ui` does not claim full A2UI conformance.** Its declared conformance scope is limited strictly to the executed-case record produced by `conformance/run-conformance.mjs` and verified on every CI run by the `conformance` job in `.github/workflows/ci.yml` (gated under `ADR-068 S0 Gates` and published as the `a2ui-conformance-record` artifact).
 
 - **Upstream pin:** [`a2ui-project/a2ui@5086aa3`](https://github.com/a2ui-project/a2ui/tree/5086aa3822426e875ad2951a2c8e1a272e01f581) (`5086aa3822426e875ad2951a2c8e1a272e01f581`)
 - **Harness:** `gen-ui-nsh` (native `nsh test` mounting `SurfaceRuntime` + `SurfaceView`)
@@ -124,7 +125,7 @@ Execution breakdown from `executed-case-record.json`:
   - `core/adapter_conformance.yaml#accessibility_attributes_and_implicit_label_override` (bare `accessibility`)
   - `core/accessibility.yaml#test_accessibility_v1_0_legacy_bare_accessibility_dual_read` (bare `accessibility`)
 
-  Because `gen-ui` implements strict A2UI v1.0 with no compatibility fallback, the harness asserts that the raw legacy batches (flat, `{messages}`-wrapped, and nested) are rejected with `VALIDATION_FAILED` before reaching the processor, and verifies native NSH view and accessibility rendering on each fixture's canonical `@`-prefixed twin.
+  Because `nsh-gen-ui` implements strict A2UI v1.0 with no compatibility fallback, the harness asserts that the raw legacy batches (flat, `{messages}`-wrapped, and nested) are rejected with `VALIDATION_FAILED` before reaching the processor, and verifies native NSH view and accessibility rendering on each fixture's canonical `@`-prefixed twin.
 - **0 skipped cases:** `conformance/allowed_skips.yaml` follows upstream's schema (`gen-ui-nsh: []`). Every skip authorization must name literal suite and case names (suite-only and wildcard entries are rejected), and any skip entry or skipped manifest record whose reason does not match one of the five design-skip reasons listed in upstream `conformance/allowed_skips.yaml` fails CI (`conformance/skip-policy.mjs`, verified by negative tests in `tests/conformance/run-conformance-tests.mjs`).
 
 ### Registered Unsupported Checks (Not Skipped Cases)
@@ -196,7 +197,7 @@ const registered = registerCatalog(standardCatalog);
 
 Each committed revision of a `HostSurfaceItem` carries its own initial reader state, the `/ui` a renderer reads: `HostSurfaceItem.create(config, submission, { uiInitial })` for rev 1 and `item.edit({ baseRev, submission, uiInitial })` for each edit. Both admit `uiInitial` with the same check. An edit without `uiInitial` commits a revision with an empty `/ui`, so the previous revision's values never carry over to components that replaced them.
 
-The workflow publishes through npm trusted publishing: npm refuses tokens that bypass 2FA, so the publish job holds no npm token and authenticates with its GitHub OIDC identity. This needs a one-time trusted publisher on npmjs.com (package settings of `@aimpact-inc/gen-ui-host`: GitHub Actions, organization `aimpact-inc`, repository `gen-ui`, workflow `release.yml`, environment `npm-publish`, direct `npm publish` allowed).
+The workflow publishes through npm trusted publishing: npm refuses tokens that bypass 2FA, so the publish job holds no npm token and authenticates with its GitHub OIDC identity. This needs a one-time trusted publisher on npmjs.com (package settings of `@aimpact-inc/gen-ui-host`: GitHub Actions, organization `aimpact-inc`, repository `nsh-gen-ui`, workflow `release.yml`, environment `npm-publish`, direct `npm publish` allowed).
 
 The `nsh.json` `version` is the release version; the workflow has no version input. The repository owner releases in this order:
 

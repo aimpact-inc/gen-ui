@@ -1,7 +1,7 @@
 import { describe, expect, open, test } from "nsh/test";
-import { checkPropNames, type CatalogDocument } from "gen-ui/testkit";
-import { checkMissingValue } from "gen-ui/testkit/render";
-import { standardDefinition } from "gen-ui/testkit/standard";
+import { checkPropNames, type CatalogDocument } from "nsh-gen-ui/testkit";
+import { checkMissingValue } from "nsh-gen-ui/testkit/render";
+import { standardDefinition } from "nsh-gen-ui/testkit/standard";
 
 const labelAs = (catalogId: string, type: string): CatalogDocument => ({
   catalogId,

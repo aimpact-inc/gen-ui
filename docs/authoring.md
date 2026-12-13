@@ -172,8 +172,8 @@ against the installed version. This entry reads the renderer's JSON without
 requiring UI strings or a link handler.
 
 ```ts
-import { checkPropNames } from "gen-ui/testkit";
-import { standardDefinition } from "gen-ui/testkit/standard";
+import { checkPropNames } from "nsh-gen-ui/testkit";
+import { standardDefinition } from "nsh-gen-ui/testkit/standard";
 
 expect(checkPropNames([standardDefinition, domainDefinition])).toEqual([]);
 ```

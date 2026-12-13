@@ -5,6 +5,22 @@ All notable changes to `gen-ui` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-13
+
+`@aimpact-inc/gen-ui-host` is unchanged and stays at `0.1.2` on npm.
+
+### Changed
+
+- **Breaking: the NSH package is now `nsh-gen-ui`.** Another project owns `gen-ui` on
+  crates.io, and NSH requires the crate, the package and its imports to share one name.
+  Rename the `gen-ui` dependency in `nsh.json` to `nsh-gen-ui` and change imports such as
+  `gen-ui/standard` to `nsh-gen-ui/standard`. The repository, the catalog IDs and the npm
+  Host package keep their names.
+
+### Added
+
+- **crates.io:** `nsh add nsh-gen-ui` installs the package.
+
 ## [0.1.3] - 2026-12-13
 
 `@aimpact-inc/gen-ui-host` is unchanged and stays at `0.1.2` on npm.
