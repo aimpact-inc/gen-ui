@@ -167,6 +167,17 @@ byok-sdk desktop app installs none of them.
 | Data as of | `checkDataAsOf` | `exampleBlockFixedDate` |
 | Failed and degraded appearance | `checkBlockAppearance` | `destructiveBlockAppearance`, `destructiveBackgroundAppearance` |
 
+In an NSH test, import the standard document directly to check a domain catalog
+against the installed version. This entry reads the renderer's JSON without
+requiring UI strings or a link handler.
+
+```ts
+import { checkPropNames } from "gen-ui/testkit";
+import { standardDefinition } from "gen-ui/testkit/standard";
+
+expect(checkPropNames([standardDefinition, domainDefinition])).toEqual([]);
+```
+
 The catalog checks (`testkit/catalog-checks.ts`) take parsed JSON and run under node.
 The render checks (`testkit/render-checks.ts`) take the `App` of an `nsh test` run and
 names of what is on screen; run them in light and dark appearance. Each check returns
