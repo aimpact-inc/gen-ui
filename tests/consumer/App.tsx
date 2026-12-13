@@ -1,7 +1,7 @@
 import { mount, signal, Text, View } from "nsh";
-import { CatalogRegistry, GenUiItem, GenUiRenderer, type ComponentInstance, type RendererSource } from "gen-ui";
-import { collectFilters } from "gen-ui/select";
-import { standardBlockAppearance, standardCatalog, standardUpgradeAppearance, type StandardStrings } from "gen-ui/standard";
+import { CatalogRegistry, GenUiItem, GenUiRenderer, type ComponentInstance, type RendererSource } from "nsh-gen-ui";
+import { collectFilters } from "nsh-gen-ui/select";
+import { standardBlockAppearance, standardCatalog, standardUpgradeAppearance, type StandardStrings } from "nsh-gen-ui/standard";
 
 const STRINGS: StandardStrings = {
   noValue: "no value",

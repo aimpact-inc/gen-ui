@@ -3,7 +3,7 @@
  * with the standard-catalog fixture registered. Built with `nsh build --release`; its JS bundle is measured.
  */
 import { mount, View } from "nsh";
-import { CatalogRegistry, GenUiItem, GenUiRenderer, type ReadResult } from "gen-ui";
+import { CatalogRegistry, GenUiItem, GenUiRenderer, type ReadResult } from "nsh-gen-ui";
 import standardCatalogJson from "../../../fixtures/catalogs/standard/catalog.json";
 import { standardFixtureComponents, visibleWhenRule } from "../support/catalogs.tsx";
 
