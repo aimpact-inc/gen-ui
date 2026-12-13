@@ -5,7 +5,25 @@ All notable changes to `gen-ui` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.2] - Unreleased
+## [0.1.3] - 2026-12-13
+
+`@aimpact-inc/gen-ui-host` is unchanged and stays at `0.1.2` on npm.
+
+### Added
+
+- **Host-selected card style:** `standardCatalog` takes an optional `cardClass`, for example
+  `cardVariants()` from `nsh-design`. Without it the standard card looks as before (#58).
+- **Standard definition for catalog checks:** `gen-ui/testkit/standard` exports
+  `standardDefinition`, so an NSH app can run `checkPropNames` against the standard catalog
+  without creating a renderer (#57).
+
+### Fixed
+
+- **Inputs lock once the Host accepts a form.** `ChoicePicker` options become disabled and
+  `TextField` becomes read-only in the accepted form. A pending submission and other forms
+  stay editable (#56).
+
+## [0.1.2] - 2026-12-12
 
 ### Changed
 
