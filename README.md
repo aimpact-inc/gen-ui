@@ -30,6 +30,7 @@ nsh add github:aimpact-inc/gen-ui --rev <commit>
 | `gen-ui/standard` | `catalogs/standard/nsh/index.ts` | Standard catalog `aimpact-inc/gen-ui/standard/v1` (`standardCatalog`, block appearances) |
 | `gen-ui/select` | `src/core/select/index.ts` | The `visibleWhen` filter rule (`isVisible`, `collectFilters`, `selectionOf`) |
 | `gen-ui/testkit` | `testkit/catalog-checks.ts` | Catalog checks for a domain catalog's CI (`checkPropNames`, `checkVisibleWhenCopy`) |
+| `gen-ui/testkit/standard` | `testkit/standard.ts` | Typed standard catalog definition for NSH catalog checks |
 | `gen-ui/testkit/render` | `testkit/render-checks.ts` | Render checks for a domain catalog's `nsh test` app |
 
 `gen-ui`'s sources import with `.ts` and `.tsx` extensions, so `nsh check` needs `allowImportingTsExtensions`:

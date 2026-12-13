@@ -6,6 +6,7 @@
     "gen-ui/standard": "./catalogs/standard/nsh/index.ts",
     "gen-ui/select": "./src/core/select/index.ts",
     "gen-ui/testkit": "./testkit/catalog-checks.ts",
+    "gen-ui/testkit/standard": "./testkit/standard.ts",
     "gen-ui/testkit/render": "./testkit/render-checks.ts"
   }
 }
