@@ -39,6 +39,24 @@ async function tokens(app: App): Promise<Tokens> {
 const diagnostics = (app: App) => app.host.posts().filter((p) => p.name === "diagnostic");
 
 for (const scheme of SCHEMES) {
+  test("switching brand on a mounted Card preserves narrative styling in " + scheme, async () => {
+    const app = await openScene("catalog", scheme, "good", true);
+    const initial = await tokens(app);
+    const surface = () => app.viewStyle("id:a2ui-cat-card")?.backgroundColor;
+    await app.host.send("preset");
+    await app.waitUntil(() => surface() !== initial.muted);
+    const preset = await tokens(app);
+    expect(surface()).toBe(preset.muted);
+    expect(preset.aiNarrativeForeground).toBe(initial.aiNarrativeForeground);
+    expect(preset.foreground).not.toBe(preset.aiNarrativeForeground);
+    for (const selector of MODEL_NUMBERS) expect(app.spanStyle(selector).color).toBe(initial.aiNarrativeForeground);
+    await app.host.send("restore");
+    await app.waitUntil(() => surface() === initial.muted);
+    expect(await tokens(app)).toEqual(initial);
+    expect(app.shows("id:a2ui-cat-card >> text:Inside the card")).toBe(true);
+    expect(diagnostics(app)).toEqual([]);
+  });
+
   for (const useDesign of [false, true]) {
     test("Card keeps its content and host-selected surface in " + scheme + (useDesign ? " with NSH Design" : " by default"), async () => {
       const app = await openScene("catalog", scheme, "good", useDesign);

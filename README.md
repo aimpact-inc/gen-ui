@@ -93,6 +93,11 @@ Omit `cardClass` for the built-in appearance. The host owns this class string. K
 model output and catalog JSON. The renderer keeps the same content, references and test IDs.
 The package has no runtime dependency on NSH Design.
 
+The [test host](tests/catalogs/standard/nsh/App.tsx) switches between its own manifest and an official
+preset at runtime. Keep the narrative colors in a separate token map and
+pass it to `setTheme(designTheme("soft", domainTokens, brand))`. To restore the app
+manifest use `setTheme(null)`. The catalog stays registered across these changes.
+
 ## A2UI v1.0 Conformance Scope
 
 **`gen-ui` does not claim full A2UI conformance.** Its declared conformance scope is limited strictly to the executed-case record produced by `conformance/run-conformance.mjs` and verified on every CI run by the `conformance` job in `.github/workflows/ci.yml` (gated under `ADR-068 S0 Gates` and published as the `a2ui-conformance-record` artifact).

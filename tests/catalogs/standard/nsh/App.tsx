@@ -1,5 +1,7 @@
 import { cardVariants } from "nsh-design";
-import { host, mount, openUrl, signal, token, View } from "nsh";
+import { designTheme } from "nsh-design/themes";
+import { host, mount, openUrl, setTheme, signal, token, View } from "nsh";
+import manifest from "./nsh.json";
 import {
   CatalogRegistry,
   GenUiItem,
@@ -172,6 +174,14 @@ const appearance: ItemAppearance = {
       : standardBlockAppearance(STRINGS)),
   upgradeRequired: standardUpgradeAppearance(STRINGS),
 };
+
+// The host owns appearance. Keep domain colors from the same manifest when
+// replacing an entire NSH theme, without re-registering or rebuilding cards.
+const domainColors = (palette: Record<string, string>) =>
+  Object.fromEntries(Object.entries(palette).filter(([key]) => key.startsWith("ai-narrative")));
+const { light, dark } = manifest.theme.cssVars;
+host.on("preset", () => setTheme(designTheme("soft", { light: domainColors(light), dark: domainColors(dark) })));
+host.on("restore", () => setTheme(null));
 
 host.on("tokens", () =>
   host.post("tokens", {
