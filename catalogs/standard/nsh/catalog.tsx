@@ -17,6 +17,8 @@ import { MODEL_TEXT, MUTED_TEXT, StatusLine, UpgradeNotice, ValueText, type Stan
 
 export interface StandardCatalogOptions {
   readonly strings: StandardStrings;
+  /** Host-owned NSH classes for the card surface. Never read from the model or the wire catalog. */
+  readonly cardClass?: string;
   /**
    * Opens `url` when the reader presses a `Link`, or refuses it. Called synchronously inside the press, so the
    * app's NSH `openUrl` call keeps the user activation. The catalog opens nothing itself: the app owns its
@@ -100,14 +102,16 @@ const list: ComponentImplementation = {
   },
 };
 
-const card: ComponentImplementation = {
-  render: (ctx) => (
-    <Box ctx={ctx} class="gap-2 rounded-lg border border-border bg-background p-3">
-      <ModelLine value={() => text(ctx.props().title)} class="text-sm font-semibold" />
-      {ctx.children(() => nodesIn(ctx.props().child))}
-    </Box>
-  ),
-};
+function card(cardClass = "gap-2 rounded-lg border border-border bg-background p-3"): ComponentImplementation {
+  return {
+    render: (ctx) => (
+      <Box ctx={ctx} class={cardClass}>
+        <ModelLine value={() => text(ctx.props().title)} class="text-sm font-semibold" />
+        {ctx.children(() => nodesIn(ctx.props().child))}
+      </Box>
+    ),
+  };
+}
 
 /** The active tab index is reader state; it is kept while the new revision still has that tab. */
 const tabs: ComponentImplementation = {
@@ -546,7 +550,7 @@ export function standardCatalog(options: StandardCatalogOptions): CatalogImpleme
     components: {
       Column: stack("flex-col"),
       Row: stack("flex-row"),
-      Card: card,
+      Card: card(options.cardClass),
       Tabs: tabs,
       List: list,
       Text: textComponent(),

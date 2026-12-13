@@ -78,6 +78,21 @@ Reader state lives in the renderer's `ReaderStateStore`, outside the A2UI surfac
 
 [`tests/consumer/`](tests/consumer/) is a complete app that imports `gen-ui` this way. Its `nsh.json` declares `gen-ui` as a local path dependency (`"path": "../.."`) instead of a GitHub revision, and it exercises the same package imports as the GitHub-revision install. CI builds it from a clean checkout, with no `node_modules`, and renders a standard-catalog surface in `nsh test`.
 
+### Optional NSH Design cards
+
+An app that already uses [NSH Design](https://github.com/aimpact-inc/nsh-design) can choose the standard `Card` surface when registering its catalog.
+
+```tsx
+import { cardVariants } from "nsh-design";
+
+const cardClass = cardVariants({ size: "sm", variant: "muted" });
+registry.register(standardCatalog({ strings, openLink, cardClass }));
+```
+
+Omit `cardClass` for the built-in appearance. The host owns this class string. Keep it out of
+model output and catalog JSON. The renderer keeps the same content, references and test IDs.
+The package has no runtime dependency on NSH Design.
+
 ## A2UI v1.0 Conformance Scope
 
 **`gen-ui` does not claim full A2UI conformance.** Its declared conformance scope is limited strictly to the executed-case record produced by `conformance/run-conformance.mjs` and verified on every CI run by the `conformance` job in `.github/workflows/ci.yml` (gated under `ADR-068 S0 Gates` and published as the `a2ui-conformance-record` artifact).

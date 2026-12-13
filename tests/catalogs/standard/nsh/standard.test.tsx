@@ -4,6 +4,7 @@ import validCatalog from "../../../../testkit/fixtures/valid.catalog.json";
 
 type Scheme = "light" | "dark";
 interface Tokens {
+  readonly background: string;
   readonly foreground: string;
   readonly muted: string;
   readonly mutedForeground: string;
@@ -14,13 +15,13 @@ const SCHEMES: readonly Scheme[] = ["light", "dark"];
 const NO_VALUE = "no value";
 const dataAsOf = (asOf: string) => `Data as of ${asOf}`;
 
-async function openScene(scene: "catalog" | "kit" | "audio", colorScheme: Scheme, variant = "good"): Promise<App> {
+async function openScene(scene: "catalog" | "kit" | "audio", colorScheme: Scheme, variant = "good", useDesign = false): Promise<App> {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 1000,
     height: 2400,
     colorScheme,
-    host: { params: { scene, variant }, handlers: { tokens: null, diagnostic: null, act: null, retry: null } },
+    host: { params: { scene, variant, useDesign }, handlers: { tokens: null, diagnostic: null, act: null, retry: null } },
   });
   if (scene === "catalog") await app.waitFor("text:List item");
   else if (scene === "audio") await app.waitFor("text:Briefing r1");
@@ -36,6 +37,19 @@ async function tokens(app: App): Promise<Tokens> {
 }
 
 const diagnostics = (app: App) => app.host.posts().filter((p) => p.name === "diagnostic");
+
+for (const scheme of SCHEMES) {
+  for (const useDesign of [false, true]) {
+    test("Card keeps its content and host-selected surface in " + scheme + (useDesign ? " with NSH Design" : " by default"), async () => {
+      const app = await openScene("catalog", scheme, "good", useDesign);
+      const theme = await tokens(app);
+      expect(app.viewStyle("id:a2ui-cat-card")?.backgroundColor).toBe(useDesign ? theme.muted : theme.background);
+      expect(app.shows("id:a2ui-cat-card >> text:Card 7")).toBe(true);
+      expect(app.shows("id:a2ui-cat-card >> text:Inside the card")).toBe(true);
+      expect(diagnostics(app)).toEqual([]);
+    });
+  }
+}
 
 /** One component of each standard type, by component id in the catalog scene. */
 const ONE_OF_EACH: Readonly<Record<string, string>> = {

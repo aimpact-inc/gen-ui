@@ -2,6 +2,9 @@
   "name": "gen-ui standard catalog tests",
   "id": "io.aimpact.genui.standardtests",
   "capabilities": { "host": true, "openUrl": true, "audio": true, "network": { "hosts": ["example.org"] } },
+  "dependencies": {
+    "nsh-design": { "github": "aimpact-inc/nsh-design", "rev": "d101880101cdd421cb104079f30d2410f075bd85" }
+  },
   "theme": {
     "cssVars": {
       "light": {

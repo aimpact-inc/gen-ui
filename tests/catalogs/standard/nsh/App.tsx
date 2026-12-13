@@ -1,3 +1,4 @@
+import { cardVariants } from "nsh-design";
 import { host, mount, openUrl, signal, token, View } from "nsh";
 import {
   CatalogRegistry,
@@ -140,7 +141,7 @@ const source: RendererSource = {
   retryBlock: async (_itemKey, componentId) => host.post("retry", componentId),
 };
 
-const params = host.params as { scene?: string; variant?: string };
+const params = host.params as { scene?: string; variant?: string; useDesign?: boolean };
 const variant = params.variant ?? "good";
 const BLOCKS: Readonly<Record<string, (strings: StandardStrings) => ComponentImplementation>> = {
   good: exampleBlock,
@@ -155,7 +156,11 @@ const registry = new CatalogRegistry();
 const openLink = (url: string): void => {
   if (url.startsWith("https://example.org/")) void openUrl(url);
 };
-registry.register(standardCatalog({ strings: STRINGS, openLink }));
+registry.register(standardCatalog({
+  strings: STRINGS,
+  openLink,
+  ...(params.useDesign ? { cardClass: cardVariants({ variant: "muted", size: "xs" }) } : {}),
+}));
 registry.register(exampleCatalog(BLOCKS[variant]!(STRINGS)));
 const renderer = new GenUiRenderer({ registry, source, profile: true, diagnostics: (d) => host.post("diagnostic", d) });
 
@@ -170,6 +175,7 @@ const appearance: ItemAppearance = {
 
 host.on("tokens", () =>
   host.post("tokens", {
+    background: token("background"),
     foreground: token("foreground"),
     muted: token("muted"),
     mutedForeground: token("muted-foreground"),
