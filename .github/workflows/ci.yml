@@ -473,3 +473,61 @@ jobs:
             fi
           done
           echo "All S0 gates passed on Node, Bun, workerd, A2UI conformance, and hardened nsh test."
+
+  rust-core-wasm-gate:
+    name: Rust Core & WASM Gate (clippy, P0 vectors, Node, Bun, workerd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-p1-wasm-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-wasm/Cargo.toml') }}
+          restore-keys: rust-p1-wasm-
+      - name: Install wasm-bindgen CLI 0.2.130 and binaryen (wasm-opt)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq binaryen
+          WBG_DIR="$RUNNER_TEMP/wasm-bindgen-0.2.130"
+          mkdir -p "$WBG_DIR"
+          curl -fsSLo "$WBG_DIR/wbg.tar.gz" "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz"
+          tar -xzf "$WBG_DIR/wbg.tar.gz" -C "$WBG_DIR"
+          WBG_BIN="$(find "$WBG_DIR" -maxdepth 3 -type f -name wasm-bindgen | head -n 1)"
+          test -x "$WBG_BIN"
+          "$WBG_BIN" --version
+          wasm-opt --version
+          echo "$(dirname "$WBG_BIN")" >> "$GITHUB_PATH"
+      - name: Install JS dependencies and fetch pinned upstreams
+        run: |
+          bun install
+          npm run s0:setup
+      - name: Audit gen-ui-core dependency tree (zero nsh_*, regex, schemars, JS/DOM)
+        run: |
+          TREE="$(cargo tree -p gen-ui-core)"
+          echo "$TREE"
+          if echo "$TREE" | grep -E '(^|[^[:alnum:]_])(nsh[_-]|regex[[:space:]]+v|regex-automata|schemars|wasm-bindgen|web-sys|js-sys)'; then
+            echo "::error::Forbidden dependency entered gen-ui-core dependency tree"
+            exit 1
+          fi
+      - name: Run cargo clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run gen-ui-core native tests and 100% of P0 conformance vectors
+        run: cargo test -p gen-ui-core
+      - name: Verify wasm32-unknown-unknown target compilation
+        run: cargo check --target wasm32-unknown-unknown -p gen-ui-core -p gen-ui-wasm
+      - name: Run P1 WASM gate on Node, Bun, and real workerd
+        run: node tests/p1-wasm-gate/run-wasm-gate.mjs
