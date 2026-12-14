@@ -663,6 +663,10 @@ fn rejected_submit_is_atomic_and_does_not_burn_one_shot_lock() {
         None
     );
 
+    let prepared_before_submit = validator
+        .prepare_batch(&[], ValidationMode::TwoStage, true, None)
+        .expect("empty batch prepares");
+
     // Subsequent valid submit must still succeed and then lock.
     let mut good_values = Map::new();
     good_values.insert("/ui/name".to_owned(), json!("Ada"));
@@ -678,6 +682,12 @@ fn rejected_submit_is_atomic_and_does_not_burn_one_shot_lock() {
             .unwrap(),
         Some(&json!("Ada"))
     );
+
+    // The snapshot from before the submit must not undo it or reopen the lock.
+    let stale = validator
+        .commit_prepared(prepared_before_submit)
+        .unwrap_err();
+    assert_eq!(stale.code, ErrorCode::StaleRevision);
 
     let locked = validator
         .submit("atomic_form", rev, "root", &good_values)

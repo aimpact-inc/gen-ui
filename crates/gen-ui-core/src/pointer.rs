@@ -204,13 +204,17 @@ pub fn parse_pointer(path: &str) -> Result<Vec<String>, CoreError> {
     Ok(segments)
 }
 
-/// Iteratively validates that JSON nesting depth does not exceed `max_depth`.
-pub fn validate_json_depth(
+/// Iteratively validates JSON nesting depth (`<= max_depth`) starting from `start_depth`,
+/// and optionally validates `@path` syntax and forbidden prototype-traversal segments.
+pub fn validate_json_depth_and_paths(
     root: &Value,
+    start_depth: usize,
     max_depth: usize,
     base_pointer: &str,
+    check_binding_paths: bool,
 ) -> Result<(), CoreError> {
-    let mut stack: Vec<(&Value, usize, String)> = vec![(root, 0, base_pointer.to_owned())];
+    let mut stack: Vec<(&Value, usize, String)> =
+        vec![(root, start_depth, base_pointer.to_owned())];
     while let Some((value, depth, ptr)) = stack.pop() {
         if depth > max_depth {
             return Err(CoreError::recursion(
@@ -225,6 +229,24 @@ pub fn validate_json_depth(
                 }
             }
             Value::Object(map) => {
+                if check_binding_paths
+                    && let Some(Value::String(raw)) = map.get("@path")
+                {
+                    if !is_relaxed_data_path(raw) {
+                        return Err(CoreError::validation(
+                            ErrorCode::InvalidPointer,
+                            join_pointer(&ptr, "@path"),
+                            format!("Invalid path syntax: '{raw}'"),
+                        ));
+                    }
+                    if let Some(forbidden) = find_forbidden_data_path_segment(raw) {
+                        return Err(CoreError::validation(
+                            ErrorCode::ForbiddenPathSegment,
+                            join_pointer(&ptr, "@path"),
+                            format!("Forbidden path segment '{forbidden}' in path '{raw}'"),
+                        ));
+                    }
+                }
                 for (k, child) in map.iter().rev() {
                     stack.push((child, depth + 1, join_pointer(&ptr, k)));
                 }
@@ -233,6 +255,15 @@ pub fn validate_json_depth(
         }
     }
     Ok(())
+}
+
+/// Iteratively validates that JSON nesting depth does not exceed `max_depth`.
+pub fn validate_json_depth(
+    root: &Value,
+    max_depth: usize,
+    base_pointer: &str,
+) -> Result<(), CoreError> {
+    validate_json_depth_and_paths(root, 0, max_depth, base_pointer, false)
 }
 
 /// Returns `true` when `path` equals `prefix` (when prefix has no trailing `/`) or is nested under `prefix`.
@@ -288,5 +319,32 @@ mod tests {
         assert!(path_matches_prefix("/ui/email", "/ui"));
         assert!(path_matches_prefix("/ui", "/ui"));
         assert!(!path_matches_prefix("/ui_extra/email", "/ui"));
+    }
+
+    #[test]
+    fn depth_and_paths_enforces_start_depth_and_binding_paths() {
+        use crate::error::ErrorCategory;
+        use serde_json::json;
+
+        let nested = json!({"a": {"b": 1}});
+        assert!(validate_json_depth_and_paths(&nested, 0, 2, "", false).is_ok());
+        let err = validate_json_depth_and_paths(&nested, 1, 2, "/root", false).unwrap_err();
+        assert_eq!(err.category, ErrorCategory::RecursionError);
+        assert_eq!(err.code, ErrorCode::MaxDepthExceeded);
+        assert_eq!(err.pointer, "/root/a/b");
+
+        let bad_escape = json!({"x": {"@path": "/bad/~2"}});
+        assert!(validate_json_depth_and_paths(&bad_escape, 0, 50, "", false).is_ok());
+        let err = validate_json_depth_and_paths(&bad_escape, 0, 50, "", true).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidPointer);
+        assert_eq!(err.pointer, "/x/@path");
+
+        let forbidden = json!({"x": {"@path": "/a/__proto__/b"}});
+        let err = validate_json_depth_and_paths(&forbidden, 0, 50, "", true).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ForbiddenPathSegment);
+        assert_eq!(err.pointer, "/x/@path");
+
+        let ok = json!({"x": {"@path": "relative/ok"}});
+        assert!(validate_json_depth_and_paths(&ok, 0, 50, "", true).is_ok());
     }
 }
