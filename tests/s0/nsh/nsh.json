@@ -1,6 +1,9 @@
 {
   "name": "gen-ui S0 NSH Gates",
   "id": "io.aimpact.genui.s0gates",
+  "capabilities": {
+    "host": true
+  },
   "theme": {
     "cssVars": {
       "theme": {
@@ -28,6 +31,10 @@
         "primary": "#b5532f",
         "primary-foreground": "#ffffff",
         "border": "#e3e0d7",
+        "destructive": "#c4281c",
+        "ai-narrative": "#f3effa",
+        "ai-narrative-foreground": "#3b2f63",
+        "ai-narrative-rule": "#8c7ac2",
         "price-up": "#008932",
         "price-down": "#d70015",
         "grid-cell": "#ffffff",
@@ -50,6 +57,9 @@
     }
   },
   "dependencies": {
+    "nsh-gen-ui": {
+      "path": "../../.."
+    },
     "fin-ui": {
       "github": "aimpact-inc/fin-ui",
       "rev": "cc032ebefcf6c71911ecdde69a236fe6aef0af57"

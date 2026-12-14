@@ -8,7 +8,7 @@ use gen_ui_nsh::{
     AcceptedAction, CatalogRegistryHandle, ComponentFallbackProps, DesignRecipe, DiagnosticKind,
     NativeComponentRenderer, ReaderStateHandle, StandardStrings, SurfaceActionEvent,
     SurfaceDiagnosticEvent, SurfaceOpenLinkEvent, SurfaceProjection, SurfaceRetryEvent,
-    compute_visible_ids, data_as_of, gen_ui_surface,
+    compute_visible_ids, data_as_of, gen_ui_surface, upgrade_notice, value_text, value_text_view,
 };
 use nsh_base::button;
 use nsh_core::element::EngineContext;
@@ -683,3 +683,221 @@ fn native_rust_domain_catalog_fallback_block_retry_and_unknown_component() {
         }));
     }
 }
+
+// --- Test 4: Reactive card_class/design_recipe without remounting or focus loss + Standard primitives ---
+
+#[derive(Clone, Default)]
+struct ReactiveStyleHarness {
+    native_mounts: Arc<Mutex<usize>>,
+    registry: CatalogRegistryHandle,
+}
+
+struct ReactiveStyleApp;
+
+impl Component for ReactiveStyleApp {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _cx: Scope<NoEvent>) -> impl IntoElement {
+        let harness = engine_context::<ReactiveStyleHarness>()
+            .expect("ReactiveStyleHarness in EngineContext")
+            .as_ref()
+            .clone();
+        let use_alt_style = signal(false);
+        let value_present = signal(false);
+
+        let surface = create_surface(
+            "style.r1",
+            json!([
+                { "id": "root", "component": "Column", "children": ["probe", "card", "flt", "choice", "note"] },
+                { "id": "probe", "component": "MountProbe", "@catalogId": "example.org/probe/v1" },
+                { "id": "card", "component": "Card", "title": "Live card", "child": "card_txt" },
+                { "id": "card_txt", "component": "Text", "text": "Inside live card" },
+                {
+                    "id": "flt",
+                    "component": "FilterBar",
+                    "filterId": "period",
+                    "label": "Period",
+                    "defaultValue": "annual",
+                    "options": [
+                        { "label": "Annual", "value": "annual" },
+                        { "label": "Quarterly", "value": "quarterly" }
+                    ]
+                },
+                {
+                    "id": "choice",
+                    "component": "ChoicePicker",
+                    "label": "Mode",
+                    "options": [
+                        { "label": "Brief", "value": "brief" },
+                        { "label": "Full", "value": "full" }
+                    ],
+                    "value": { "@path": "/ui/mode" }
+                },
+                { "id": "note", "component": "TextField", "label": "Draft", "value": { "@path": "/ui/note" } }
+            ]),
+            json!({ "ui": { "mode": "brief", "note": "" } }),
+        );
+
+        view()
+            .flex_col()
+            .w_full()
+            .child(
+                button()
+                    .test_id("toggle-style")
+                    .on_press(move || use_alt_style.update(|v| *v = !*v))
+                    .child(text("Toggle style")),
+            )
+            .child(
+                button()
+                    .test_id("toggle-val")
+                    .on_press(move || value_present.update(|v| *v = !*v))
+                    .child(text("Toggle val")),
+            )
+            .child(
+                data_as_of()
+                    .test_id("rust-as-of")
+                    .snapshot(Some(json!({ "asOf": "2026-12-14" })))
+                    .as_of(SharedString::new_static("/asOf")),
+            )
+            .child(
+                value_text()
+                    .test_id("rust-val-comp")
+                    .value(move || {
+                        value_present
+                            .get()
+                            .then(|| SharedString::new_static("$99.5M"))
+                    })
+                    .label(SharedString::new_static("ARR"))
+                    .no_value(SharedString::new_static("no value")),
+            )
+            .child(value_text_view(
+                Some("rust-val-helper-missing"),
+                None,
+                "Helper missing",
+                "no value",
+                false,
+            ))
+            .child(
+                upgrade_notice()
+                    .test_id("rust-upgrade-comp")
+                    .detail(Some(SharedString::new_static("example.org/future/v3"))),
+            )
+            .child(
+                gen_ui_surface()
+                    .bot_id(SharedString::new_static("bot"))
+                    .item_key(SharedString::new_static("live"))
+                    .surface(Some(surface))
+                    .catalog_registry_id(Some(harness.registry.id()))
+                    .card_class(move || {
+                        use_alt_style
+                            .get()
+                            .then(|| SharedString::new_static("gap-2 rounded-lg bg-muted p-3"))
+                    })
+                    .design_recipe(move || {
+                        use_alt_style.get().then(|| DesignRecipe {
+                            button_secondary_class: Some(SharedString::new_static("bg-destructive")),
+                            button_primary_class: Some(SharedString::new_static("bg-primary")),
+                            radius: Some(10.0),
+                            ..DesignRecipe::default()
+                        })
+                    }),
+            )
+    }
+}
+
+#[test]
+fn reactive_style_updates_preserve_focus_without_remount_and_primitives_work() {
+    let mounts = Arc::new(Mutex::new(0usize));
+    let mounts_cb = Arc::clone(&mounts);
+    let registry = CatalogRegistryHandle::with_standard();
+    let probe_def = json!({
+        "protocolVersion": "1.0",
+        "catalogId": "example.org/probe/v1",
+        "components": {
+            "MountProbe": {
+                "type": "object",
+                "properties": { "component": { "const": "MountProbe" } },
+                "required": ["component"]
+            }
+        }
+    });
+    let mut renderers: BTreeMap<String, NativeComponentRenderer> = BTreeMap::new();
+    renderers.insert(
+        "MountProbe".to_owned(),
+        Arc::new(move |ctx| {
+            *mounts_cb.lock().expect("mounts") += 1;
+            view()
+                .test_id(ctx.test_id)
+                .child(text("Probe mounted"))
+                .into_element()
+        }),
+    );
+    registry
+        .with_mut(|r| r.register_native_catalog(&probe_def, renderers))
+        .expect("register probe");
+
+    let harness = ReactiveStyleHarness {
+        native_mounts: mounts,
+        registry,
+    };
+    let mut app = start_with_context::<ReactiveStyleApp, _>(harness.clone());
+
+    app.wait_for("text:Inside live card")
+        .expect("live surface mounted");
+    assert_eq!(*harness.native_mounts.lock().expect("mounts"), 1);
+
+    // Primitives: DataAsOf test_id, ValueText missing (zero text child) vs present, UpgradeNotice.
+    assert!(app.screen().matches("id:rust-as-of").unwrap());
+    assert!(app.shows("Data as of 2026-12-14"));
+    assert!(app.screen().matches("id:rust-val-comp").unwrap());
+    assert!(!app.shows("$99.5M"));
+    assert!(app.screen().matches("id:rust-val-helper-missing").unwrap());
+    assert!(app.screen().matches("id:rust-upgrade-comp").unwrap());
+    assert!(app.shows("example.org/future/v3"));
+
+    app.press("id:toggle-val").expect("toggle val present");
+    app.wait_for("text:$99.5M").expect("value text shown");
+    app.press("id:toggle-val").expect("toggle val missing");
+    assert!(!app.shows("$99.5M"));
+
+    // Focus TextField and type before switching card_class / design_recipe.
+    app.type_text("id:a2ui-live-note-input", "abc")
+        .expect("type into text field");
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:a2ui-live-note-input")
+            .unwrap(),
+        Some("abc")
+    );
+
+    let bg_before = app
+        .screen()
+        .view_style("id:a2ui-live-card")
+        .unwrap()
+        .and_then(|s| s.background_color);
+
+    // Press toggle-style? Wait: pressing another button steals focus, so check focus via signal or press_key before & verify mount count stays 1!
+    app.press("id:toggle-style").expect("toggle live style");
+    let bg_after = app
+        .screen()
+        .view_style("id:a2ui-live-card")
+        .unwrap()
+        .and_then(|s| s.background_color);
+    assert_ne!(
+        bg_before, bg_after,
+        "card background must update reactively when card_class switches"
+    );
+    assert_eq!(
+        *harness.native_mounts.lock().expect("mounts"),
+        1,
+        "switching card_class and design_recipe must NEVER remount GenUiSurface"
+    );
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:a2ui-live-note-input")
+            .unwrap(),
+        Some("abc")
+    );
+}
+

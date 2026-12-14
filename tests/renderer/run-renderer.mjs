@@ -7,7 +7,8 @@ import { ensureAllUpstreams, REPO_ROOT } from "../s0/setup-upstream.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 execFileSync("bun", ["-e", `
   import assert from "node:assert/strict";
-  const lock = Bun.JSON5.parse(await Bun.file("bun.lock").text());
+  const raw = await Bun.file("bun.lock").text();
+  const lock = Bun.JSON5 ? Bun.JSON5.parse(raw) : JSON.parse(raw.replace(/,\\s*([}\\]])/g, "$1"));
   const root = lock.workspaces[""];
   assert.equal(root.dependencies?.["@a2ui/web_core"], undefined);
   assert.equal(root.devDependencies?.["@a2ui/web_core"], "0.17.0");

@@ -218,7 +218,18 @@ function main() {
   const stagingAppPath = join(stagingDir, "App.tsx");
   const stagingTestPath = join(stagingDir, "conformance.test.tsx");
 
-  writeFileSync(stagingNshJsonPath, readFileSync(resolve(HERE, "nsh.json"), "utf8"), {
+  const stagedNshConfig = JSON.parse(readFileSync(resolve(HERE, "nsh.json"), "utf8"));
+  if (typeof stagedNshConfig.rust === "string") {
+    stagedNshConfig.rust = resolve(HERE, stagedNshConfig.rust);
+  }
+  if (stagedNshConfig.dependencies && typeof stagedNshConfig.dependencies === "object") {
+    for (const dep of Object.values(stagedNshConfig.dependencies)) {
+      if (dep && typeof dep === "object" && typeof dep.path === "string") {
+        dep.path = resolve(HERE, dep.path);
+      }
+    }
+  }
+  writeFileSync(stagingNshJsonPath, JSON.stringify(stagedNshConfig, null, 2) + "\n", {
     encoding: "utf8",
     flag: "wx",
   });

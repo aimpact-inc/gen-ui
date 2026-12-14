@@ -1002,3 +1002,104 @@ export const GENERIC_NUMBER_UNITS: readonly NumberUnitExtension[] = Object.freez
   { token: "K", kind: "scaled", scale: 1e3, letterBoundary: true },
   { token: "k", kind: "scaled", scale: 1e3, letterBoundary: true },
 ]);
+
+// --- Model-text parser (`gen_ui_core::text`) types ------------------------------------------
+
+export const GENUI_EXTENSION_KEY = COM_AIMPACT_GENUI_EXTENSION_KEY;
+
+export type ModelTextFormat = "plain" | TextFormat;
+
+export type TextInline =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "strong" | "emphasis"; readonly content: readonly TextInline[] }
+  | { readonly type: "code"; readonly code: string }
+  | { readonly type: "citation"; readonly componentId: string; readonly index: number };
+
+export interface TextListItem {
+  readonly children: readonly TextBlock[];
+}
+
+export type TextBlock =
+  | { readonly type: "paragraph"; readonly content: readonly TextInline[] }
+  | { readonly type: "heading"; readonly level: 2 | 3 | 4; readonly content: readonly TextInline[] }
+  | {
+      readonly type: "list";
+      readonly ordered: boolean;
+      readonly start?: number;
+      readonly items: readonly TextListItem[];
+    };
+
+export interface TextDocument {
+  readonly blocks: readonly TextBlock[];
+}
+
+export type ParsedText =
+  | { readonly ok: true; readonly document: TextDocument; readonly plainText: string }
+  | {
+      readonly ok: false;
+      readonly code: "text_markup";
+      readonly offset: number;
+      readonly message: string;
+    };
+
+// --- Visibility (`gen_ui_core::visibility`) types -------------------------------------------
+
+export type VisibleWhen = VisibleWhenRule;
+
+export interface SelectFilterSpec {
+  readonly filterId: string;
+  readonly defaultValue: string;
+  readonly values: readonly string[];
+}
+
+export interface SelectComponent {
+  readonly id: string;
+  readonly component: string;
+  readonly visibleWhen?: VisibleWhenRule;
+  readonly [prop: string]: unknown;
+}
+
+// --- Core engine (`gen_ui_core`) WASM wrapper types -----------------------------------------
+
+export interface CoreError {
+  readonly category: string;
+  readonly code: string;
+  readonly pointer: string;
+  readonly message: string;
+  readonly surfaceId?: string;
+}
+
+export type CoreValidationMode = "two_stage" | "single_message_strict";
+
+export type CoreBatchResult =
+  | { readonly ok: true; readonly rev: number }
+  | { readonly ok: false; readonly errors: readonly CoreError[] };
+
+export type CoreActionResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly errors: readonly CoreError[] };
+
+export type CoreSurfaceSummary =
+  | { readonly exists: false }
+  | {
+      readonly exists: true;
+      readonly rev: number;
+      readonly componentCount: number;
+      readonly dataModel: Readonly<Record<string, unknown>>;
+    };
+
+export type CoreDataWriteResult =
+  | { readonly ok: true; readonly path?: string }
+  | { readonly ok: false; readonly errors: readonly CoreError[] };
+
+export type CoreDataReadResult =
+  | { readonly ok: true; readonly present: true; readonly path: string; readonly value: unknown }
+  | { readonly ok: true; readonly present: false; readonly path: string }
+  | { readonly ok: false; readonly errors: readonly CoreError[] };
+
+export interface CoreSurfaceValidatorOptions {
+  readonly catalogs?: readonly CatalogDefinition[];
+  readonly includeStandard?: boolean;
+  readonly policy?: unknown;
+}
+

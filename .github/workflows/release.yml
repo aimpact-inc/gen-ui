@@ -99,6 +99,22 @@ jobs:
             echo "::error::refusing to publish version 0.0.0"
             exit 1
           fi
+          PKG_VERSION="$PKG_VERSION" node -e '
+            const fs = require("node:fs");
+            const { execFileSync } = require("node:child_process");
+            const expected = process.env.PKG_VERSION;
+            const nshPkg = JSON.parse(fs.readFileSync("packages/nsh/package.json", "utf8"));
+            if (nshPkg.version !== expected) {
+              throw new Error(`packages/nsh/package.json version (${nshPkg.version}) != nsh.json (${expected})`);
+            }
+            const meta = JSON.parse(execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], { encoding: "utf8" }));
+            for (const name of ["gen-ui-core", "gen-ui-host", "gen-ui-nsh", "gen-ui-wasm", "nsh-gen-ui"]) {
+              const pkg = meta.packages.find((p) => p.name === name);
+              if (!pkg || pkg.version !== expected) {
+                throw new Error(`Cargo crate ${name} version (${pkg?.version ?? "missing"}) != nsh.json (${expected})`);
+              }
+            }
+          '
           echo "version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
 
       # The owner creates the release tag; a publishing run builds only the commit it names.
@@ -239,8 +255,17 @@ jobs:
           expected="$( (printf '%s\n' LICENSE NOTICE catalogs/standard/catalog.json gen_ui_wasm_bg.wasm host-core.mjs index.mjs package.json workerd.mjs; cd "$stage" && find types -type f) | LC_ALL=C sort)"
           (cd "$stage" && npm pack --json --ignore-scripts --pack-destination "$out") > "$RUNNER_TEMP/pack.json"
           listed="$(node -e '
-            const records = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-            if (!Array.isArray(records) || records.length !== 1) throw new Error("expected one npm pack record");
+            const parsed = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            const records = Array.isArray(parsed)
+              ? parsed
+              : parsed && typeof parsed === "object" && typeof parsed.filename === "string"
+                ? [parsed]
+                : parsed && typeof parsed === "object"
+                  ? Object.values(parsed)
+                  : [];
+            if (records.length !== 1 || !records[0] || typeof records[0].filename !== "string" || !Array.isArray(records[0].files)) {
+              throw new Error("expected one npm pack record");
+            }
             console.log(records[0].filename);
             for (const p of records[0].files.map((f) => f.path).sort()) console.log(p);
           ' "$RUNNER_TEMP/pack.json")"
@@ -301,30 +326,60 @@ jobs:
           }
           JSON
           cat > consumer.ts <<TS
-          import { admitModelSubmission, createNumberComparator, HostSurfaceItem, registerCatalog } from "$PKG_NAME";
+          import {
+            admitModelSubmission,
+            CoreDataModel,
+            createNumberComparator,
+            HostSurfaceItem,
+            isVisible,
+            parseModelText,
+            projectPlainText,
+            ReaderStateStore,
+            registerCatalog,
+            textFormatOf,
+            visibleIds,
+          } from "$PKG_NAME";
           import standardCatalog from "$PKG_NAME/catalogs/standard" with { type: "json" };
           export type Item = HostSurfaceItem;
-          export const api = [admitModelSubmission, createNumberComparator(), HostSurfaceItem.create, registerCatalog] as const;
+          export const api = [
+            admitModelSubmission,
+            CoreDataModel,
+            createNumberComparator(),
+            HostSurfaceItem.create,
+            isVisible,
+            parseModelText,
+            projectPlainText,
+            ReaderStateStore,
+            registerCatalog,
+            textFormatOf,
+            visibleIds,
+          ] as const;
           export const standardCatalogId: string = standardCatalog.catalogId;
           TS
           "$tsc" -p tsconfig.json
           cmp "$GITHUB_WORKSPACE/catalogs/standard/catalog.json" "node_modules/$PKG_NAME/catalogs/standard/catalog.json"
           cat > smoke.mjs <<JS
-          import { registerCatalog } from "$PKG_NAME";
+          import { isVisible, parseModelText, projectPlainText, registerCatalog } from "$PKG_NAME";
           import standardCatalog from "$PKG_NAME/catalogs/standard" with { type: "json" };
           const registered = registerCatalog(standardCatalog);
           if (!registered.ok) throw new Error("standard catalog admission failed: " + JSON.stringify(registered.errors));
           if (registered.catalog.catalogId !== "aimpact-inc/gen-ui/standard/v1") throw new Error("unexpected catalogId " + registered.catalog.catalogId);
+          const parsed = parseModelText("Revenue rose **12%**.", "markdown-subset");
+          if (!parsed.ok || projectPlainText(parsed.document) !== "Revenue rose 12%.") throw new Error("parseModelText smoke failed");
+          if (!isVisible({ filter: "period", in: ["annual"] }, { period: "annual" })) throw new Error("isVisible smoke failed");
           JS
           node smoke.mjs
           cat > workerd-smoke.mjs <<JS
-          import { registerCatalog } from "$PKG_NAME";
+          import { isVisible, parseModelText, projectPlainText, registerCatalog } from "$PKG_NAME";
           import standardCatalog from "$PKG_NAME/catalogs/standard" with { type: "json" };
           export default {
             async test() {
               const registered = registerCatalog(standardCatalog);
               if (!registered.ok) throw new Error("workerd tarball smoke failed: " + JSON.stringify(registered.errors));
               if (registered.catalog.catalogId !== "aimpact-inc/gen-ui/standard/v1") throw new Error("unexpected catalogId " + registered.catalog.catalogId);
+              const parsed = parseModelText("Revenue rose **12%**.", "markdown-subset");
+              if (!parsed.ok || projectPlainText(parsed.document) !== "Revenue rose 12%.") throw new Error("workerd parseModelText smoke failed");
+              if (!isVisible({ filter: "period", in: ["annual"] }, { period: "annual" })) throw new Error("workerd isVisible smoke failed");
             }
           };
           JS

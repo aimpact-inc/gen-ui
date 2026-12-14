@@ -116,7 +116,9 @@ jobs:
   conformance:
     name: A2UI v1.0 Conformance (a2ui@5086aa3)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/conformance/target
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
@@ -128,6 +130,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install Linux libclang for NSH QuickJS test runner
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
       - name: Install Python conformance verifier dependencies
         run: python3 -m pip install --quiet pyyaml jsonschema
       - name: Install pinned NSH CLI v0.9.0 (24aaed6)
@@ -142,8 +149,19 @@ jobs:
           "$NSH_BIN" --version
           echo "NSH_BIN=$NSH_BIN" >> "$GITHUB_ENV"
           echo "$(dirname "$NSH_BIN")" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            conformance/target
+          key: nsh-conformance-linux-v0.9.0-${{ hashFiles('conformance/rust/Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'conformance/nsh.json') }}
+          restore-keys: nsh-conformance-linux-v0.9.0-
       - name: Install dependencies
         run: bun install
+      - name: Run cargo clippy on conformance/rust
+        run: cargo clippy --manifest-path conformance/rust/Cargo.toml --all-targets -- -D warnings
       - name: Run A2UI v1.0 conformance harness and check_executed_cases.py
         id: run-conformance
         run: |
@@ -174,9 +192,17 @@ jobs:
           name: a2ui-conformance-record
           path: ${{ steps.run-conformance.outputs.record_dir }}
           if-no-files-found: error
-      - name: Type check conformance harness (nsh check)
+      - name: Type check conformance harness with 0 nsh warnings (nsh check)
         working-directory: conformance
-        run: nsh check
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/conformance-check.log"
+          nsh check 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$log"
+          if grep -E '^warn' "$log"; then
+            echo "::error::nsh check in conformance printed warnings."
+            exit 1
+          fi
       - name: Run conformance harness and negative skip-reason checks
         env:
           CONFORMANCE_RECORD_DIR: ${{ steps.run-conformance.outputs.record_dir }}
@@ -186,6 +212,8 @@ jobs:
     name: Hardened nsh test (S0 gates, renderer revisions and lifecycle, O2)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/tests/renderer/target
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
@@ -215,19 +243,48 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            tests/s0/nsh/target
             tests/renderer/target
-          key: nsh-linux-v0.9.0-${{ hashFiles('tests/s0/nsh/nsh.json', 'tests/renderer/nsh.json', 'package.json') }}
+          key: nsh-linux-v0.9.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/s0/nsh/nsh.json', 'tests/renderer/nsh.json', 'tests/renderer/o2-app/nsh.json', 'package.json') }}
           restore-keys: nsh-linux-v0.9.0-
       - name: Install dependencies
         run: bun install
       - name: Fetch pinned upstreams (a2ui@5086aa3, bazi@063e941)
         run: npm run s0:setup
+      - name: Type check S0 NSH app with 0 nsh warnings (nsh check)
+        working-directory: tests/s0/nsh
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/s0-nsh-check.log"
+          nsh check 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$log"
+          if grep -E '^warn' "$log"; then
+            echo "::error::nsh check in tests/s0/nsh printed warnings."
+            exit 1
+          fi
       - name: Run hardened nsh test S0 gates
         run: npm run test:s0:nsh
-      - name: Type check the renderer and its tests (nsh check)
+      - name: Type check the renderer and its tests with 0 nsh warnings (nsh check)
         working-directory: tests/renderer
-        run: nsh check
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/renderer-check.log"
+          nsh check 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$log"
+          if grep -E '^warn' "$log"; then
+            echo "::error::nsh check in tests/renderer printed warnings."
+            exit 1
+          fi
+      - name: Type check the O2 app with 0 nsh warnings (nsh check)
+        working-directory: tests/renderer/o2-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/o2-app-check.log"
+          nsh check 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$log"
+          if grep -E '^warn' "$log"; then
+            echo "::error::nsh check in tests/renderer/o2-app printed warnings."
+            exit 1
+          fi
       - name: Run renderer revision and lifecycle tests (prints the O2 rev-swap timing)
         run: npm run test:renderer
       - name: Measure the O2 release bundle (nsh build --release)
@@ -273,13 +330,21 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             tests/catalogs/standard/nsh/target
-          key: nsh-standard-linux-v0.9.0-${{ hashFiles('tests/catalogs/standard/nsh/nsh.json', 'package.json') }}
+          key: nsh-standard-linux-v0.9.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/catalogs/standard/nsh/nsh.json', 'package.json') }}
           restore-keys: nsh-standard-linux-v0.9.0-
       - name: Install dependencies
         run: bun install
-      - name: Type check the standard catalog, test kit and test app (nsh check)
+      - name: Type check the standard catalog, test kit and test app with 0 nsh warnings (nsh check)
         working-directory: tests/catalogs/standard/nsh
-        run: nsh check
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/standard-check.log"
+          nsh check 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$log"
+          if grep -E '^warn' "$log"; then
+            echo "::error::nsh check in tests/catalogs/standard/nsh printed warnings."
+            exit 1
+          fi
       - name: Run catalog checks, selector tests and the nsh test app
         run: npm run test:catalogs:standard
 
@@ -432,8 +497,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            target
             tests/consumer/target
-          key: nsh-consumer-linux-v0.9.0-${{ hashFiles('tests/consumer/nsh.json') }}
+          key: nsh-consumer-linux-v0.9.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-host/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/consumer/nsh.json') }}
           restore-keys: nsh-consumer-linux-v0.9.0-
       # No `bun install`: the consumer resolves nsh-gen-ui through nsh.json "dependencies" and "exports", and inside
       # this checkout also through the root package.json self-reference, which the negative check drops.
@@ -474,10 +540,29 @@ jobs:
         run: |
           source "$RUNNER_TEMP/nsh-run.sh"
           nsh_run "$RUNNER_TEMP/consumer-test.log" test
-      - name: Package the crate at the nsh.json version
+      - name: Package publishable crates at the nsh.json version
+        shell: bash
         run: |
-          test "$(jq -r .version nsh.json)" = "$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "nsh-gen-ui") | .version')"
-          cargo package
+          set -euo pipefail
+          nsh_ver="$(jq -r .version nsh.json)"
+          for crate in gen-ui-core gen-ui-host gen-ui-nsh nsh-gen-ui; do
+            crate_ver="$(cargo metadata --no-deps --format-version 1 | jq -r --arg c "$crate" '.packages[] | select(.name == $c) | .version')"
+            test "$nsh_ver" = "$crate_ver" || { echo "::error::$crate version ($crate_ver) != nsh.json ($nsh_ver)"; exit 1; }
+          done
+          test "$nsh_ver" = "$(jq -r .version packages/nsh/package.json)" || { echo "::error::packages/nsh/package.json version != nsh.json ($nsh_ver)"; exit 1; }
+          cargo package -p gen-ui-core
+          cargo package --workspace --exclude gen-ui-wasm --no-verify
+          cargo package -p gen-ui-host --list
+          cargo package -p gen-ui-nsh --list
+          pkg_list="$(cargo package -p nsh-gen-ui --list)"
+          echo "$pkg_list"
+          for required in packages/nsh/src/index.ts packages/nsh/src/standard.tsx packages/nsh/src/select.ts src/lib.rs nsh.json; do
+            echo "$pkg_list" | grep -qxF "$required" || { echo "::error::nsh-gen-ui package missing $required"; exit 1; }
+          done
+          if echo "$pkg_list" | grep -E '^(src/(index\.ts|core|renderer|reader-state|registry|host)/|src/index\.ts$|catalogs/standard/nsh/|spike/)'; then
+            echo "::error::nsh-gen-ui package contains retired legacy TS files"
+            exit 1
+          fi
       - name: Negative check (a removed nsh.json exports entry fails the consumer)
         working-directory: tests/consumer
         shell: bash
@@ -501,7 +586,7 @@ jobs:
           # such self-reference, so drop it here to make nsh.json exports the only resolver.
           jq 'del(.exports["."])' "$pkg" > ../../package.json
           fail() { echo "::error::$1"; exit 1; }
-          for entry in nsh-gen-ui nsh-gen-ui/standard nsh-gen-ui/select nsh-gen-ui/testkit nsh-gen-ui/testkit/render; do
+          for entry in nsh-gen-ui nsh-gen-ui/standard nsh-gen-ui/select nsh-gen-ui/testkit nsh-gen-ui/testkit/standard nsh-gen-ui/testkit/render; do
             jq --arg e "$entry" 'del(.exports[$e])' "$full" > ../../nsh.json
             nsh_run "$log" check && fail "nsh check passed without exports[\"$entry\"]"
             grep -qF "Cannot find module '$entry'" "$log" || fail "nsh check without exports[\"$entry\"] failed for another reason"
@@ -542,7 +627,7 @@ jobs:
           echo "All S0 gates passed on Node, Bun, workerd, A2UI conformance, and hardened nsh test."
 
   rust-core-wasm-gate:
-    name: Rust Core & WASM Gate (clippy, P0 vectors, Node, Bun, workerd)
+    name: Rust Core & WASM Gate (clippy, workspace tests, P0 vectors, Node, Bun, workerd)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -564,7 +649,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: rust-p1-wasm-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-host/Cargo.toml', 'crates/gen-ui-wasm/Cargo.toml') }}
+          key: rust-p1-wasm-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-host/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'crates/gen-ui-wasm/Cargo.toml') }}
           restore-keys: rust-p1-wasm-
       - name: Install wasm-bindgen CLI 0.2.130 and binaryen (wasm-opt)
         run: |
@@ -582,28 +667,32 @@ jobs:
         run: |
           bun install
           npm run s0:setup
-      - name: Audit gen-ui-core and gen-ui-host dependency trees (zero nsh_*, regex, schemars, JS/DOM)
+      - name: Audit workspace crate dependency trees (zero forbidden deps or nsh-base default features)
         run: |
           check_tree() {
+            local pattern="$1"
+            shift
             echo "=== cargo tree $* ==="
-            TREE="$(cargo tree "$@")"
+            TREE="$(cargo tree -f '{p} [{f}]' "$@")"
             echo "$TREE"
-            if echo "$TREE" | grep -E '(^|[^[:alnum:]_])(nsh[_-]|regex[[:space:]]+v|regex-automata|schemars|wasm-bindgen|web-sys|js-sys)'; then
-              echo "::error::Forbidden dependency entered dependency tree ($*)"
+            if echo "$TREE" | grep -E "$pattern"; then
+              echo "::error::Forbidden dependency or feature entered dependency tree ($*)"
               exit 1
             fi
           }
-          check_tree -p gen-ui-core
-          check_tree -p gen-ui-host
-          check_tree -p gen-ui-host --no-default-features
+          check_tree '(^|[^[:alnum:]_])(nsh[_-]|regex[[:space:]]+v|regex-automata|schemars|wasm-bindgen|web-sys|js-sys)' -p gen-ui-core
+          check_tree '(^|[^[:alnum:]_])(nsh[_-]|regex[[:space:]]+v|regex-automata|schemars|wasm-bindgen|web-sys|js-sys)' -p gen-ui-host
+          check_tree '(^|[^[:alnum:]_])(nsh[_-]|regex[[:space:]]+v|regex-automata|schemars|wasm-bindgen|web-sys|js-sys)' -p gen-ui-host --no-default-features
+          check_tree '(^|[^[:alnum:]_])(nsh[_-]|regex[[:space:]]+v|regex-automata|schemars|web-sys|rquickjs|quickjs)' -p gen-ui-wasm --edges normal
+          check_tree '((^|[^[:alnum:]_-])(ropey|syntect|two-face|vte|imara-diff|ratex|rquickjs|quickjs|nsh-js|nsh-design|fin-ui|dev-ui)|nsh-base v[^ ]+ \[.+\])' -p gen-ui-nsh --edges normal
+          check_tree '((^|[^[:alnum:]_-])(ropey|syntect|two-face|vte|imara-diff|ratex|rquickjs|quickjs|nsh-js|nsh-design|fin-ui|dev-ui)|nsh-base v[^ ]+ \[.+\])' -p nsh-gen-ui --edges normal
       - name: Run cargo clippy across workspace and gen-ui-host without report feature
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy -p gen-ui-host --no-default-features --all-targets -- -D warnings
-      - name: Run gen-ui-core and gen-ui-host native tests (including --no-default-features)
+      - name: Run workspace native tests (including gen-ui-host --no-default-features)
         run: |
-          cargo test -p gen-ui-core
-          cargo test -p gen-ui-host
+          cargo test --workspace
           cargo test -p gen-ui-host --no-default-features
       - name: Verify wasm32-unknown-unknown target compilation
         run: cargo check --target wasm32-unknown-unknown -p gen-ui-core -p gen-ui-host -p gen-ui-wasm
@@ -645,25 +734,36 @@ jobs:
             ~/.cargo/git/db
             target
             tests/nsh-renderer/target
-          key: rust-p2-nsh-v0.9.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'tests/nsh-renderer/nsh.json') }}
+          key: rust-p2-nsh-v0.9.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/nsh-renderer/nsh.json') }}
           restore-keys: rust-p2-nsh-v0.9.0-
-      - name: Audit gen-ui-nsh dependency tree (nsh-base minimal, zero editor/term/QuickJS/nsh-design)
+      - name: Audit gen-ui-nsh and nsh-gen-ui dependency trees (nsh-base minimal, zero editor/term/QuickJS/nsh-design)
         run: |
-          TREE="$(cargo tree -p gen-ui-nsh --edges normal)"
-          echo "$TREE"
-          if echo "$TREE" | grep -E '(^|[^[:alnum:]_-])(ropey|syntect|two-face|vte|imara-diff|ratex|rquickjs|quickjs|nsh-js|nsh-design|fin-ui|dev-ui)'; then
-            echo "::error::Forbidden dependency entered gen-ui-nsh normal dependency tree"
+          for pkg in gen-ui-nsh nsh-gen-ui; do
+            echo "=== cargo tree -p $pkg --edges normal ==="
+            TREE="$(cargo tree -p "$pkg" --edges normal -f '{p} [{f}]')"
+            echo "$TREE"
+            if echo "$TREE" | grep -E '((^|[^[:alnum:]_-])(ropey|syntect|two-face|vte|imara-diff|ratex|rquickjs|quickjs|nsh-js|nsh-design|fin-ui|dev-ui)|nsh-base v[^ ]+ \[.+\])'; then
+              echo "::error::Forbidden dependency or nsh-base feature entered $pkg normal dependency tree"
+              exit 1
+            fi
+          done
+      - name: Run cargo clippy on gen-ui-nsh and nsh-gen-ui
+        run: cargo clippy -p gen-ui-nsh -p nsh-gen-ui --all-targets -- -D warnings
+      - name: Run gen-ui-nsh and nsh-gen-ui pure-Rust unit, headless nsh-testing, and A2UI conformance tests
+        run: cargo test -p gen-ui-nsh -p nsh-gen-ui
+      - name: Verify gen-ui-nsh and nsh-gen-ui wasm32-unknown-unknown compilation
+        run: cargo check --target wasm32-unknown-unknown -p gen-ui-nsh -p nsh-gen-ui
+      - name: Type check packages/nsh and native bindings with 0 nsh warnings (nsh check)
+        working-directory: tests/nsh-renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/nsh-renderer-check.log"
+          nsh check 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$log"
+          if grep -E '^warn' "$log"; then
+            echo "::error::nsh check in tests/nsh-renderer printed warnings."
             exit 1
           fi
-      - name: Run cargo clippy on gen-ui-nsh
-        run: cargo clippy -p gen-ui-nsh --all-targets -- -D warnings
-      - name: Run gen-ui-nsh pure-Rust unit, headless nsh-testing, and A2UI conformance tests
-        run: cargo test -p gen-ui-nsh
-      - name: Verify gen-ui-nsh wasm32-unknown-unknown compilation
-        run: cargo check --target wasm32-unknown-unknown -p gen-ui-nsh
-      - name: Type check packages/nsh and native bindings (nsh check)
-        working-directory: tests/nsh-renderer
-        run: nsh check
       - name: Run hybrid Rust + TSX renderer integration tests (nsh test)
         working-directory: tests/nsh-renderer
         run: nsh test

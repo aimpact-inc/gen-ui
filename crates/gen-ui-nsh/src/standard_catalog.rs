@@ -22,7 +22,7 @@ use nsh_core::{AccessibilityValue, JsonValue, LiveRegion, ResizeMode, prelude::*
 use serde_json::Value;
 
 use crate::model_text::{
-    CITATION_NODE_NAME, parse_model_text, text_format_of, with_citations,
+    CITATION_NODE_NAME, parse_model_text_with_citations, text_format_of,
 };
 use crate::surface::NodeRenderCtx;
 use crate::types::{
@@ -77,14 +77,23 @@ fn tone_accent_color(tone: Option<&str>) -> AdaptiveColor {
     }
 }
 
-fn control_radius(cx: &NodeRenderCtx) -> Points {
-    cx.design
-        .radius
-        .map(px)
-        .unwrap_or_else(|| theme().radius)
+fn control_radius(cx: &NodeRenderCtx) -> impl Fn() -> Points + Clone + 'static {
+    let design = cx.design_recipe_prop();
+    move || {
+        design
+            .with(|d| d.as_ref().and_then(|r| r.radius))
+            .map(px)
+            .unwrap_or_else(|| theme().radius)
+    }
 }
 
-fn apply_accessibility(mut el: View, a11y: &LeafAccessibility, fallback_label: Option<&str>) -> View {
+/// Applies resolved A2UI v1.0 `@accessibility` attributes (`label`, `description`, `live`, `hidden`)
+/// onto any NSH element implementing [`Accessible`].
+pub fn apply_accessibility<E: Accessible>(
+    mut el: E,
+    a11y: &LeafAccessibility,
+    fallback_label: Option<&str>,
+) -> E {
     if let Some(label) = a11y
         .label
         .as_deref()
@@ -162,10 +171,11 @@ fn muted_line(value: &str) -> nsh_core::element::Text {
         .text_color(move || theme().muted_foreground)
 }
 
-/// Renders a value that may be missing: blank when absent, with `accessibilityValue.text`
-/// reading `no_value` (or the string value when present).
-fn value_text(
-    test_id: String,
+/// Pure-Rust helper rendering a value that may be missing: draws blank (zero text child) when
+/// `value` is `None`, with `accessibilityValue.text` reading `no_value` (or the value when present).
+#[must_use]
+pub fn value_text_view(
+    test_id: Option<&str>,
     value: Option<&str>,
     label: &str,
     no_value: &str,
@@ -173,7 +183,6 @@ fn value_text(
 ) -> View {
     let a11y_text: std::sync::Arc<str> = std::sync::Arc::from(value.unwrap_or(no_value));
     let mut slot = view()
-        .test_id(&test_id)
         .min_h(px(16.0))
         .min_w(px(16.0))
         .label(SharedString::from(label.to_owned()))
@@ -183,6 +192,9 @@ fn value_text(
             now: None,
             text: Some(a11y_text),
         }));
+    if let Some(tid) = test_id.filter(|s| !s.is_empty()) {
+        slot = slot.test_id(tid);
+    }
     if let Some(v) = value {
         let txt = text(SharedString::from(v.to_owned())).text_color(model_text_color);
         let txt = if headline {
@@ -195,7 +207,7 @@ fn value_text(
     slot
 }
 
-/// Renders model-written text through `parse_model_text` -> `nsh_base::text_view` `Document`.
+/// Renders model-written text through single-authority `gen_ui_core::text` -> `nsh_base::text_view` `Document`.
 fn render_model_text(
     cx: &NodeRenderCtx,
     prop_name: &str,
@@ -203,8 +215,24 @@ fn render_model_text(
     citations: &[String],
     caption: bool,
 ) -> AnyElement {
-    let format = text_format_of(cx.schema.as_ref(), prop_name);
-    let parsed = match parse_model_text(raw_text, format) {
+    let format = match text_format_of(cx.schema.as_ref(), prop_name) {
+        Ok(fmt) => fmt,
+        Err(msg) => {
+            cx.emit_diagnostic(SurfaceDiagnosticEvent {
+                kind: DiagnosticKind::TextMarkup,
+                surface_id: Some(SharedString::from(cx.surface_id.clone())),
+                component_id: Some(SharedString::from(cx.component_id.clone())),
+                code: Some(SharedString::new_static("TEXT_MARKUP")),
+                message: Some(SharedString::from(msg)),
+                path: None,
+                prop: Some(SharedString::from(prop_name.to_owned())),
+                offset: None,
+                component_type: Some(SharedString::from(cx.component_type.clone())),
+            });
+            return view().into_element();
+        }
+    };
+    let parsed = match parse_model_text_with_citations(raw_text, format, citations) {
         Ok(parsed) => parsed,
         Err(err) => {
             cx.emit_diagnostic(SurfaceDiagnosticEvent {
@@ -221,9 +249,8 @@ fn render_model_text(
             return view().into_element();
         }
     };
-    let doc = with_citations(parsed.document, citations);
     let mut tv = text_view()
-        .document(Some(doc))
+        .document(Some(parsed.document))
         .options(MarkdownOptions {
             html: false,
             links: false,
@@ -322,29 +349,50 @@ fn render_list(cx: &NodeRenderCtx) -> AnyElement {
 }
 
 fn render_card(cx: &NodeRenderCtx) -> AnyElement {
-    let mut el = outer_box(cx, None, None).flex_col().w_full().gap(px(8.0));
-    let card_class = cx
-        .card_class_override
-        .clone()
-        .or_else(|| cx.design.card_class.clone());
-    if let Some(cls) = card_class {
-        // Host-supplied class recipe (for example nsh-design `cardVariants(...)`) owns the card frame.
-        el = el.app_class(Some(cls));
-    } else {
-        let radius = control_radius(cx);
-        el = el
-            .p(px(12.0))
-            .rounded(radius)
-            .border_1()
-            .border_color(move || theme().border)
-            .bg(move || theme().background);
-    }
-    if let Some(recipe_style) = cx.design.card_style.clone() {
-        el = el.inline_style(recipe_style);
-    }
-    if let Some(override_style) = cx.card_style_override.clone() {
-        el = el.inline_style(override_style);
-    }
+    let card_class_prop = cx.card_class_prop();
+    let card_style_prop = cx.card_style_prop();
+    let design_prop = cx.design_recipe_prop();
+    let effective_card_class = move || -> Option<SharedString> {
+        card_class_prop
+            .get()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                design_prop.with(|d| {
+                    d.as_ref()
+                        .and_then(|r| r.card_class.clone())
+                        .filter(|s| !s.is_empty())
+                })
+            })
+    };
+    let has_card_class = effective_card_class;
+    let radius = control_radius(cx);
+
+    // Host-supplied class recipe (for example nsh-design `cardVariants(...)`) owns the card frame
+    // when present; switching reactively between default frame and class recipe never remounts `<Card>`.
+    let mut el = outer_box(cx, None, None)
+        .flex_col()
+        .w_full()
+        .gap(px(8.0))
+        .style_with(move |s| {
+            if has_card_class().is_some() {
+                s
+            } else {
+                let t = theme();
+                s.p(px(12.0))
+                    .rounded(radius())
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.background)
+            }
+        })
+        .app_class(effective_card_class)
+        .state_inline_style(move || {
+            let recipe_style = design_prop
+                .with(|d| d.as_ref().and_then(|r| r.card_style.clone()))
+                .unwrap_or_default();
+            let override_style = card_style_prop.get();
+            recipe_style.then(&override_style)
+        });
     if let Some(title) = str_prop(&cx.props, "title") {
         el = el.child(model_line(title, true, false));
     }
@@ -403,7 +451,7 @@ fn render_tabs(cx: &NodeRenderCtx) -> AnyElement {
                 .on_press(move || {
                     cx_press.write_reader_value(Value::from(idx as u64));
                 })
-                .rounded(radius)
+                .rounded(radius.clone())
                 .px(px(8.0))
                 .py(px(4.0))
                 .bg(move || {
@@ -484,19 +532,27 @@ fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
     inner = inner.child(render_model_text(cx, "text", body, &citations, false));
 
     let radius = control_radius(cx);
-    let mut el = outer_box(cx, None, None)
+    let design_cls = cx.design_recipe_prop();
+    let design_st = cx.design_recipe_prop();
+    let el = outer_box(cx, None, None)
         .flex_row()
         .w_full()
         .gap(px(8.0))
         .p(px(12.0))
         .rounded(radius)
-        .bg(narrative_bg_color);
-    if let Some(cls) = cx.design.callout_class.clone() {
-        el = el.app_class(Some(cls));
-    }
-    if let Some(st) = cx.design.callout_style.clone() {
-        el = el.inline_style(st);
-    }
+        .bg(narrative_bg_color)
+        .app_class(move || {
+            design_cls.with(|d| {
+                d.as_ref()
+                    .and_then(|r| r.callout_class.clone())
+                    .filter(|s| !s.is_empty())
+            })
+        })
+        .state_inline_style(move || {
+            design_st
+                .with(|d| d.as_ref().and_then(|r| r.callout_style.clone()))
+                .unwrap_or_default()
+        });
     el.child(
         view()
             .w(px(2.0))
@@ -581,8 +637,8 @@ fn render_table(cx: &NodeRenderCtx) -> AnyElement {
                 cell.items_start()
             };
             let cell_tid = format!("{}-cell-{row_idx}-{col_idx}", cx.test_id);
-            line = line.child(cell.child(value_text(
-                cell_tid,
+            line = line.child(cell.child(value_text_view(
+                Some(&cell_tid),
                 val,
                 col_label,
                 &cx.strings.no_value,
@@ -610,14 +666,15 @@ fn render_key_value(cx: &NodeRenderCtx) -> AnyElement {
     for (idx, entry) in entries.iter().enumerate() {
         let label = entry.get("label").and_then(Value::as_str).unwrap_or("");
         let val = entry.get("valueText").and_then(Value::as_str);
+        let value_tid = format!("{}-value-{idx}", cx.test_id);
         let row = view()
             .flex_row()
             .w_full()
             .justify_between()
             .gap(px(8.0))
             .child(model_line(label, false, true))
-            .child(value_text(
-                format!("{}-value-{idx}", cx.test_id),
+            .child(value_text_view(
+                Some(&value_tid),
                 val,
                 label,
                 &cx.strings.no_value,
@@ -634,6 +691,7 @@ fn render_metric_tile(cx: &NodeRenderCtx) -> AnyElement {
     let caption = str_prop(&cx.props, "caption");
     let tone = str_prop(&cx.props, "tone");
     let radius = control_radius(cx);
+    let value_tid = format!("{}-value", cx.test_id);
 
     let mut el = outer_box(cx, None, None)
         .flex_col()
@@ -647,8 +705,8 @@ fn render_metric_tile(cx: &NodeRenderCtx) -> AnyElement {
             false,
             true,
         ))
-        .child(value_text(
-            format!("{}-value", cx.test_id),
+        .child(value_text_view(
+            Some(&value_tid),
             val,
             label,
             &cx.strings.no_value,
@@ -664,26 +722,34 @@ fn render_badge(cx: &NodeRenderCtx) -> AnyElement {
     let label = str_prop(&cx.props, "label").unwrap_or("");
     let tone = str_prop(&cx.props, "tone");
     let radius = control_radius(cx);
-    let mut el = outer_box(cx, None, None)
+    let design_cls = cx.design_recipe_prop();
+    let design_st = cx.design_recipe_prop();
+    outer_box(cx, None, None)
         .flex_row()
         .self_start()
         .px(px(8.0))
         .py(px(2.0))
         .rounded(radius)
         .border_1()
-        .border_color(move || theme().border);
-    if let Some(cls) = cx.design.badge_class.clone() {
-        el = el.app_class(Some(cls));
-    }
-    if let Some(st) = cx.design.badge_style.clone() {
-        el = el.inline_style(st);
-    }
-    el.child(model_line(
-        &format!("{} {label}", tone_symbol(tone)),
-        false,
-        true,
-    ))
-    .into_element()
+        .border_color(move || theme().border)
+        .app_class(move || {
+            design_cls.with(|d| {
+                d.as_ref()
+                    .and_then(|r| r.badge_class.clone())
+                    .filter(|s| !s.is_empty())
+            })
+        })
+        .state_inline_style(move || {
+            design_st
+                .with(|d| d.as_ref().and_then(|r| r.badge_style.clone()))
+                .unwrap_or_default()
+        })
+        .child(model_line(
+            &format!("{} {label}", tone_symbol(tone)),
+            false,
+            true,
+        ))
+        .into_element()
 }
 
 fn render_status(cx: &NodeRenderCtx) -> AnyElement {
@@ -706,21 +772,29 @@ fn render_progress(cx: &NodeRenderCtx) -> AnyElement {
         .unwrap_or(0.0)
         .clamp(0.0, 1.0) as f32;
     let label = str_prop(&cx.props, "label");
-    let mut bar = progress()
+    let design_track = cx.design_recipe_prop();
+    let design_ind = cx.design_recipe_prop();
+    let bar = progress()
         .value(fraction * 100.0)
-        .accessibility_label(label.map(|l| SharedString::from(l.to_owned())));
-    if let Some(cls) = cx.design.progress_track_class.clone() {
-        bar = bar.track_class(Some(cls));
-    } else {
-        bar = bar.track_class(Some(SharedString::new_static("h-2 rounded bg-muted")));
-    }
-    if let Some(cls) = cx.design.progress_indicator_class.clone() {
-        bar = bar.indicator_class(Some(cls));
-    } else {
-        bar = bar.indicator_class(Some(SharedString::new_static(
-            "h-2 rounded bg-primary",
-        )));
-    }
+        .accessibility_label(label.map(|l| SharedString::from(l.to_owned())))
+        .track_class(move || {
+            design_track
+                .with(|d| {
+                    d.as_ref()
+                        .and_then(|r| r.progress_track_class.clone())
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| Some(SharedString::new_static("h-2 rounded bg-muted")))
+        })
+        .indicator_class(move || {
+            design_ind
+                .with(|d| {
+                    d.as_ref()
+                        .and_then(|r| r.progress_indicator_class.clone())
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| Some(SharedString::new_static("h-2 rounded bg-primary")))
+        });
 
     let mut el = outer_box(cx, None, None).flex_col().w_full().gap(px(4.0)).child(bar);
     if let Some(l) = label {
@@ -797,8 +871,12 @@ fn render_choice_picker(cx: &NodeRenderCtx) -> AnyElement {
 
         let is_selected_bg = is_selected.clone();
         let is_selected_fg = is_selected.clone();
+        let is_selected_cls = is_selected.clone();
+        let is_selected_st = is_selected.clone();
         let locked_btn = cx.form_locked.clone();
         let locked_opacity = cx.form_locked.clone();
+        let design_cls = cx.design_recipe_prop();
+        let design_st = cx.design_recipe_prop();
 
         let cx_press = cx.clone();
         let bind_press = binding.clone();
@@ -806,7 +884,7 @@ fn render_choice_picker(cx: &NodeRenderCtx) -> AnyElement {
         let order_press = Rc::clone(&option_order);
 
         let btn_tid = format!("{}-option-{opt_value}", cx.test_id);
-        let mut btn = button()
+        let btn = button()
             .test_id(&btn_tid)
             .disabled(move || locked_btn())
             .selected(is_selected)
@@ -835,7 +913,7 @@ fn render_choice_picker(cx: &NodeRenderCtx) -> AnyElement {
                 let arr = Value::Array(current.into_iter().map(Value::String).collect());
                 let _ = cx_press.write_binding_value(b, arr);
             })
-            .rounded(radius)
+            .rounded(radius.clone())
             .px(px(8.0))
             .py(px(4.0))
             .bg(move || {
@@ -846,6 +924,39 @@ fn render_choice_picker(cx: &NodeRenderCtx) -> AnyElement {
                 }
             })
             .opacity(move || if locked_opacity() { 0.7_f32 } else { 1.0_f32 })
+            .app_class(move || {
+                let selected = is_selected_cls();
+                design_cls.with(|d| {
+                    let r = d.as_ref()?;
+                    if selected {
+                        r.button_primary_class
+                            .clone()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                r.button_secondary_class
+                                    .clone()
+                                    .filter(|s| !s.is_empty())
+                            })
+                    } else {
+                        r.button_secondary_class.clone().filter(|s| !s.is_empty())
+                    }
+                })
+            })
+            .state_inline_style(move || {
+                let selected = is_selected_st();
+                design_st
+                    .with(|d| {
+                        let r = d.as_ref()?;
+                        if selected {
+                            r.button_primary_style
+                                .clone()
+                                .or_else(|| r.button_secondary_style.clone())
+                        } else {
+                            r.button_secondary_style.clone()
+                        }
+                    })
+                    .unwrap_or_default()
+            })
             .child(
                 text(SharedString::from(opt_label))
                     .text_xs()
@@ -857,9 +968,6 @@ fn render_choice_picker(cx: &NodeRenderCtx) -> AnyElement {
                         }
                     }),
             );
-        if let Some(st) = cx.design.button_secondary_style.clone() {
-            btn = btn.inline_style(st);
-        }
         row = row.child(btn);
     }
 
@@ -897,10 +1005,12 @@ fn render_text_field(cx: &NodeRenderCtx) -> AnyElement {
     let locked_ro = cx.form_locked.clone();
     let locked_bg = cx.form_locked.clone();
     let radius = control_radius(cx);
+    let design_cls = cx.design_recipe_prop();
+    let design_st = cx.design_recipe_prop();
 
     let mut field = input()
         .test_id(&format!("{}-input", cx.test_id))
-        .label(SharedString::from(label.to_owned()))
+        .role(AccessibilityRole::Textbox)
         .multiline(multiline)
         .readonly(move || locked_ro())
         .value(move || {
@@ -933,21 +1043,73 @@ fn render_text_field(cx: &NodeRenderCtx) -> AnyElement {
             } else {
                 theme().background
             }
+        })
+        .app_class(move || {
+            design_cls.with(|d| {
+                d.as_ref()
+                    .and_then(|r| r.input_class.clone())
+                    .filter(|s| !s.is_empty())
+            })
+        })
+        .state_inline_style(move || {
+            design_st
+                .with(|d| d.as_ref().and_then(|r| r.input_style.clone()))
+                .unwrap_or_default()
         });
     if let Some(ph) = placeholder {
         field = field.placeholder(ph);
     }
-    if let Some(cls) = cx.design.input_class.clone() {
-        field = field.app_class(Some(cls));
-    }
-    if let Some(st) = cx.design.input_style.clone() {
-        field = field.inline_style(st);
-    }
 
-    outer_box(cx, None, None)
+    let mut wrapper = view()
+        .test_id(&cx.test_id)
         .flex_col()
         .w_full()
-        .gap(px(4.0))
+        .gap(px(4.0));
+
+    if cx.has_dynamic_accessibility() {
+        let fallback_label = SharedString::from(label.to_owned());
+        let cx_lbl = cx.clone();
+        let cx_desc = cx.clone();
+        let cx_live = cx.clone();
+        let cx_hid_field = cx.clone();
+        let cx_hid_wrap = cx.clone();
+        field = field
+            .optional_label(move || {
+                cx_lbl
+                    .resolve_accessibility_reactive()
+                    .label
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| (!fallback_label.is_empty()).then(|| fallback_label.clone()))
+            })
+            .optional_accessibility_description(move || {
+                cx_desc
+                    .resolve_accessibility_reactive()
+                    .description
+                    .filter(|s| !s.is_empty())
+            })
+            .accessibility_live_region(move || {
+                match cx_live
+                    .resolve_accessibility_reactive()
+                    .live_region
+                    .as_deref()
+                {
+                    Some("polite") => LiveRegion::Polite,
+                    Some("assertive") => LiveRegion::Assertive,
+                    _ => LiveRegion::None,
+                }
+            })
+            .accessibility_elements_hidden(move || cx_hid_field.resolve_accessibility_reactive().hidden);
+        wrapper = wrapper.accessibility_elements_hidden(move || {
+            cx_hid_wrap.resolve_accessibility_reactive().hidden
+        });
+    } else {
+        field = apply_accessibility(field, &cx.accessibility, Some(label));
+        if cx.accessibility.hidden {
+            wrapper = wrapper.accessibility_elements_hidden(true);
+        }
+    }
+
+    wrapper
         .child(muted_line(label))
         .child(field)
         .into_element()
@@ -963,20 +1125,28 @@ fn render_form(cx: &NodeRenderCtx) -> AnyElement {
     let child_cx = cx.with_form_locked(Rc::clone(&form_locked));
 
     let radius = control_radius(cx);
+    let design_form_cls = cx.design_recipe_prop();
+    let design_form_st = cx.design_recipe_prop();
     let mut el = outer_box(cx, None, None)
         .flex_col()
         .w_full()
         .gap(px(8.0))
         .p(px(12.0))
-        .rounded(radius)
+        .rounded(radius.clone())
         .border_1()
-        .border_color(move || theme().border);
-    if let Some(cls) = cx.design.form_class.clone() {
-        el = el.app_class(Some(cls));
-    }
-    if let Some(st) = cx.design.form_style.clone() {
-        el = el.inline_style(st);
-    }
+        .border_color(move || theme().border)
+        .app_class(move || {
+            design_form_cls.with(|d| {
+                d.as_ref()
+                    .and_then(|r| r.form_class.clone())
+                    .filter(|s| !s.is_empty())
+            })
+        })
+        .state_inline_style(move || {
+            design_form_st
+                .with(|d| d.as_ref().and_then(|r| r.form_style.clone()))
+                .unwrap_or_default()
+        });
     if let Some(t) = title {
         el = el.child(model_line(t, true, false));
     }
@@ -989,7 +1159,9 @@ fn render_form(cx: &NodeRenderCtx) -> AnyElement {
     let locked_btn = Rc::clone(&form_locked);
     let locked_op = Rc::clone(&form_locked);
     let cx_submit = cx.clone();
-    let mut submit_btn = button()
+    let design_btn_cls = cx.design_recipe_prop();
+    let design_btn_st = cx.design_recipe_prop();
+    let submit_btn = button()
         .test_id(&format!("{}-submit", cx.test_id))
         .disabled(move || locked_btn())
         .on_press(move || {
@@ -1001,17 +1173,23 @@ fn render_form(cx: &NodeRenderCtx) -> AnyElement {
         .py(px(6.0))
         .bg(move || theme().primary)
         .opacity(move || if locked_op() { 0.7_f32 } else { 1.0_f32 })
+        .app_class(move || {
+            design_btn_cls.with(|d| {
+                d.as_ref()
+                    .and_then(|r| r.button_primary_class.clone())
+                    .filter(|s| !s.is_empty())
+            })
+        })
+        .state_inline_style(move || {
+            design_btn_st
+                .with(|d| d.as_ref().and_then(|r| r.button_primary_style.clone()))
+                .unwrap_or_default()
+        })
         .child(
             text(SharedString::from(submit_label.to_owned()))
                 .text_sm()
                 .text_color(move || theme().primary_foreground),
         );
-    if let Some(cls) = cx.design.button_primary_class.clone() {
-        submit_btn = submit_btn.app_class(Some(cls));
-    }
-    if let Some(st) = cx.design.button_primary_style.clone() {
-        submit_btn = submit_btn.inline_style(st);
-    }
 
     el.child(submit_btn).into_element()
 }
@@ -1041,46 +1219,62 @@ fn render_confirm(cx: &NodeRenderCtx) -> AnyElement {
             let cx_confirm = cx.clone();
             let cx_cancel = cx.clone();
             let radius = control_radius(cx);
+            let design_pri_cls = cx.design_recipe_prop();
+            let design_pri_st = cx.design_recipe_prop();
+            let design_sec_cls = cx.design_recipe_prop();
+            let design_sec_st = cx.design_recipe_prop();
 
-            let mut confirm_btn = button()
+            let confirm_btn = button()
                 .test_id(&format!("{}-confirm", cx.test_id))
                 .disabled(move || cx_sent1.is_component_locked(&comp_id1))
                 .on_press(move || {
                     cx_confirm.dispatch_component_action("action");
                 })
-                .rounded(radius)
+                .rounded(radius.clone())
                 .px(px(12.0))
                 .py(px(6.0))
                 .bg(move || theme().primary)
+                .app_class(move || {
+                    design_pri_cls.with(|d| {
+                        d.as_ref()
+                            .and_then(|r| r.button_primary_class.clone())
+                            .filter(|s| !s.is_empty())
+                    })
+                })
+                .state_inline_style(move || {
+                    design_pri_st
+                        .with(|d| d.as_ref().and_then(|r| r.button_primary_style.clone()))
+                        .unwrap_or_default()
+                })
                 .child(
                     text(SharedString::from(confirm_label.to_owned()))
                         .text_sm()
                         .text_color(move || theme().primary_foreground),
                 );
-            if let Some(cls) = cx.design.button_primary_class.clone() {
-                confirm_btn = confirm_btn.app_class(Some(cls));
-            }
-            if let Some(st) = cx.design.button_primary_style.clone() {
-                confirm_btn = confirm_btn.inline_style(st);
-            }
 
-            let mut cancel_btn = button()
+            let cancel_btn = button()
                 .test_id(&format!("{}-cancel", cx.test_id))
                 .disabled(move || cx_sent2.is_component_locked(&comp_id2))
                 .on_press(move || {
                     cx_cancel.write_reader_value(Value::String("cancelled".to_owned()));
                 })
-                .rounded(radius)
+                .rounded(radius.clone())
                 .px(px(12.0))
                 .py(px(6.0))
                 .bg(move || theme().muted)
+                .app_class(move || {
+                    design_sec_cls.with(|d| {
+                        d.as_ref()
+                            .and_then(|r| r.button_secondary_class.clone())
+                            .filter(|s| !s.is_empty())
+                    })
+                })
+                .state_inline_style(move || {
+                    design_sec_st
+                        .with(|d| d.as_ref().and_then(|r| r.button_secondary_style.clone()))
+                        .unwrap_or_default()
+                })
                 .child(model_line(cancel_label, false, false));
-            if let Some(cls) = cx.design.button_secondary_class.clone() {
-                cancel_btn = cancel_btn.app_class(Some(cls));
-            }
-            if let Some(st) = cx.design.button_secondary_style.clone() {
-                cancel_btn = cancel_btn.inline_style(st);
-            }
 
             let mut el = outer_box(cx, None, None)
                 .flex_col()
@@ -1143,11 +1337,17 @@ fn render_filter_bar(cx: &NodeRenderCtx) -> AnyElement {
         let sel1 = selected_value.clone();
         let sel2 = selected_value.clone();
         let sel3 = selected_value.clone();
+        let sel_cls = selected_value.clone();
+        let sel_st = selected_value.clone();
         let v1 = opt_value.clone();
         let v2 = opt_value.clone();
         let v3 = opt_value.clone();
+        let v_cls = opt_value.clone();
+        let v_st = opt_value.clone();
         let v_press = opt_value.clone();
         let cx_press = cx.clone();
+        let design_cls = cx.design_recipe_prop();
+        let design_st = cx.design_recipe_prop();
         let btn_tid = format!("{}-option-{opt_value}", cx.test_id);
         el = el.child(
             button()
@@ -1156,7 +1356,7 @@ fn render_filter_bar(cx: &NodeRenderCtx) -> AnyElement {
                 .on_press(move || {
                     cx_press.write_reader_value(Value::String(v_press.clone()));
                 })
-                .rounded(radius)
+                .rounded(radius.clone())
                 .px(px(8.0))
                 .py(px(4.0))
                 .bg(move || {
@@ -1165,6 +1365,39 @@ fn render_filter_bar(cx: &NodeRenderCtx) -> AnyElement {
                     } else {
                         theme().muted
                     }
+                })
+                .app_class(move || {
+                    let selected = sel_cls().as_deref() == Some(v_cls.as_str());
+                    design_cls.with(|d| {
+                        let r = d.as_ref()?;
+                        if selected {
+                            r.button_primary_class
+                                .clone()
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| {
+                                    r.button_secondary_class
+                                        .clone()
+                                        .filter(|s| !s.is_empty())
+                                })
+                        } else {
+                            r.button_secondary_class.clone().filter(|s| !s.is_empty())
+                        }
+                    })
+                })
+                .state_inline_style(move || {
+                    let selected = sel_st().as_deref() == Some(v_st.as_str());
+                    design_st
+                        .with(|d| {
+                            let r = d.as_ref()?;
+                            if selected {
+                                r.button_primary_style
+                                    .clone()
+                                    .or_else(|| r.button_secondary_style.clone())
+                            } else {
+                                r.button_secondary_style.clone()
+                            }
+                        })
+                        .unwrap_or_default()
                 })
                 .child(
                     text(SharedString::from(opt_label))
@@ -1187,7 +1420,7 @@ fn render_upgrade_required(cx: &NodeRenderCtx) -> AnyElement {
     let detail = str_prop(&cx.props, "missingCatalogId")
         .or_else(|| str_prop(&cx.props, "missingComponent"));
     outer_box(cx, None, None)
-        .child(upgrade_notice(&cx.strings, detail, None))
+        .child(upgrade_notice_view(&cx.strings, detail, None))
         .into_element()
 }
 
@@ -1266,10 +1499,10 @@ fn render_audio_player(cx: &NodeRenderCtx) -> AnyElement {
     el.into_element()
 }
 
-/// Renders the standard `UpgradeRequired` notice box (for both inline `UpgradeRequired`
-/// components and item-level `upgrade_required` fallback).
+/// Pure-Rust helper rendering the standard `UpgradeRequired` notice box (for both inline
+/// `UpgradeRequired` components and item-level `upgrade_required` fallback).
 #[must_use]
-pub fn upgrade_notice(
+pub fn upgrade_notice_view(
     strings: &StandardStrings,
     detail: Option<&str>,
     test_id: Option<&str>,
@@ -1287,7 +1520,7 @@ pub fn upgrade_notice(
                 .text_sm()
                 .text_color(move || theme().muted_foreground),
         );
-    if let Some(tid) = test_id {
+    if let Some(tid) = test_id.filter(|s| !s.is_empty()) {
         el = el.test_id(tid);
     }
     if let Some(d) = detail.filter(|s| !s.is_empty()) {
@@ -1367,6 +1600,9 @@ pub struct DataAsOfProps {
     pub as_of: Prop<SharedString>,
     /// Optional localized strings (defaults to `"Data as of {asOf}"`).
     pub strings: Prop<Option<StandardStrings>>,
+    /// Optional test ID on the rendered caption text.
+    #[prop(rename = "testID")]
+    pub test_id: Prop<Option<SharedString>>,
 }
 
 /// Displays `"Data as of <date>"` from a Host-bound snapshot at its declared `asOf` pointer.
@@ -1375,6 +1611,7 @@ pub fn DataAsOf(props: DataAsOfProps, _cx: Scope<NoEvent>) -> impl IntoElement {
     let snap = props.snapshot;
     let ptr = props.as_of;
     let strings = props.strings;
+    let test_id = props.test_id;
     dynamic(move || {
         let Some(val) = snap.get() else {
             return view().into_element();
@@ -1384,6 +1621,100 @@ pub fn DataAsOf(props: DataAsOfProps, _cx: Scope<NoEvent>) -> impl IntoElement {
             return view().into_element();
         };
         let st = strings.get().unwrap_or_default();
-        muted_line(&st.format_data_as_of(&as_of)).into_element()
+        let mut line = muted_line(&st.format_data_as_of(&as_of));
+        if let Some(tid) = test_id.get().filter(|s| !s.is_empty()) {
+            line = line.test_id(tid.as_str());
+        }
+        line.into_element()
+    })
+}
+
+/// Props for the exported [`ValueText`] NSH component.
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct ValueTextProps {
+    /// Value text to show, or `None` when missing (draws blank with zero text child).
+    pub value: Prop<Option<SharedString>>,
+    /// Accessibility label describing the value.
+    #[prop(default)]
+    pub label: Prop<SharedString>,
+    /// What screen readers hear when `value` is `None`.
+    #[prop(default = SharedString::new_static("no value"))]
+    pub no_value: Prop<SharedString>,
+    /// Optional Tailwind classes applied to the inner value text (defaults to `text-sm` + `ai-narrative-foreground`).
+    pub class: Prop<Option<SharedString>>,
+    /// Optional test ID on the outer accessibility view.
+    #[prop(rename = "testID")]
+    pub test_id: Prop<Option<SharedString>>,
+}
+
+/// Renders a value that may be missing: draws blank with zero text child when `value` is `None`,
+/// while screen readers hear `no_value` via `accessibilityValue.text`.
+#[component]
+pub fn ValueText(props: ValueTextProps, _cx: Scope<NoEvent>) -> impl IntoElement {
+    let value = props.value;
+    let label = props.label;
+    let no_value = props.no_value;
+    let class = props.class;
+    let test_id = props.test_id;
+
+    let mut slot = view()
+        .min_h(px(16.0))
+        .min_w(px(16.0))
+        .label(move || label.get())
+        .accessibility_value(move || {
+            let a11y_text: std::sync::Arc<str> = match value.get() {
+                Some(v) => std::sync::Arc::from(v.as_str()),
+                None => std::sync::Arc::from(no_value.get().as_str()),
+            };
+            Some(AccessibilityValue {
+                min: None,
+                max: None,
+                now: None,
+                text: Some(a11y_text),
+            })
+        })
+        .child(when(
+            move || value.get().is_some(),
+            move || {
+                text(move || value.get().unwrap_or_default())
+                    .style_with(move |s| {
+                        if class.get().is_some_and(|c| !c.is_empty()) {
+                            s
+                        } else {
+                            s.text_sm().text_color(model_text_color())
+                        }
+                    })
+                    .app_class(move || class.get().filter(|s| !s.is_empty()))
+            },
+        ));
+    if let Some(tid) = test_id.get_untracked().filter(|s| !s.is_empty()) {
+        slot = slot.test_id(tid.as_str());
+    }
+    slot
+}
+
+/// Props for the exported [`UpgradeNotice`] NSH component.
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct UpgradeNoticeProps {
+    /// Optional localized strings (defaults to `"Update the app to view this content"`).
+    pub strings: Prop<Option<StandardStrings>>,
+    /// Optional detail caption (for example missing catalog IDs).
+    pub detail: Prop<Option<SharedString>>,
+    /// Optional test ID on the notice container.
+    #[prop(rename = "testID")]
+    pub test_id: Prop<Option<SharedString>>,
+}
+
+/// Renders the standard notice shown in place of content whose catalog this renderer does not support.
+#[component]
+pub fn UpgradeNotice(props: UpgradeNoticeProps, _cx: Scope<NoEvent>) -> impl IntoElement {
+    let strings = props.strings;
+    let detail = props.detail;
+    let test_id = props.test_id;
+    dynamic(move || {
+        let st = strings.get().unwrap_or_default();
+        let det = detail.get();
+        let tid = test_id.get();
+        upgrade_notice_view(&st, det.as_deref(), tid.as_deref()).into_element()
     })
 }

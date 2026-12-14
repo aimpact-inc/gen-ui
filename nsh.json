@@ -1,10 +1,11 @@
 {
   "name": "nsh-gen-ui",
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "nsh": ">=0.9",
   "exports": {
-    "nsh-gen-ui": "./src/index.ts",
-    "nsh-gen-ui/standard": "./catalogs/standard/nsh/index.ts",
-    "nsh-gen-ui/select": "./src/core/select/index.ts",
+    "nsh-gen-ui": "./packages/nsh/src/index.ts",
+    "nsh-gen-ui/standard": "./packages/nsh/src/standard.tsx",
+    "nsh-gen-ui/select": "./packages/nsh/src/select.ts",
     "nsh-gen-ui/testkit": "./testkit/catalog-checks.ts",
     "nsh-gen-ui/testkit/standard": "./testkit/standard.ts",
     "nsh-gen-ui/testkit/render": "./testkit/render-checks.ts"

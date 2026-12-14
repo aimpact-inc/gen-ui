@@ -108,9 +108,11 @@ function createDisposableCheckout(checkoutDir) {
     if (entry.name === ".nsh" || !entry.isFile()) continue;
     copyFileSync(resolve(CONFORMANCE_DIR, entry.name), resolve(confDest, entry.name));
   }
+  symlinkSync(resolve(CONFORMANCE_DIR, "rust"), resolve(confDest, "rust"));
   copyFileSync(resolve(REPO_ROOT, "package.json"), resolve(checkoutDir, "package.json"));
-  symlinkSync(resolve(REPO_ROOT, "src"), resolve(checkoutDir, "src"));
-  symlinkSync(resolve(REPO_ROOT, "tests"), resolve(checkoutDir, "tests"));
+  for (const rel of ["Cargo.toml", "nsh.json", "crates", "packages", "catalogs", "schemas", "testkit", "tests"]) {
+    symlinkSync(resolve(REPO_ROOT, rel), resolve(checkoutDir, rel));
+  }
 
   const nmSrc = resolve(REPO_ROOT, "node_modules");
   const nmDest = resolve(checkoutDir, "node_modules");

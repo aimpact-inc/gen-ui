@@ -1,15 +1,22 @@
-import type { ReadResult, RendererAction, RendererSource } from "../../../src/index.ts";
+import type {
+  ReadResult,
+  SurfaceActionEvent,
+  SurfaceDiagnosticEvent,
+  SurfaceOpenLinkEvent,
+  SurfaceRetryEvent,
+} from "nsh-gen-ui";
 
 /**
- * A `RendererSource` whose reads answer from `respond`; it records every call so tests can count reads,
- * submissions and retries.
+ * Scripted async surface reader + event log for renderer integration tests.
+ * Records every read, user action, block retry, link open, and diagnostic.
  */
-export class ScriptedSource implements RendererSource {
+export class ScriptedSource {
   readonly reads: string[] = [];
-  readonly actions: RendererAction[] = [];
-  readonly retries: string[] = [];
+  readonly actions: SurfaceActionEvent[] = [];
+  readonly retries: SurfaceRetryEvent[] = [];
+  readonly openLinks: SurfaceOpenLinkEvent[] = [];
+  readonly diagnostics: SurfaceDiagnosticEvent[] = [];
   respond: (botId: string, itemKey: string) => ReadResult;
-  onRetry: (itemKey: string, componentId: string) => Promise<void> = async () => {};
 
   constructor(respond: (botId: string, itemKey: string) => ReadResult) {
     this.respond = respond;
@@ -20,14 +27,20 @@ export class ScriptedSource implements RendererSource {
     return Promise.resolve(this.respond(botId, itemKey));
   }
 
-  act(action: RendererAction): Promise<void> {
+  recordAction(action: SurfaceActionEvent): void {
     this.actions.push(action);
-    return Promise.resolve();
   }
 
-  retryBlock(itemKey: string, componentId: string): Promise<void> {
-    this.retries.push(`${itemKey}#${componentId}`);
-    return this.onRetry(itemKey, componentId);
+  recordRetry(retry: SurfaceRetryEvent): void {
+    this.retries.push(retry);
+  }
+
+  recordOpenLink(event: SurfaceOpenLinkEvent): void {
+    this.openLinks.push(event);
+  }
+
+  recordDiagnostic(diag: SurfaceDiagnosticEvent): void {
+    this.diagnostics.push(diag);
   }
 
   readsOf(itemKey: string): number {

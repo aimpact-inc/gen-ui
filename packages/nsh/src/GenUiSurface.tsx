@@ -4,19 +4,20 @@ import {
   type ReaderStateStore,
 } from "nsh-gen-ui/native";
 import type { HybridCatalogRegistry } from "./catalog.tsx";
-import type {
-  BlockStatusInfo,
-  ComponentFallbackProps,
-  CreateSurfaceMessage,
-  DesignRecipe,
-  ItemProjection,
-  LeafRenderProps,
-  StandardStrings,
-  SurfaceActionEvent,
-  SurfaceDiagnosticEvent,
-  SurfaceOpenLinkEvent,
-  SurfaceRetryEvent,
-  UpgradeRequiredInfo,
+import {
+  normalizeStandardStrings,
+  type BlockStatusInfo,
+  type ComponentFallbackProps,
+  type CreateSurfaceMessage,
+  type DesignRecipe,
+  type ItemProjection,
+  type LeafRenderProps,
+  type StandardStringsInput,
+  type SurfaceActionEvent,
+  type SurfaceDiagnosticEvent,
+  type SurfaceOpenLinkEvent,
+  type SurfaceRetryEvent,
+  type UpgradeRequiredInfo,
 } from "./types.ts";
 
 export interface GenUiSurfaceProps {
@@ -37,7 +38,7 @@ export interface GenUiSurfaceProps {
   /** When `true` (default), `/bindings` and `/status` are read-only for reader writes. */
   readonly profile?: boolean;
   /** Localized strings displayed by gen-ui on its own behalf. */
-  readonly strings?: StandardStrings;
+  readonly strings?: StandardStringsInput;
   /** Optional host-owned Tailwind classes for `Card` surfaces (`gen-ui#58`). */
   readonly cardClass?: string;
   /** Optional host-owned inline `Style` override for `Card` surfaces. */
@@ -94,7 +95,7 @@ export function GenUiSurface(props: GenUiSurfaceProps): JSX.Element {
       readerStateId={readerStateId()}
       catalogRegistryId={catalogRegistryId()}
       profile={props.profile ?? true}
-      strings={props.strings as never}
+      strings={normalizeStandardStrings(props.strings) as never}
       cardClass={props.cardClass}
       cardStyle={props.cardStyle as never}
       designRecipe={props.designRecipe as never}

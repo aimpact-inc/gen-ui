@@ -2,7 +2,10 @@ import {
   ADMISSION_ERROR_CODES,
   admitModelSubmission,
   canonicalJson,
+  parseModelText,
+  projectPlainText,
   registerCatalog,
+  textFormatOf,
   validateA2uiMessages,
   validateValueAgainstSchema,
   type AdmittedBindingRecord,
@@ -26,7 +29,6 @@ import {
   validatePaipanSelectionSnapshot,
   type BaziPaipanSelectionSnapshot,
 } from "../../../fixtures/catalogs/bazi-ui/snapshot.ts";
-import { parseModelText } from "../../../src/core/text/index.ts";
 
 export interface AdmissionSuiteFixtures {
   readonly comAimpactGenuiSchema: JsonSchema;
@@ -2834,6 +2836,16 @@ export async function runAdmissionSuite(
     const depth16 = parseModelText("*".repeat(32) + "Prose" + "*".repeat(32), "markdown-subset");
     assert(depth16.ok, `depth-16 strong nesting must parse, got ${JSON.stringify(depth16)}`);
     assertEqual(depth16.plainText, "Prose", "depth-16 strong plainText");
+    assertEqual(projectPlainText(depth16.document), "Prose", "projectPlainText parity");
+    assertEqual(
+      textFormatOf(
+        { metadata: { extensions: { com_aimpact_genui: { textFormat: { text: "markdown-subset" } } } } },
+        "text",
+      ),
+      "markdown-subset",
+      "textFormatOf markdown-subset",
+    );
+    assertEqual(textFormatOf({}, "text"), "plain", "textFormatOf default plain");
 
     const depth17 = parseModelText("*".repeat(33) + "Prose" + "*".repeat(33), "markdown-subset");
     assert(!depth17.ok, "depth-17 nesting must be rejected");
@@ -2853,7 +2865,7 @@ export async function runAdmissionSuite(
   });
 
   // ---------------------------------------------------------------------------
-  // 3. Markdown-subset parsing via src/core/text before checkText (text_markup)
+  // 3. Markdown-subset parsing via gen_ui_core::text before checkText (text_markup)
   // ---------------------------------------------------------------------------
   await runCase("admission.profile.markdown_subset_parsed_before_checkText", () => {
     const mdCatalogReg = registerCatalog({

@@ -3,6 +3,7 @@
   "id": "io.aimpact.genui.standardtests",
   "capabilities": { "host": true, "openUrl": true, "audio": true, "network": { "hosts": ["example.org"] } },
   "dependencies": {
+    "nsh-gen-ui": { "path": "../../../.." },
     "nsh-design": { "github": "aimpact-inc/nsh-design", "rev": "bf3a6aa2544a6e1651a83be46ad61e98af79875b" }
   },
   "theme": {

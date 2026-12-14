@@ -2,19 +2,61 @@
 //! Host-binding admission, presentations, upgrade projection, text markup, and report lifecycle.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use gen_ui_host::{
     AdmitHooks, AdmitOptions, BindingResolveResult, BlockStatus, CheckTextResult,
-    ModelTextFormat, ParsedText, Presentation, PresentationLimits, PresentationPolicy,
-    ProjectSurfaceInput, RendererReadEnvelope, SnapshotValidationResult, TurnQuotaTracker,
-    ValidationConfig, admit_model_submission, canonical_json, classify_component_kind,
-    ComponentKindClass, parse_model_text, project_surface_for_renderer, register_catalog,
+    ComponentKindClass, ModelTextFormat, ParsedText, Presentation, PresentationLimits,
+    PresentationPolicy, ProjectSurfaceInput, RendererReadEnvelope, SnapshotValidationResult,
+    TurnQuotaTracker, ValidationConfig, admit_model_submission, canonical_json,
+    classify_component_kind, parse_model_text, project_surface_for_renderer, register_catalog,
     snapshot_digest,
 };
 use serde_json::{Value, json};
 
-const STANDARD_CATALOG_JSON: &str = include_str!("../../../catalogs/standard/catalog.json");
-const FIN_UI_CATALOG_JSON: &str = include_str!("../../../fixtures/catalogs/fin-ui/catalog.json");
+const STANDARD_CATALOG_JSON: &str = include_str!("fixtures/standard.catalog.json");
+const FIN_UI_CATALOG_JSON: &str = include_str!("fixtures/fin-ui.catalog.json");
+
+/// Returns the `gen-ui` monorepo root when running inside the workspace checkout, or `None`
+/// when running from a standalone unpacked `.crate` tarball (e.g. `cargo package`).
+///
+/// Inside `<repo>/crates/gen-ui-host` (where `<repo>/Cargo.toml` defines the workspace), this
+/// always returns `Some(<repo>)` so fixture drift or missing workspace catalogs fail closed.
+fn workspace_repo_root() -> Option<PathBuf> {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = manifest_dir.parent()?;
+    if crates_dir.file_name().and_then(|s| s.to_str()) != Some("crates") {
+        return None;
+    }
+    let root = crates_dir.parent()?;
+    let toml_text = fs::read_to_string(root.join("Cargo.toml")).ok()?;
+    if toml_text.contains("[workspace]") && toml_text.contains("crates/gen-ui-host") {
+        Some(root.to_path_buf())
+    } else {
+        None
+    }
+}
+
+#[test]
+fn bundled_test_fixtures_match_workspace_catalogs() {
+    let Some(root) = workspace_repo_root() else {
+        eprintln!("skipping workspace catalog drift check outside monorepo checkout");
+        return;
+    };
+    let std_workspace = fs::read_to_string(root.join("catalogs/standard/catalog.json"))
+        .expect("read workspace catalogs/standard/catalog.json");
+    assert_eq!(
+        STANDARD_CATALOG_JSON, std_workspace,
+        "crates/gen-ui-host/tests/fixtures/standard.catalog.json drifted from catalogs/standard/catalog.json"
+    );
+    let fin_workspace = fs::read_to_string(root.join("fixtures/catalogs/fin-ui/catalog.json"))
+        .expect("read workspace fixtures/catalogs/fin-ui/catalog.json");
+    assert_eq!(
+        FIN_UI_CATALOG_JSON, fin_workspace,
+        "crates/gen-ui-host/tests/fixtures/fin-ui.catalog.json drifted from fixtures/catalogs/fin-ui/catalog.json"
+    );
+}
 
 #[test]
 fn registers_real_standard_and_fin_ui_catalogs() {

@@ -2,7 +2,35 @@
 // parsed JSON and returns findings; an empty list passes. No Node, NSH or DOM imports, so
 // the same file runs under node and inside `nsh test`.
 
-import { textFormatOf } from "../src/core/text/index.ts";
+type TextFormat = "plain" | "markdown-subset";
+
+/** Key of the gen-ui extension in `ComponentDefinition.metadata.extensions` (ADR-068 D1). */
+const GENUI_EXTENSION_KEY = "com_aimpact_genui";
+
+function readRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * The text format a catalog declares for one top-level prop of a component:
+ * `metadata.extensions.com_aimpact_genui.textFormat: { "<prop>": "markdown-subset" }`. Undeclared props are plain.
+ */
+function textFormatOf(componentDefinition: unknown, prop: string): TextFormat {
+  const decl = readRecord(readRecord(readRecord(componentDefinition)?.metadata)?.extensions)?.[GENUI_EXTENSION_KEY];
+  const formats = readRecord(decl)?.textFormat;
+  if (formats === undefined) return "plain";
+  const table = readRecord(formats);
+  if (!table) throw new Error(`${GENUI_EXTENSION_KEY}.textFormat must be an object keyed by prop name`);
+  // Own properties only: a prop named like an Object.prototype member is undeclared, not inherited.
+  if (!Object.prototype.hasOwnProperty.call(table, prop)) return "plain";
+  const value = table[prop];
+  if (value !== "markdown-subset") {
+    throw new Error(`${GENUI_EXTENSION_KEY}.textFormat.${prop} must be "markdown-subset", got ${JSON.stringify(value)}`);
+  }
+  return value;
+}
 
 export interface Finding {
   readonly check: "visible-when-copy" | "prop-name" | "missing-value" | "data-as-of" | "block-appearance";

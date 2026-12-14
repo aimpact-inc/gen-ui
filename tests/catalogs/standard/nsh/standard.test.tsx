@@ -1,5 +1,5 @@
 import { describe, expect, open, test, type App } from "nsh/test";
-import { checkBlockAppearance, checkDataAsOf, checkMissingValue } from "../../../../testkit/render-checks.ts";
+import { checkBlockAppearance, checkDataAsOf, checkMissingValue } from "nsh-gen-ui/testkit/render";
 import validCatalog from "../../../../testkit/fixtures/valid.catalog.json";
 
 type Scheme = "light" | "dark";
@@ -15,16 +15,17 @@ const SCHEMES: readonly Scheme[] = ["light", "dark"];
 const NO_VALUE = "no value";
 const dataAsOf = (asOf: string) => `Data as of ${asOf}`;
 
-async function openScene(scene: "catalog" | "kit" | "audio", colorScheme: Scheme, variant = "good", useDesign = false): Promise<App> {
+async function openScene(scene: "catalog" | "kit" | "audio" | "primitives", colorScheme: Scheme, variant = "good", useDesign = false): Promise<App> {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 1000,
     height: 2400,
     colorScheme,
-    host: { params: { scene, variant, useDesign }, handlers: { tokens: null, diagnostic: null, act: null, retry: null } },
+    host: { params: { scene, variant, useDesign }, handlers: { tokens: null, diagnostic: null, act: null, retry: null, select_check: null } },
   });
   if (scene === "catalog") await app.waitFor("text:List item");
   else if (scene === "audio") await app.waitFor("text:Briefing r1");
+  else if (scene === "primitives") await app.waitFor("id:prim-upgrade");
   else await app.waitUntil(() => app.texts().some((t) => t.includes("This block could not be loaded")));
   return app;
 }
@@ -294,4 +295,35 @@ describe("test kit render checks on a Host-bound block", () => {
     });
     expect(findings.map((f) => f.message.startsWith("failed-state background is"))).toEqual([true]);
   });
+
+  for (const scheme of SCHEMES) {
+    test(`exported standard primitives and select helpers work through package exports (${scheme})`, async () => {
+      const app = await openScene("primitives", scheme);
+      const theme = await tokens(app);
+      expect(app.spanStyle("id:prim-model >> text:Model text sample").color).toBe(theme.aiNarrativeForeground);
+      expect(app.spanStyle("id:prim-muted >> text:Muted text sample").color).toBe(theme.mutedForeground);
+      expect(app.shows("id:prim-asof")).toBe(true);
+      expect(app.shows("text:Data as of 2026-12-14")).toBe(true);
+      expect(app.spanStyle("text:Data as of 2026-12-14").color).toBe(theme.mutedForeground);
+      expect(checkMissingValue(app, "id:prim-missing", NO_VALUE)).toEqual([]);
+      expect(app.shows("id:prim-status")).toBe(true);
+      expect(app.shows("text:◑ Partial feed")).toBe(true);
+      expect(app.spanStyle("text:◑ Partial feed").color).toBe(theme.mutedForeground);
+      expect(app.shows("id:prim-upgrade >> text:Update the app to view this content")).toBe(true);
+      expect(app.shows("id:prim-upgrade >> text:example.org/other/v2")).toBe(true);
+
+      await app.host.send("select_check");
+      await app.waitUntil(() => app.host.posts().some((p) => p.name === "select_check"));
+      const sel = app.host.posts().findLast((p) => p.name === "select_check")!.data as Record<string, unknown>;
+      expect(sel).toEqual({
+        filters: ["period"],
+        activePeriod: "annual",
+        activeHasQtr: false,
+        activeHasAnn: true,
+        manualHasQtr: true,
+        manualHasAnn: false,
+        resolvedPtr: "2026-12-14",
+      });
+    });
+  }
 });

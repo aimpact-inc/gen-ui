@@ -1,0 +1,21 @@
+gen-ui-nsh
+Copyright 2026 aimpact-inc and gen-ui contributors
+
+This product includes software developed at aimpact-inc
+(https://github.com/aimpact-inc/gen-ui).
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+--------------------------------------------------------------------------------
+Third-party software notices
+--------------------------------------------------------------------------------
+
+1. Native Shell (`nsh-core`, `nsh-base`)
+   Source: https://github.com/longbridge/nsh
+   License: Apache License, Version 2.0
+   gen-ui-nsh builds its native Rust UI components and standard catalog on top
+   of Native Shell (`nsh-core` and minimal `nsh-base`).

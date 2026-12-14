@@ -1,6 +1,7 @@
 {
   "name": "gen-ui A2UI v1.0 Conformance",
   "id": "io.aimpact.genui.conformance",
+  "rust": "./rust",
   "capabilities": {
     "host": true,
     "openUrl": {

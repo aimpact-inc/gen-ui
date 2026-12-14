@@ -13,12 +13,25 @@ use gen_ui_core::{
 };
 use serde_json::{Map, Value, json};
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("crates/gen-ui-core sits two levels under repo root")
-        .to_path_buf()
+/// Returns the `gen-ui` monorepo root when running inside the workspace checkout, or `None`
+/// when running from a standalone unpacked `.crate` tarball (e.g. `cargo package`).
+///
+/// Inside `<repo>/crates/gen-ui-core` (where `<repo>/Cargo.toml` defines the workspace), this
+/// always returns `Some(<repo>)` so missing `conformance/vectors` or `catalogs/standard` fixtures
+/// still fail closed instead of silently skipping.
+fn workspace_repo_root() -> Option<PathBuf> {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = manifest_dir.parent()?;
+    if crates_dir.file_name().and_then(|s| s.to_str()) != Some("crates") {
+        return None;
+    }
+    let root = crates_dir.parent()?;
+    let toml_text = fs::read_to_string(root.join("Cargo.toml")).ok()?;
+    if toml_text.contains("[workspace]") && toml_text.contains("crates/gen-ui-core") {
+        Some(root.to_path_buf())
+    } else {
+        None
+    }
 }
 
 fn load_json(path: &Path) -> Value {
@@ -454,7 +467,12 @@ fn run_vector(root: &Path, profiles: &Map<String, Value>, vec: &Value) {
 
 #[test]
 fn real_standard_catalog_full_workload_and_policies() {
-    let root = repo_root();
+    let Some(root) = workspace_repo_root() else {
+        eprintln!(
+            "[gen-ui-core] Skipping real_standard_catalog_full_workload_and_policies outside workspace repo"
+        );
+        return;
+    };
     let std_doc = load_json(&root.join("catalogs/standard/catalog.json"));
     let mut registry = CatalogRegistry::new();
     let catalog = registry
@@ -584,7 +602,12 @@ fn real_standard_catalog_full_workload_and_policies() {
 
 #[test]
 fn rejected_submit_is_atomic_and_does_not_burn_one_shot_lock() {
-    let root = repo_root();
+    let Some(root) = workspace_repo_root() else {
+        eprintln!(
+            "[gen-ui-core] Skipping rejected_submit_is_atomic_and_does_not_burn_one_shot_lock outside workspace repo"
+        );
+        return;
+    };
     let std_doc = load_json(&root.join("catalogs/standard/catalog.json"));
     let mut registry = CatalogRegistry::new();
     registry
@@ -664,7 +687,12 @@ fn rejected_submit_is_atomic_and_does_not_burn_one_shot_lock() {
 
 #[test]
 fn run_all_p0_conformance_vectors() {
-    let root = repo_root();
+    let Some(root) = workspace_repo_root() else {
+        eprintln!(
+            "[gen-ui-core] Skipping run_all_p0_conformance_vectors outside workspace repo"
+        );
+        return;
+    };
     let vectors_dir = root.join("conformance/vectors");
     assert!(
         vectors_dir.exists(),

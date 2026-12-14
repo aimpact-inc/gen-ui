@@ -1,0 +1,12 @@
+{
+  "extends": "./.nsh/tsconfig.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "rootDirs": [
+      "../../../node_modules/.gen-ui-upstream/bazi/packages",
+      "./types/bazi-upstream"
+    ]
+  },
+  "include": ["**/*.ts", "**/*.tsx"]
+}
