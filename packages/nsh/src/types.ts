@@ -74,7 +74,12 @@ export interface SurfaceOpenLinkEvent {
   readonly url: string;
 }
 
-export type DiagnosticKind = "a2ui_error" | "unknown_component" | "write_blocked" | "text_markup";
+export type DiagnosticKind =
+  | "a2ui_error"
+  | "unknown_component"
+  | "cyclic_reference"
+  | "write_blocked"
+  | "text_markup";
 
 /** Diagnostic emitted by `<GenUiSurface onDiagnostic={...} />`. */
 export interface SurfaceDiagnosticEvent {
@@ -106,6 +111,41 @@ export interface StandardStrings {
   readonly retry?: string;
   readonly cancel?: string;
   readonly upgradeRequired?: string;
+}
+
+/** Host-bound block status values (`ready`, `partial`, `empty`, `degraded`, `failed`). */
+export type BlockStatus = "ready" | "partial" | "empty" | "degraded" | "failed";
+
+/**
+ * Input shape accepted by `<GenUiSurface>`, `<DataAsOf>`, and `<UpgradeNotice>` for localized strings.
+ *
+ * Accepts both the native `dataAsOfTemplate` (`"Data as of {asOf}"`) and the callback form
+ * `dataAsOf: (asOf: string) => string`.
+ */
+export interface StandardStringsInput extends StandardStrings {
+  readonly dataAsOf?: (asOf: string) => string;
+}
+
+const AS_OF_PLACEHOLDER = "{asOf}";
+
+/**
+ * Normalizes `StandardStringsInput` into an FFI-safe `StandardStrings` object for Rust:
+ * strips any `dataAsOf` callback and derives `dataAsOfTemplate` when `dataAsOf("{asOf}")`
+ * preserves the `"{asOf}"` placeholder.
+ */
+export function normalizeStandardStrings(strings?: StandardStringsInput): StandardStrings | undefined {
+  if (strings === undefined) return undefined;
+  const { dataAsOf, ...rest } = strings;
+  if (rest.dataAsOfTemplate !== undefined) {
+    return rest;
+  }
+  if (typeof dataAsOf === "function") {
+    const probe = dataAsOf(AS_OF_PLACEHOLDER);
+    if (probe.includes(AS_OF_PLACEHOLDER)) {
+      return { ...rest, dataAsOfTemplate: probe };
+    }
+  }
+  return rest;
 }
 
 /** Optional design-recipe override hook (standalone-installable, aligns with nsh-design D0–D2). */

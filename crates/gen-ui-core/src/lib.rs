@@ -16,6 +16,7 @@ pub mod policy;
 pub mod protocol;
 pub mod reader_state;
 pub mod schema;
+pub mod text;
 pub mod topology;
 pub mod validation;
 pub mod visibility;
@@ -49,13 +50,20 @@ pub use policy::{AdmissionPolicy, MEDIA_AND_URL_COMPONENTS, ValidationConfig};
 pub use protocol::{
     A2uiMessage, BARE_MIXIN_KEYS, COMPONENT_BASE_ENVELOPE_KEYS, COMPONENT_CHECKABLE_ENVELOPE_KEYS,
     CallRendererFunctionPayload, ComponentInstance, CreateSurfacePayload, DeleteSurfacePayload,
-    PROTOCOL_VERSION, UpdateComponentsPayload, UpdateDataModelPayload, parse_message,
+    PROTOCOL_VERSION, ParseMessageOptions, UpdateComponentsPayload, UpdateDataModelPayload,
+    parse_message, parse_message_with_options,
 };
 pub use reader_state::ReaderStateStore;
 pub use schema::{
     builtin_common_defs, collect_effective_properties, is_valid_format, json_deep_equal,
     resolve_common_type_ref, resolve_schema_ref, validate_common_type,
     validate_value_against_schema,
+};
+pub use text::{
+    BlockNode, CITATION_NODE_NAME, CitationNode, GENUI_EXTENSION_KEY, InlineNode, ListItem,
+    MAX_INLINE_DEPTH, MAX_LIST_DEPTH, ModelTextDocument, ParsedModelText, TEXT_MARKUP_ERROR_CODE,
+    TextFormat, TextMarkupError, collect_citations, parse_model_text, project_plain_text,
+    text_format_of, with_citations,
 };
 pub use topology::{
     ExtractedChildRef, INPUT_COMPONENT_TYPES, TopologyEntry, count_component_text_bytes,

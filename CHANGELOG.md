@@ -5,6 +5,99 @@ All notable changes to `gen-ui` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-14
+
+All workspace crates (`gen-ui-core`, `gen-ui-host`, `gen-ui-nsh`, `nsh-gen-ui`) and
+`@aimpact-inc/gen-ui-host` on npm release at `0.3.0` on Rust
+(`docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md`, Phases P0–P6).
+
+### Changed
+
+- **Breaking: Rust core (`gen-ui-core`).** A2UI v1.0 wire parsing,
+  catalog registration (with eager `$ref` validation), Draft 2020-12 schema-subset
+  validation, two-stage and single-message topology checks, `AdmissionPolicy` profiles
+  (`default_a2ui`, `excelrs_strict`, `host_bound_genui`), RFC 6901 Data Model and `@path`
+  bindings, expressions, `visibleWhen` visibility, external `ReaderStateStore`, and
+  unified `plain` / `markdown-subset` model-text parsing (`gen_ui_core::text`) now live
+  in UI-free Rust (`#![forbid(unsafe_code)]`, zero UI/DOM/JS/`nsh-*` dependencies,
+  native + `wasm32-unknown-unknown`).
+- **Breaking: WASM-backed `@aimpact-inc/gen-ui-host`.** Replaces the TypeScript Host
+  engine with `gen-ui-host` + internal `gen-ui-wasm` (`wasm-bindgen` + `wasm-opt`),
+  running with bit-for-bit parity on Node, Bun, and Cloudflare Workers (`workerd` via
+  static `.wasm` import) with pure ES2023 `.d.ts` declarations and zero `node:*`, NSH,
+  DOM, or `eval` dependencies.
+- **Breaking: native Rust `gen-ui-nsh` renderer and hybrid `nsh-gen-ui` package.**
+  Replaces the TypeScript NSH renderer (`GenUiRenderer`, `GenUiItem`, `SurfaceView`,
+  `SurfaceRuntime`, `CatalogRegistry`, `standardCatalog`) with pure data-in / events-out
+  `<GenUiSurface>`, `SurfaceItemController` / `createSurfaceController`,
+  `HybridCatalogRegistry` (built-in native Rust standard catalog + v1 fail-closed
+  leaf-only TSX domain catalogs), and external `ReaderStateStore` under `packages/nsh/`.
+  `nsh-gen-ui` (`>= 0.3.0`) is now a hybrid NSH package (`nsh >= 0.9`, Rust toolchain +
+  `libclang-dev` for `nsh test`) registering flat top-level `#[native_module("nsh-gen-ui/native")]`
+  symbols; pure-Rust consumers (such as `excelrs`) depend directly on `gen-ui-core` +
+  `gen-ui-nsh` with Zero QuickJS and `nsh-base default-features = false`.
+- **Thin `nsh-gen-ui/standard` and full `nsh-gen-ui/select` parity:**
+  - `nsh-gen-ui/standard` now exports thin domain-catalog primitives (`DataAsOf`,
+    `ValueText`, `StatusLine`, `UpgradeNotice`, `MODEL_TEXT`, `MUTED_TEXT`, `valueAt`,
+    `normalizeStandardStrings`, `StandardStrings`, `StandardStringsInput`, `BlockStatus`)
+    while the 24 standard catalog components render natively inside `gen-ui-nsh`.
+  - `nsh-gen-ui/select` delegates synchronously to Rust `gen-ui-core::visibility` with
+    full parity (`filterSelection`, `selectVisibleIds`, `isVisible`, `collectFilters`,
+    `filterValueOf`, `selectionOf`, `visibleIds`, `enumerateSelections`) and
+    `__proto__`-safe null-prototype selection maps.
+- **Reactive host-owned styling (`cardClass`, `cardStyle`, `designRecipe`):** live theme
+  and `nsh-design` recipe updates on `<GenUiSurface>` update styles in place without
+  remounting surfaces or dropping `TextField` focus. Native Rust components read the live
+  values from `NativeRenderContext` (`design_recipe`, `card_class`, `card_style`).
+- **A new revision resets the reader's `/ui` drafts in a mounted surface too** (ADR-0001 D4).
+  `0.2.0` kept half-typed text when a mounted surface advanced its `rev`; now the field keeps
+  the keyboard focus and its text restarts from the Host's `/ui`.
+
+### Added
+
+- **New publishable Rust crates:** `gen-ui-core`, `gen-ui-host` (with optional default-on
+  `report` feature), and `gen-ui-nsh` (pure-Rust `RustCatalogRegistry`,
+  `value_text_view`, `resolve_data_as_of`, `upgrade_notice_view`, `resolve_accessibility`,
+  `apply_accessibility`, keyed `each` template repeaters, `DiagnosticKind::CyclicReference`,
+  and `TextField` `AccessibilityRole::Textbox` + reactive `@accessibility`).
+- **Unified `gen-ui-core::text` and expanded `@aimpact-inc/gen-ui-host` exports:**
+  shared `plain` / `markdown-subset` parser with strict `textFormat` validation,
+  citation injection, and iterative `Drop` for WASM stack safety; `@aimpact-inc/gen-ui-host`
+  now also exposes `parseModelText`, `projectPlainText`, `textFormatOf`,
+  `GENUI_EXTENSION_KEY`, `visibleWhen` helpers (`isVisible`, `visibleIds`,
+  `collectFilters`, `filterValueOf`, `selectionOf`, `enumerateSelections`,
+  `validateVisibleWhen`), and core WASM bindings (`resolveDataPath`,
+  `CoreSurfaceValidator`, `CoreDataModel`, `ReaderStateStore`).
+- **Permissive wire-parsing option:** `ParseMessageOptions::permissive()` (`strict_mode: false`)
+  in `gen-ui-core` drops `createSurface.theme` while keeping strict v1.0 as the default.
+- **Cross-language conformance & native Rust/NSH harness:**
+  - 73 cross-language P0 semantic conformance vectors across 6 suites
+    (`conformance/vectors/`) passing 100% with **0 skips and 0 divergences** across native
+    Rust (`gen-ui-core`) and WASM (`gen-ui-wasm` / `@aimpact-inc/gen-ui-host` on Node,
+    Bun, and `workerd`).
+  - Native Rust/NSH executed-case conformance harness (`conformance/rust`,
+    `#[native_module("gen-ui-conformance/native")]`) passing all 29/29 pinned
+    `a2ui@5086aa3` cases (`core/adapter_conformance.yaml` 22/22, `core/accessibility.yaml`
+    7/7, 0 skipped, 7/7 outbound envelopes validated).
+  - Host validation conformance (`141` passed, `16` skipped, `0` failed) verified on
+    Rust/WASM against upstream `check_executed_cases.py`.
+
+### Removed
+
+- Retired all legacy TypeScript core, host, renderer, registry, reader-state, and
+  standard catalog implementations, along with the retired spike host helpers, unused
+  testkit registration shim, and legacy TypeScript divergence registry.
+
+- `<GenUiSurface>` no longer runs `action.functionCall`, evaluates `@checks`, or answers agent
+  function calls. A `functionCall` action emits an `UNSUPPORTED_ACTION` diagnostic.
+
+### Known limits
+
+- `gen-ui-host` still has its own schema, topology and message validators next to those in
+  `gen-ui-core`, and the two can disagree on unusual catalogs and values (#66).
+- The 29 conformance cases run on the harness's own `ConformanceSurface`, not on
+  `<GenUiSurface>`.
+
 ## [0.2.0] - 2026-12-13
 
 `@aimpact-inc/gen-ui-host` is unchanged and stays at `0.1.2` on npm.

@@ -8,6 +8,9 @@
 //! - Zero QuickJS, zero heavy `nsh-base` optional features, and zero mandatory `nsh-design`
 //!   or domain catalog dependencies.
 //! - `#![forbid(unsafe_code)]`.
+//! - Pure-Rust library crate: the NSH native UI module (`"nsh-gen-ui/native"`) is registered
+//!   once in the root `nsh-gen-ui` package crate so hybrid apps depending on both `nsh-gen-ui`
+//!   and `gen-ui-nsh` never collide on duplicate native-module specifiers.
 
 pub mod model_text;
 pub mod reader_state;
@@ -17,11 +20,10 @@ pub mod standard_catalog;
 pub mod surface;
 pub mod types;
 
-use nsh_core::prelude::*;
-
 pub use model_text::{
-    CITATION_NODE_NAME, ParsedModelText, TextFormat, TextMarkupError, parse_model_text,
-    project_plain_text, text_format_of, with_citations,
+    BlockNode, CITATION_NODE_NAME, CitationNode, InlineNode, ModelTextDocument, ParsedModelText,
+    TextFormat, TextMarkupError, parse_model_text, parse_model_text_with_citations,
+    project_plain_text, text_format_of, to_nsh_document, with_citations,
 };
 pub use reader_state::{ReaderStateHandle, ReaderStateStore};
 pub use registry::{
@@ -31,11 +33,15 @@ pub use registry::{
 };
 pub use select::{GenUiSelect, compute_filter_selection, compute_visible_ids};
 pub use standard_catalog::{
-    DataAsOf, DataAsOfElement, DataAsOfProps, data_as_of, resolve_data_as_of, upgrade_notice,
+    DataAsOf, DataAsOfElement, DataAsOfProps, UpgradeNotice, UpgradeNoticeElement,
+    UpgradeNoticeProps, ValueText, ValueTextElement, ValueTextProps, apply_accessibility,
+    data_as_of, resolve_data_as_of, upgrade_notice, upgrade_notice_view, value_text,
+    value_text_view,
 };
 pub use surface::{
     GenUiBridge, GenUiSurface, GenUiSurfaceElement, GenUiSurfaceEvent, GenUiSurfaceProps,
-    gen_ui_surface,
+    contains_dynamic_render_props, gen_ui_surface, make_test_id, resolve_accessibility,
+    resolve_component_props,
 };
 pub use types::{
     AcceptedAction, BlockStatusInfo, ComponentFallbackProps, DesignRecipe, DiagnosticKind,
@@ -43,16 +49,3 @@ pub use types::{
     SurfaceActionEvent, SurfaceDiagnosticEvent, SurfaceOpenLinkEvent, SurfaceProjection,
     SurfaceRetryEvent, UpgradeRequiredInfo,
 };
-
-/// Native NSH 0.9 UI set exported to TSX as `"nsh-gen-ui/native"`.
-///
-/// Flat top-level registrations keep per-component web tree-shaking intact.
-#[native_module("nsh-gen-ui/native")]
-fn native(registry: &mut Registry) {
-    registry.register::<GenUiSurface>();
-    registry.register::<DataAsOf>();
-    registry.class::<ReaderStateStore>();
-    registry.class::<NativeCatalogRegistry>();
-    registry.module::<GenUiSelect>();
-    registry.module::<GenUiBridge>();
-}

@@ -1,15 +1,32 @@
 [package]
 name = "nsh-gen-ui"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "A2UI v1.0 generative UI renderer and catalogs for Native Shell (NSH) apps in TSX"
+description = "A2UI v1.0 generative UI renderer and catalogs for Native Shell (NSH) apps in Rust and TSX"
 repository = "https://github.com/aimpact-inc/gen-ui"
 readme = "README.md"
 keywords = ["nshm", "nsh", "a2ui", "generative-ui", "ui"]
 categories = ["gui"]
-# The TSX package nsh.json describes, for `nsh add nsh-gen-ui`.
-include = ["/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE", "/NOTICE", "/nsh.json", "/src/**/*", "/testkit/**/*", "/catalogs/standard/**/*"]
+# The hybrid Rust + TSX package nsh.json describes, for `nsh add nsh-gen-ui`.
+include = [
+    "/Cargo.toml",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+    "/NOTICE",
+    "/nsh.json",
+    "/src/lib.rs",
+    "/packages/nsh/src/**/*",
+    "/testkit/**/*",
+    "/catalogs/standard/catalog.json",
+    "/catalogs/standard/pointer.ts",
+    "/schemas/**/*",
+]
+
+[dependencies]
+gen-ui-nsh = { path = "crates/gen-ui-nsh", version = "0.3.0" }
+nsh-core = "0.9"
 
 [workspace]
 resolver = "3"

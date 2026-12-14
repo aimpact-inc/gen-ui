@@ -1,5 +1,6 @@
 {
   "extends": "./.nsh/tsconfig.json",
   "compilerOptions": { "allowImportingTsExtensions": true, "resolveJsonModule": true },
-  "include": ["**/*.ts", "**/*.tsx", "../../src/**/*.ts", "../../src/**/*.tsx"]
+  "include": ["*.ts", "*.tsx", "support/**/*.ts", "support/**/*.tsx"],
+  "exclude": ["o2-app"]
 }

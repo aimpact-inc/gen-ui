@@ -44,10 +44,57 @@ const CREATE_SURFACE_KEYS: &[&str] = &[
     "dataModel",
     "metadata",
 ];
+const CREATE_SURFACE_KEYS_PERMISSIVE: &[&str] = &[
+    "surfaceId",
+    "catalogId",
+    "sendDataModel",
+    "components",
+    "dataModel",
+    "metadata",
+    "theme",
+];
 const UPDATE_COMPONENTS_KEYS: &[&str] = &["surfaceId", "components"];
 const UPDATE_DATA_MODEL_KEYS: &[&str] = &["surfaceId", "path", "value"];
 const DELETE_SURFACE_KEYS: &[&str] = &["surfaceId"];
 const CALL_RENDERER_FUNCTION_KEYS: &[&str] = &["surfaceId", "functionCallId", "callFunction"];
+
+const fn default_strict_mode() -> bool {
+    true
+}
+
+/// Wire-level message parsing options for [`parse_message_with_options`].
+///
+/// Defaults to strict A2UI v1.0 envelope checking (`strict_mode: true`), which rejects
+/// legacy v0.9 properties such as `createSurface.theme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParseMessageOptions {
+    /// When `true` (default), enforces strict A2UI v1.0 wire keys (rejects `createSurface.theme`).
+    /// When `false` (permissive mode), accepts and drops `createSurface.theme` with zero errors
+    /// so v1.0 surfaces remain theme-independent; all other unexpected keys still fail closed.
+    #[serde(default = "default_strict_mode")]
+    pub strict_mode: bool,
+}
+
+impl Default for ParseMessageOptions {
+    fn default() -> Self {
+        Self::strict()
+    }
+}
+
+impl ParseMessageOptions {
+    /// Strict A2UI v1.0 wire parsing (`strict_mode: true`, rejects `createSurface.theme`).
+    #[must_use]
+    pub const fn strict() -> Self {
+        Self { strict_mode: true }
+    }
+
+    /// Permissive A2UI v1.0 wire parsing (`strict_mode: false`, drops `createSurface.theme`).
+    #[must_use]
+    pub const fn permissive() -> Self {
+        Self { strict_mode: false }
+    }
+}
 
 /// Parsed A2UI v1.0 agent-to-renderer message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -302,8 +349,22 @@ pub fn validate_envelope_metadata(
     }
 }
 
-/// Parses and validates the wire envelope of one A2UI v1.0 message.
+/// Parses and validates the wire envelope of one A2UI v1.0 message using strict defaults
+/// ([`ParseMessageOptions::strict`], which rejects legacy `createSurface.theme`).
 pub fn parse_message(value: &Value, pointer: &str) -> Result<A2uiMessage, Vec<CoreError>> {
+    parse_message_with_options(value, pointer, ParseMessageOptions::strict())
+}
+
+/// Parses and validates the wire envelope of one A2UI v1.0 message with explicit [`ParseMessageOptions`].
+///
+/// In permissive mode (`options.strict_mode == false`), `createSurface.theme` is accepted and
+/// dropped with zero errors so v1.0 surfaces remain theme-independent; all other unexpected keys
+/// still fail closed.
+pub fn parse_message_with_options(
+    value: &Value,
+    pointer: &str,
+    options: ParseMessageOptions,
+) -> Result<A2uiMessage, Vec<CoreError>> {
     let Some(map) = value.as_object() else {
         return Err(vec![CoreError::validation(
             ErrorCode::SchemaInvalid,
@@ -350,7 +411,9 @@ pub fn parse_message(value: &Value, pointer: &str) -> Result<A2uiMessage, Vec<Co
     let op_ptr = join_pointer(pointer, op);
 
     match op {
-        "createSurface" => parse_create_surface(body, &op_ptr).map(A2uiMessage::CreateSurface),
+        "createSurface" => {
+            parse_create_surface(body, &op_ptr, options).map(A2uiMessage::CreateSurface)
+        }
         "updateComponents" => {
             parse_update_components(body, &op_ptr).map(A2uiMessage::UpdateComponents)
         }
@@ -391,6 +454,7 @@ fn check_allowed_keys(
 fn parse_create_surface(
     body: &Value,
     op_ptr: &str,
+    options: ParseMessageOptions,
 ) -> Result<CreateSurfacePayload, Vec<CoreError>> {
     let Some(map) = body.as_object() else {
         return Err(vec![CoreError::validation(
@@ -400,13 +464,12 @@ fn parse_create_surface(
         )]);
     };
     let mut errors = Vec::new();
-    check_allowed_keys(
-        map,
-        CREATE_SURFACE_KEYS,
-        "createSurface",
-        op_ptr,
-        &mut errors,
-    );
+    let allowed = if options.strict_mode {
+        CREATE_SURFACE_KEYS
+    } else {
+        CREATE_SURFACE_KEYS_PERMISSIVE
+    };
+    check_allowed_keys(map, allowed, "createSurface", op_ptr, &mut errors);
 
     let surface_id = match map.get("surfaceId").and_then(Value::as_str) {
         Some(s) if !s.is_empty() => s.to_owned(),
@@ -767,4 +830,71 @@ fn parse_call_renderer_function(
         function_call_id,
         call_function,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn create_surface_theme_rejected_in_strict_mode_and_dropped_in_permissive_mode() {
+        let with_theme = json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "adapter_surface",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "theme": { "primaryColor": "#FF00AA" },
+                "components": [
+                    { "id": "root", "component": "Text", "text": "Theme Independent v1.0" }
+                ]
+            }
+        });
+        let without_theme = json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "adapter_surface",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                    { "id": "root", "component": "Text", "text": "Theme Independent v1.0" }
+                ]
+            }
+        });
+
+        // Strict default rejects legacy `theme`.
+        let err = parse_message(&with_theme, "").expect_err("strict mode must reject theme");
+        assert_eq!(err[0].code, ErrorCode::SchemaInvalid);
+        assert_eq!(err[0].pointer, "/createSurface/theme");
+
+        // Permissive mode accepts and drops `theme`, producing the exact same payload as none.
+        let permissive =
+            parse_message_with_options(&with_theme, "", ParseMessageOptions::permissive())
+                .expect("permissive mode must drop theme with 0 errors");
+        let canonical = parse_message(&without_theme, "").expect("valid without theme");
+        assert_eq!(permissive, canonical);
+        assert!(
+            permissive
+                .to_wire_value()
+                .pointer("/createSurface/theme")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn permissive_mode_still_rejects_other_unknown_create_surface_keys() {
+        let bad = json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "s1",
+                "theme": { "primaryColor": "#FF00AA" },
+                "bogusField": true
+            }
+        });
+        let err = parse_message_with_options(&bad, "", ParseMessageOptions::permissive())
+            .expect_err("non-theme unknown property must still fail closed");
+        assert_eq!(err.len(), 1);
+        assert_eq!(err[0].code, ErrorCode::SchemaInvalid);
+        assert_eq!(err[0].pointer, "/createSurface/bogusField");
+    }
 }

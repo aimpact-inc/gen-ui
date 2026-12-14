@@ -20,8 +20,8 @@ use gen_ui_host::{
     ParsedText, Presentation, PresentationPolicy, PriorReportSurfaceState, PriorSurfaceState,
     ProjectSurfaceInput, RegisteredCatalog, ReportAdmitHooks, ReportAdmitOptions,
     ReportBindingRecord, ReportError, ReportErrorCode, RerunResult, RetryBeginInfo, RetryResult,
-    SnapshotProjectionResult, SnapshotValidationResult, TopologyEntry, TurnQuotaTracker,
-    ValidateComponentOptions, ValidateFunctionCallOptions, ValidationConfig,
+    SnapshotProjectionResult, SnapshotValidationResult, TextDocument, TopologyEntry,
+    TurnQuotaTracker, ValidateComponentOptions, ValidateFunctionCallOptions, ValidationConfig,
     admit_model_submission, admit_report_submission, canonical_json, check_component_channel_rules,
     check_filter_empty_containers, check_host_bound_syntax, check_model_channel_members,
     check_payload_bytes_limit, check_presentation_components, check_surface_structural_limits,
@@ -29,12 +29,12 @@ use gen_ui_host::{
     collect_reachable_component_ids, collect_template_reachable_ids, extract_component_child_refs,
     extract_component_children, find_nested_function_call, is_component_allowed_in_presentation,
     is_exact_data_binding_schema, is_exact_visible_when_schema, is_valid_uax31_identifier,
-    parse_host_binding_path, parse_model_text, parse_ui_input_path, project_surface_for_renderer,
-    register_catalog, register_v1_catalog, report_number_matches, snapshot_digest,
-    validate_citations_and_evidence_numbers, validate_com_aimpact_genui_declaration,
-    validate_common_type, validate_filter_declarations, validate_payload_depth_and_paths,
-    validate_supported_schema_subset, validate_surface_topology, validate_v1_component,
-    validate_v1_function_call, validate_value_against_schema,
+    parse_host_binding_path, parse_model_text, parse_ui_input_path, project_plain_text,
+    project_surface_for_renderer, register_catalog, register_v1_catalog, report_number_matches,
+    snapshot_digest, text_format_of, validate_citations_and_evidence_numbers,
+    validate_com_aimpact_genui_declaration, validate_common_type, validate_filter_declarations,
+    validate_payload_depth_and_paths, validate_supported_schema_subset, validate_surface_topology,
+    validate_v1_component, validate_v1_function_call, validate_value_against_schema,
     validate_value_against_schema_with_text,
 };
 use serde::Deserialize;
@@ -54,6 +54,9 @@ struct HostStateStore {
     comparators: BTreeMap<u32, NumberComparator>,
     items: BTreeMap<u32, HostSurfaceItem>,
     retry_begins: BTreeMap<u32, RetryBeginInfo>,
+    core_validators: BTreeMap<u32, gen_ui_core::SurfaceValidator>,
+    core_data_models: BTreeMap<u32, (gen_ui_core::DataModel, gen_ui_core::AdmissionPolicy)>,
+    reader_states: BTreeMap<u32, gen_ui_core::ReaderStateStore>,
 }
 
 impl HostStateStore {
@@ -984,6 +987,27 @@ pub fn host_parse_model_text(text: &str, format: &str) -> String {
             json!({ "ok": false, "code": err.code, "offset": err.offset, "message": err.message })
                 .to_string()
         }
+    }
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn host_project_plain_text(document_json: &str) -> String {
+    match serde_json::from_str::<TextDocument>(document_json) {
+        Ok(doc) => json!({ "ok": true, "plainText": project_plain_text(&doc) }).to_string(),
+        Err(err) => {
+            json!({ "ok": false, "error": format!("Invalid TextDocument JSON: {err}") }).to_string()
+        }
+    }
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn host_text_format_of(component_def_json: &str, prop: &str) -> String {
+    let val: Value = serde_json::from_str(component_def_json).unwrap_or(Value::Null);
+    match text_format_of(&val, prop) {
+        Ok(fmt) => json!({ "ok": true, "format": fmt.as_str() }).to_string(),
+        Err(error) => json!({ "ok": false, "error": error }).to_string(),
     }
 }
 
@@ -2541,5 +2565,504 @@ pub fn host_comparator_free(handle: u32) {
 pub fn host_item_free(handle: u32) {
     STORE.with(|s| {
         s.borrow_mut().items.remove(&handle);
+    });
+}
+
+// --- Monotonic handle-backed `gen_ui_core` wrappers (GC-safe across Node, Bun, workerd) ----
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_validator_create(
+    catalogs_json: Option<String>,
+    include_standard: bool,
+    policy_json: Option<String>,
+) -> String {
+    let mut registry = gen_ui_core::CatalogRegistry::new();
+    if include_standard {
+        registry.insert(crate::cached_standard_catalog().clone());
+    }
+    if let Some(raw_cats) = catalogs_json.filter(|s| !s.trim().is_empty()) {
+        let cats: Vec<Value> = match serde_json::from_str(&raw_cats) {
+            Ok(c) => c,
+            Err(e) => {
+                return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                    gen_ui_core::ErrorCode::SchemaInvalid,
+                    "",
+                    format!("Invalid catalogs JSON: {e}"),
+                )]);
+            }
+        };
+        for cat in &cats {
+            if let Err(errs) = registry.register_json(cat) {
+                return crate::format_errors_json(&errs);
+            }
+        }
+    }
+    let policy = match crate::parse_policy(policy_json.as_deref()) {
+        Ok(p) => p,
+        Err(e) => return crate::format_errors_json(&[e]),
+    };
+    let validator = gen_ui_core::SurfaceValidator::new(
+        registry,
+        gen_ui_core::ValidationConfig::strict(),
+        policy,
+    );
+    let handle = STORE.with(|s| {
+        let mut st = s.borrow_mut();
+        let id = st.alloc_id();
+        st.core_validators.insert(id, validator);
+        id
+    });
+    json!({ "ok": true, "handle": handle }).to_string()
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_validator_process_batch(
+    handle: u32,
+    messages_json: &str,
+    mode: &str,
+    integrity_boundary: bool,
+) -> String {
+    let mode = match crate::parse_mode(mode) {
+        Ok(m) => m,
+        Err(e) => return crate::format_errors_json(&[e]),
+    };
+    let messages: Vec<Value> = match serde_json::from_str(messages_json) {
+        Ok(m) => m,
+        Err(e) => {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                "",
+                format!("Invalid messages JSON: {e}"),
+            )]);
+        }
+    };
+    STORE.with(|s| {
+        let mut st = s.borrow_mut();
+        let Some(v) = st.core_validators.get_mut(&handle) else {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                "",
+                "Disposed CoreSurfaceValidator handle",
+            )]);
+        };
+        match v.process_batch(&messages, mode, integrity_boundary) {
+            Ok(rev) => json!({ "ok": true, "rev": rev }).to_string(),
+            Err(errs) => crate::format_errors_json(&errs),
+        }
+    })
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_validator_check_integrity(handle: u32) -> String {
+    STORE.with(|s| {
+        let st = s.borrow();
+        let Some(v) = st.core_validators.get(&handle) else {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                "",
+                "Disposed CoreSurfaceValidator handle",
+            )]);
+        };
+        match v.check_integrity() {
+            Ok(()) => json!({ "ok": true }).to_string(),
+            Err(errs) => crate::format_errors_json(&errs),
+        }
+    })
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_validator_submit(
+    handle: u32,
+    surface_id: &str,
+    rev: f64,
+    component_id: &str,
+    values_json: &str,
+) -> String {
+    let rev = match crate::parse_js_rev(rev) {
+        Ok(r) => r,
+        Err(e) => return crate::format_errors_json(&[e]),
+    };
+    let values: Map<String, Value> = match serde_json::from_str(values_json) {
+        Ok(m) => m,
+        Err(e) => {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                "",
+                format!("Invalid submit values JSON: {e}"),
+            )]);
+        }
+    };
+    STORE.with(|s| {
+        let mut st = s.borrow_mut();
+        let Some(v) = st.core_validators.get_mut(&handle) else {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                "",
+                "Disposed CoreSurfaceValidator handle",
+            )]);
+        };
+        match v.submit(surface_id, rev, component_id, &values) {
+            Ok(()) => json!({ "ok": true }).to_string(),
+            Err(errs) => crate::format_errors_json(&errs),
+        }
+    })
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_validator_dismiss(
+    handle: u32,
+    surface_id: &str,
+    rev: f64,
+    component_id: &str,
+) -> String {
+    let rev = match crate::parse_js_rev(rev) {
+        Ok(r) => r,
+        Err(e) => return crate::format_errors_json(&[e]),
+    };
+    STORE.with(|s| {
+        let mut st = s.borrow_mut();
+        let Some(v) = st.core_validators.get_mut(&handle) else {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                "",
+                "Disposed CoreSurfaceValidator handle",
+            )]);
+        };
+        match v.dismiss(surface_id, rev, component_id) {
+            Ok(()) => json!({ "ok": true }).to_string(),
+            Err(errs) => crate::format_errors_json(&errs),
+        }
+    })
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_validator_surface_summary(handle: u32, surface_id: &str) -> String {
+    STORE.with(|s| {
+        let st = s.borrow();
+        let Some(v) = st.core_validators.get(&handle) else {
+            return json!({ "exists": false }).to_string();
+        };
+        match v.surface(surface_id) {
+            Some(surf) => json!({
+                "exists": true,
+                "rev": surf.rev,
+                "componentCount": surf.components.len(),
+                "dataModel": surf.data_model.snapshot(),
+            })
+            .to_string(),
+            None => json!({ "exists": false }).to_string(),
+        }
+    })
+}
+
+#[wasm_bindgen]
+pub fn core_validator_free(handle: u32) {
+    STORE.with(|s| {
+        s.borrow_mut().core_validators.remove(&handle);
+    });
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_data_model_create(
+    initial_json: Option<String>,
+    policy_json: Option<String>,
+) -> String {
+    let policy = match crate::parse_policy(policy_json.as_deref()) {
+        Ok(p) => p,
+        Err(e) => return crate::format_errors_json(&[e]),
+    };
+    let model = match initial_json.filter(|s| !s.trim().is_empty()) {
+        Some(raw) => match serde_json::from_str::<Map<String, Value>>(&raw) {
+            Ok(obj) => gen_ui_core::DataModel::from_object(obj),
+            Err(e) => {
+                return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                    gen_ui_core::ErrorCode::SchemaInvalid,
+                    "",
+                    format!("Invalid initial_data_model: {e}"),
+                )]);
+            }
+        },
+        None => gen_ui_core::DataModel::new(),
+    };
+    let handle = STORE.with(|s| {
+        let mut st = s.borrow_mut();
+        let id = st.alloc_id();
+        st.core_data_models.insert(id, (model, policy));
+        id
+    });
+    json!({ "ok": true, "handle": handle }).to_string()
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_data_model_update(handle: u32, path: &str, value_json: &str) -> String {
+    let val: Value = match serde_json::from_str(value_json) {
+        Ok(v) => v,
+        Err(e) => {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                path,
+                format!("Invalid value JSON: {e}"),
+            )]);
+        }
+    };
+    STORE.with(|s| {
+        let mut st = s.borrow_mut();
+        let Some((model, policy)) = st.core_data_models.get_mut(&handle) else {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                path,
+                "Disposed CoreDataModel handle",
+            )]);
+        };
+        if !policy.allow_update_data_model {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::policy(
+                gen_ui_core::ErrorCode::PrefillForbidden,
+                path,
+                "updateDataModel is disallowed by AdmissionPolicy",
+            )]);
+        }
+        match model.set(path, val, false) {
+            Ok(()) => json!({ "ok": true }).to_string(),
+            Err(e) => crate::format_errors_json(&[e]),
+        }
+    })
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_data_model_input_write(handle: u32, path: &str, value_json: &str) -> String {
+    let val: Value = match serde_json::from_str(value_json) {
+        Ok(v) => v,
+        Err(e) => {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                path,
+                format!("Invalid value JSON: {e}"),
+            )]);
+        }
+    };
+    let binding = match gen_ui_core::parse_data_binding(&json!({ "@path": path }), "") {
+        Ok(b) => b,
+        Err(e) => return crate::format_errors_json(&[e]),
+    };
+    STORE.with(|s| {
+        let mut st = s.borrow_mut();
+        let Some((model, policy)) = st.core_data_models.get_mut(&handle) else {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                path,
+                "Disposed CoreDataModel handle",
+            )]);
+        };
+        match gen_ui_core::write_binding(model, &binding, "/", val, policy) {
+            Ok(resolved) => json!({ "ok": true, "path": resolved }).to_string(),
+            Err(e) => crate::format_errors_json(&[e]),
+        }
+    })
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_data_model_read_path(
+    handle: u32,
+    path: &str,
+    context_path: Option<String>,
+) -> String {
+    let ctx = context_path.as_deref().unwrap_or("/");
+    let binding = gen_ui_core::DataBinding {
+        path: path.to_owned(),
+    };
+    let resolved = gen_ui_core::resolve_data_path(&binding.path, ctx);
+    STORE.with(|s| {
+        let st = s.borrow();
+        let Some((model, _)) = st.core_data_models.get(&handle) else {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                path,
+                "Disposed CoreDataModel handle",
+            )]);
+        };
+        match gen_ui_core::read_binding(model, &binding, ctx) {
+            Ok(Some(v)) => {
+                json!({ "ok": true, "present": true, "path": resolved, "value": v }).to_string()
+            }
+            Ok(None) => json!({ "ok": true, "present": false, "path": resolved }).to_string(),
+            Err(e) => crate::format_errors_json(&[e]),
+        }
+    })
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_data_model_snapshot(handle: u32) -> String {
+    STORE.with(|s| {
+        let st = s.borrow();
+        match st.core_data_models.get(&handle) {
+            Some((model, _)) => model.snapshot().to_string(),
+            None => "{}".to_owned(),
+        }
+    })
+}
+
+#[wasm_bindgen]
+pub fn core_data_model_free(handle: u32) {
+    STORE.with(|s| {
+        s.borrow_mut().core_data_models.remove(&handle);
+    });
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_reader_state_create() -> u32 {
+    STORE.with(|s| {
+        let mut st = s.borrow_mut();
+        let id = st.alloc_id();
+        st.reader_states
+            .insert(id, gen_ui_core::ReaderStateStore::new());
+        id
+    })
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_reader_state_get(
+    handle: u32,
+    bot_id: &str,
+    item_key: &str,
+    component_id: &str,
+) -> String {
+    STORE.with(|s| {
+        let st = s.borrow();
+        match st
+            .reader_states
+            .get(&handle)
+            .and_then(|rs| rs.get(bot_id, item_key, component_id))
+        {
+            Some(v) => json!({ "present": true, "value": v }).to_string(),
+            None => json!({ "present": false }).to_string(),
+        }
+    })
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_reader_state_set(
+    handle: u32,
+    bot_id: &str,
+    item_key: &str,
+    component_id: &str,
+    value_json: &str,
+) -> String {
+    let val: Value = match serde_json::from_str(value_json) {
+        Ok(v) => v,
+        Err(e) => {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                "",
+                format!("Invalid value JSON: {e}"),
+            )]);
+        }
+    };
+    STORE.with(|s| {
+        if let Some(rs) = s.borrow_mut().reader_states.get_mut(&handle) {
+            rs.set(bot_id, item_key, component_id, val);
+        }
+    });
+    json!({ "ok": true }).to_string()
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_reader_state_revalidate_components(
+    handle: u32,
+    bot_id: &str,
+    item_key: &str,
+    components_json: &str,
+) -> String {
+    let comps: Vec<Value> = match serde_json::from_str(components_json) {
+        Ok(c) => c,
+        Err(e) => {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                "",
+                format!("Invalid components JSON: {e}"),
+            )]);
+        }
+    };
+    STORE.with(|s| {
+        if let Some(rs) = s.borrow_mut().reader_states.get_mut(&handle) {
+            rs.revalidate_components(bot_id, item_key, &comps);
+        }
+    });
+    json!({ "ok": true }).to_string()
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_reader_state_get_ui_draft(
+    handle: u32,
+    bot_id: &str,
+    item_key: &str,
+    rev: f64,
+) -> String {
+    let Ok(rev) = crate::parse_js_rev(rev) else {
+        return json!({ "present": false }).to_string();
+    };
+    STORE.with(|s| {
+        let mut st = s.borrow_mut();
+        match st
+            .reader_states
+            .get_mut(&handle)
+            .and_then(|rs| rs.ui_draft(bot_id, item_key, rev))
+        {
+            Some(v) => json!({ "present": true, "value": v }).to_string(),
+            None => json!({ "present": false }).to_string(),
+        }
+    })
+}
+
+#[wasm_bindgen]
+#[must_use]
+pub fn core_reader_state_set_ui_draft(
+    handle: u32,
+    bot_id: &str,
+    item_key: &str,
+    rev: f64,
+    ui_json: &str,
+) -> String {
+    let rev = match crate::parse_js_rev(rev) {
+        Ok(r) => r,
+        Err(e) => return crate::format_errors_json(&[e]),
+    };
+    let val: Value = match serde_json::from_str(ui_json) {
+        Ok(v) => v,
+        Err(e) => {
+            return crate::format_errors_json(&[gen_ui_core::CoreError::validation(
+                gen_ui_core::ErrorCode::SchemaInvalid,
+                "",
+                format!("Invalid ui JSON: {e}"),
+            )]);
+        }
+    };
+    STORE.with(|s| {
+        if let Some(rs) = s.borrow_mut().reader_states.get_mut(&handle) {
+            rs.set_ui_draft(bot_id, item_key, rev, val);
+        }
+    });
+    json!({ "ok": true }).to_string()
+}
+
+#[wasm_bindgen]
+pub fn core_reader_state_free(handle: u32) {
+    STORE.with(|s| {
+        s.borrow_mut().reader_states.remove(&handle);
     });
 }

@@ -101,6 +101,84 @@ export interface HostWasmExports {
     comp_ptr: string,
   ): string;
   host_parse_model_text(text: string, format: string): string;
+  host_project_plain_text(document_json: string): string;
+  host_text_format_of(component_def_json: string, prop: string): string;
+  eval_visible_when(request_json: string): string;
+  core_resolve_data_path(path: string, context_path: string): string;
+  core_validator_create(
+    catalogs_json: string | undefined,
+    include_standard: boolean,
+    policy_json: string | undefined,
+  ): string;
+  core_validator_process_batch(
+    handle: number,
+    messages_json: string,
+    mode: string,
+    integrity_boundary: boolean,
+  ): string;
+  core_validator_check_integrity(handle: number): string;
+  core_validator_submit(
+    handle: number,
+    surface_id: string,
+    rev: number,
+    component_id: string,
+    values_json: string,
+  ): string;
+  core_validator_dismiss(
+    handle: number,
+    surface_id: string,
+    rev: number,
+    component_id: string,
+  ): string;
+  core_validator_surface_summary(handle: number, surface_id: string): string;
+  core_validator_free(handle: number): void;
+  core_data_model_create(
+    initial_json: string | undefined,
+    policy_json: string | undefined,
+  ): string;
+  core_data_model_update(handle: number, path: string, value_json: string): string;
+  core_data_model_input_write(handle: number, path: string, value_json: string): string;
+  core_data_model_read_path(
+    handle: number,
+    path: string,
+    context_path: string | undefined,
+  ): string;
+  core_data_model_snapshot(handle: number): string;
+  core_data_model_free(handle: number): void;
+  core_reader_state_create(): number;
+  core_reader_state_get(
+    handle: number,
+    bot_id: string,
+    item_key: string,
+    component_id: string,
+  ): string;
+  core_reader_state_set(
+    handle: number,
+    bot_id: string,
+    item_key: string,
+    component_id: string,
+    value_json: string,
+  ): string;
+  core_reader_state_revalidate_components(
+    handle: number,
+    bot_id: string,
+    item_key: string,
+    components_json: string,
+  ): string;
+  core_reader_state_get_ui_draft(
+    handle: number,
+    bot_id: string,
+    item_key: string,
+    rev: number,
+  ): string;
+  core_reader_state_set_ui_draft(
+    handle: number,
+    bot_id: string,
+    item_key: string,
+    rev: number,
+    ui_json: string,
+  ): string;
+  core_reader_state_free(handle: number): void;
   host_admit_model_submission(submission_json: string, opts_json: string, callbacks: unknown): string;
   host_classify_component_kind(
     catalogs_spec_json: string,

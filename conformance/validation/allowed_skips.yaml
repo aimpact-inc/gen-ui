@@ -1,7 +1,7 @@
 # Allowed skips for the gen-ui UI-free Host validation conformance harness (ADR-068 O2 (c)).
 # Follows upstream a2ui-project/a2ui@5086aa3 conformance/allowed_skips.yaml schema.
 # Every v1.0 validation case in core/common_types.yaml, core/validator_v1_0.yaml (50/50) and
-# core/message_processor_v1_0.yaml (79/79) executes against src/host/admission/.
+# core/message_processor_v1_0.yaml (79/79) executes against crates/gen-ui-host/src/admission/.
 gen-ui-host-validation:
   - suites:
       - core/common_types.yaml

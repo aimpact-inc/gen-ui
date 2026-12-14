@@ -318,4 +318,15 @@ impl ValidationConfig {
             allow_unknown_elements: false,
         }
     }
+
+    /// Permissive validation config allowing deferred refs, missing root, orphans, and unknown elements.
+    #[must_use]
+    pub const fn permissive() -> Self {
+        Self {
+            allow_orphan_components: true,
+            allow_dangling_references: true,
+            allow_missing_root: true,
+            allow_unknown_elements: true,
+        }
+    }
 }

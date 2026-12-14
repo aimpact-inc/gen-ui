@@ -1,19 +1,27 @@
 import { cardVariants } from "nsh-design";
 import { designTheme } from "nsh-design/themes";
-import { host, mount, openUrl, setTheme, signal, token, View } from "nsh";
+import { host, mount, openUrl, setTheme, signal, Text, token, View } from "nsh";
 import manifest from "./nsh.json";
 import {
-  CatalogRegistry,
-  GenUiItem,
-  GenUiRenderer,
+  GenUiSurface,
+  HybridCatalogRegistry,
+  ReaderStateStore,
   type AcceptedAction,
-  type ComponentImplementation,
   type ComponentInstance,
-  type ItemAppearance,
-  type ReadResult,
-  type RendererSource,
-} from "../../../../src/index.ts";
-import { standardBlockAppearance, standardCatalog, standardUpgradeAppearance, type StandardStrings } from "../../../../catalogs/standard/nsh/index.ts";
+  type CreateSurfaceMessage,
+  type TsxLeafRenderer,
+} from "nsh-gen-ui";
+import { collectFilters, filterSelection, selectVisibleIds, selectionOf, visibleIds } from "nsh-gen-ui/select";
+import {
+  DataAsOf,
+  MODEL_TEXT,
+  MUTED_TEXT,
+  StatusLine,
+  UpgradeNotice,
+  ValueText,
+  valueAt,
+  type StandardStringsInput,
+} from "nsh-gen-ui/standard";
 import {
   destructiveBackgroundAppearance,
   destructiveBlockAppearance,
@@ -23,7 +31,7 @@ import {
   exampleCatalog,
 } from "../../../../testkit/fixtures/render/example-block.tsx";
 
-const STRINGS: StandardStrings = {
+const STRINGS: StandardStringsInput = {
   noValue: "no value",
   aiInterpretation: "AI interpretation",
   dataAsOf: (asOf) => `Data as of ${asOf}`,
@@ -99,21 +107,45 @@ const KIT_ITEMS: Readonly<Record<string, { status: string; snapshot: Record<stri
   kit_failed: { status: "failed", snapshot: { asOf: "2026-12-09", label: "Reading", value: "7" } },
 };
 
-function surface(itemKey: string, components: ComponentInstance[], dataModel: Record<string, unknown>, rev = 1): ReadResult {
+function makeSurface(
+  itemKey: string,
+  components: ComponentInstance[],
+  dataModel: Record<string, unknown>,
+  rev = 1,
+): CreateSurfaceMessage {
   return {
-    kind: "surface",
-    rev,
-    createSurface: { version: "1.0", createSurface: { surfaceId: `${itemKey}.r${rev}`, catalogId: STANDARD, components, dataModel } },
+    version: "1.0",
+    createSurface: { surfaceId: `${itemKey}.r${rev}`, catalogId: STANDARD, components, dataModel },
   };
 }
+
+const CATALOG_SURFACE = makeSurface("cat", CATALOG_COMPONENTS, {
+  bindings: {},
+  status: {},
+  ui: { mode: "brief", frequency: "weekly", note: "" },
+});
+
+const KIT_SURFACES: Readonly<Record<string, CreateSurfaceMessage>> = Object.fromEntries(
+  Object.entries(KIT_ITEMS).map(([itemKey, kit]) => [
+    itemKey,
+    makeSurface(
+      itemKey,
+      [
+        { id: "root", component: "Column", children: ["blk"] },
+        { id: "blk", component: "ExampleBlock", "@catalogId": EXAMPLE, title: "Reading", snapshot: { "@path": "/bindings/reading" } },
+      ],
+      { bindings: { reading: kit.snapshot }, status: { blk: kit.status }, ui: {} },
+    ),
+  ]),
+);
 
 /** The audio item's revision; a new one keeps the AudioPlayer's id and changes its source. */
 const audioRev = signal(1);
 
-function read(itemKey: string): ReadResult {
+function surfaceFor(itemKey: string): CreateSurfaceMessage {
   if (itemKey === "aud1") {
     const rev = audioRev();
-    return surface(
+    return makeSurface(
       itemKey,
       [
         { id: "root", component: "Column", children: ["aud"] },
@@ -123,29 +155,12 @@ function read(itemKey: string): ReadResult {
       rev,
     );
   }
-  const kit = KIT_ITEMS[itemKey];
-  if (kit) {
-    return surface(
-      itemKey,
-      [
-        { id: "root", component: "Column", children: ["blk"] },
-        { id: "blk", component: "ExampleBlock", "@catalogId": EXAMPLE, title: "Reading", snapshot: { "@path": "/bindings/reading" } },
-      ],
-      { bindings: { reading: kit.snapshot }, status: { blk: kit.status }, ui: {} },
-    );
-  }
-  return surface(itemKey, CATALOG_COMPONENTS, { bindings: {}, status: {}, ui: { mode: "brief", frequency: "weekly", note: "" } });
+  return KIT_SURFACES[itemKey] ?? CATALOG_SURFACE;
 }
-
-const source: RendererSource = {
-  read: async (_botId, itemKey) => read(itemKey),
-  act: async (action) => host.post("act", { name: action.name, sourceComponentId: action.sourceComponentId }),
-  retryBlock: async (_itemKey, componentId) => host.post("retry", componentId),
-};
 
 const params = host.params as { scene?: string; variant?: string; useDesign?: boolean };
 const variant = params.variant ?? "good";
-const BLOCKS: Readonly<Record<string, (strings: StandardStrings) => ComponentImplementation>> = {
+const BLOCKS: Readonly<Record<string, (strings: StandardStringsInput) => TsxLeafRenderer>> = {
   good: exampleBlock,
   "dash-for-missing": exampleBlockDashForMissing,
   "fixed-date": exampleBlockFixedDate,
@@ -153,26 +168,13 @@ const BLOCKS: Readonly<Record<string, (strings: StandardStrings) => ComponentImp
   "destructive-background": exampleBlock,
 };
 
-const registry = new CatalogRegistry();
+const store = new ReaderStateStore();
+const registry = new HybridCatalogRegistry();
+registry.registerLeafCatalog(exampleCatalog(BLOCKS[variant]!(STRINGS)));
+
 // The app's link gate: it checks its allow-list and opens the URL itself, synchronously inside the press.
 const openLink = (url: string): void => {
   if (url.startsWith("https://example.org/")) void openUrl(url);
-};
-registry.register(standardCatalog({
-  strings: STRINGS,
-  openLink,
-  ...(params.useDesign ? { cardClass: cardVariants({ variant: "muted", size: "xs" }) } : {}),
-}));
-registry.register(exampleCatalog(BLOCKS[variant]!(STRINGS)));
-const renderer = new GenUiRenderer({ registry, source, profile: true, diagnostics: (d) => host.post("diagnostic", d) });
-
-const appearance: ItemAppearance = {
-  ...(variant === "destructive"
-    ? destructiveBlockAppearance(STRINGS)
-    : variant === "destructive-background"
-      ? destructiveBackgroundAppearance(STRINGS)
-      : standardBlockAppearance(STRINGS)),
-  upgradeRequired: standardUpgradeAppearance(STRINGS),
 };
 
 // The host owns appearance. Keep domain colors from the same manifest when
@@ -193,18 +195,70 @@ host.on("tokens", () =>
   }),
 );
 
+host.on("select_check", () => {
+  const filters = collectFilters(CATALOG_COMPONENTS).map((f) => f.filterId);
+  const activeSel = filterSelection(store, "bot", "cat", CATALOG_COMPONENTS);
+  const activeIds = selectVisibleIds(store, "bot", "cat", CATALOG_COMPONENTS);
+  const manualSel = selectionOf(CATALOG_COMPONENTS, (id) => (id === "flt" ? "quarterly" : undefined));
+  const manualVis = visibleIds(CATALOG_COMPONENTS, manualSel);
+  const resolvedPtr = valueAt({ meta: { asOf: "2026-12-14" } }, "/meta/asOf");
+  host.post("select_check", {
+    filters,
+    activePeriod: activeSel.period,
+    activeHasQtr: activeIds.includes("nar_qtr"),
+    activeHasAnn: activeIds.includes("nar_ann"),
+    manualHasQtr: manualVis.has("nar_qtr"),
+    manualHasAnn: manualVis.has("nar_ann"),
+    resolvedPtr,
+  });
+});
+
 host.on("audio_rev2", () => audioRev.set(2));
 const acceptedActions = signal<readonly AcceptedAction[]>([]);
 host.on("accept_feedback", () => acceptedActions.set([{ sourceComponentId: "form", name: "send_feedback" }]));
 
 const items = params.scene === "kit" ? Object.keys(KIT_ITEMS) : params.scene === "audio" ? ["aud1"] : ["cat"];
+const cardClass = params.useDesign ? cardVariants({ variant: "muted", size: "xs" }) : undefined;
 
 mount(() => (
   <View class="flex-1 gap-3 bg-background p-4">
-    <Each of={items} key={(itemKey) => itemKey}>
-      {(itemKey) => (
-        <GenUiItem renderer={renderer} botId="bot" itemKey={itemKey()} projection={() => ({ rev: itemKey() === "aud1" ? audioRev() : 1, acceptedActions: acceptedActions() })} appearance={appearance} />
-      )}
-    </Each>
+    <If when={params.scene === "primitives"}>
+      <View class="gap-2">
+        <Text testID="prim-model" class={`text-sm ${MODEL_TEXT}`}>Model text sample</Text>
+        <Text testID="prim-muted" class={`text-xs ${MUTED_TEXT}`}>Muted text sample</Text>
+        <DataAsOf testID="prim-asof" snapshot={{ asOf: "2026-12-14" }} asOf="/asOf" strings={STRINGS} />
+        <ValueText testID="prim-missing" value={undefined} label="Missing metric" noValue={STRINGS.noValue} />
+        <StatusLine testID="prim-status" status="degraded" text="Partial feed" />
+        <UpgradeNotice testID="prim-upgrade" strings={STRINGS} detail="example.org/other/v2" />
+      </View>
+    </If>
+    <If when={params.scene !== "primitives"}>
+      <Each of={items} key={(itemKey) => itemKey}>
+        {(itemKey) => (
+          <GenUiSurface
+            botId="bot"
+            itemKey={itemKey()}
+            surface={surfaceFor(itemKey())}
+            projection={{ rev: itemKey() === "aud1" ? audioRev() : 1, acceptedActions: acceptedActions() }}
+            readerState={store}
+            catalogRegistry={registry}
+            profile={true}
+            strings={STRINGS}
+            cardClass={cardClass}
+            renderBlockStatus={
+              variant === "destructive"
+                ? destructiveBlockAppearance(STRINGS, itemKey())
+                : variant === "destructive-background"
+                  ? destructiveBackgroundAppearance(STRINGS)
+                  : undefined
+            }
+            onAction={(action) => host.post("act", { name: action.name, sourceComponentId: action.sourceComponentId })}
+            onRetry={(ev) => host.post("retry", ev.componentId)}
+            onDiagnostic={(d) => host.post("diagnostic", d)}
+            onOpenLink={(ev) => openLink(ev.url)}
+          />
+        )}
+      </Each>
+    </If>
   </View>
 ));

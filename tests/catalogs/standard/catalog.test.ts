@@ -22,14 +22,14 @@ test("the gen-ui and standard catalog bundles never name openUrl", async () => {
   // A consumer's release-isolation check lets only its own link module name `openUrl`; any identifier or string
   // `openUrl` in a gen-ui chunk fails its bundle.
   const built = await esbuild.build({
-    entryPoints: ["src/index.ts", "catalogs/standard/nsh/index.ts"],
+    entryPoints: ["packages/nsh/src/index.ts", "packages/nsh/src/standard.tsx"],
     absWorkingDir: ROOT,
     bundle: true,
     write: false,
     format: "esm",
     platform: "neutral",
     outdir: "out",
-    external: ["nsh", "nsh/*"],
+    external: ["nsh", "nsh/*", "nsh-gen-ui/native"],
     jsx: "preserve",
     legalComments: "none",
   });

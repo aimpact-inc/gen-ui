@@ -1,9 +1,14 @@
 #![forbid(unsafe_code)]
 //! A2UI v1.0 NSH adapter conformance tests on the native Rust `gen-ui-nsh` renderer.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use gen_ui_nsh::{DiagnosticKind, SurfaceDiagnosticEvent, gen_ui_surface};
+use gen_ui_core::data_model::DataModel;
+use gen_ui_nsh::{
+    CatalogRegistryHandle, DiagnosticKind, NativeComponentRenderer, SurfaceDiagnosticEvent,
+    gen_ui_surface, resolve_accessibility,
+};
 use nsh_core::element::EngineContext;
 use nsh_core::prelude::*;
 use nsh_engine::EngineConfig;
@@ -14,6 +19,7 @@ use serde_json::{Value, json};
 struct ConformanceCtx {
     surface: Value,
     diagnostics: Arc<Mutex<Vec<SurfaceDiagnosticEvent>>>,
+    registry: Option<CatalogRegistryHandle>,
 }
 
 struct ConformanceApp;
@@ -28,22 +34,34 @@ impl Component for ConformanceApp {
             .as_ref()
             .clone();
         let diags = ctx.diagnostics;
-        gen_ui_surface()
+        let mut surf = gen_ui_surface()
             .bot_id(SharedString::new_static("conf"))
             .item_key(SharedString::new_static("c1"))
             .surface(Some(ctx.surface))
             .profile(true)
             .on_diagnostic(move |d: &SurfaceDiagnosticEvent| {
                 diags.lock().expect("diags").push(d.clone());
-            })
+            });
+        if let Some(reg) = ctx.registry {
+            surf = surf.catalog_registry_id(Some(reg.id()));
+        }
+        surf
     }
 }
 
 fn mount_surface(surface: Value) -> (Headless, Arc<Mutex<Vec<SurfaceDiagnosticEvent>>>) {
+    mount_surface_with_registry(surface, None)
+}
+
+fn mount_surface_with_registry(
+    surface: Value,
+    registry: Option<CatalogRegistryHandle>,
+) -> (Headless, Arc<Mutex<Vec<SurfaceDiagnosticEvent>>>) {
     let diagnostics = Arc::new(Mutex::new(Vec::new()));
     let ctx = ConformanceCtx {
         surface,
         diagnostics: Arc::clone(&diagnostics),
+        registry,
     };
     let config = EngineConfig {
         viewport: Size::new(Points(1000.0), Points(1800.0)),
@@ -62,7 +80,7 @@ fn template_loops_expressions_and_accessibility_conform_to_a2ui_v1() {
             "surfaceId": "conf.r1",
             "catalogId": "aimpact-inc/gen-ui/standard/v1",
             "components": [
-                { "id": "root", "component": "Column", "children": ["summary", "items_list", "a11y_badge"] },
+                { "id": "root", "component": "Column", "children": ["summary", "items_list", "a11y_badge", "email_input"] },
                 {
                     "id": "summary",
                     "component": "Text",
@@ -90,13 +108,25 @@ fn template_loops_expressions_and_accessibility_conform_to_a2ui_v1() {
                     "label": "Verified",
                     "@accessibility": {
                         "label": "Verified metric badge",
-                        "description": "Computed directly from source"
+                        "description": "Computed directly from source",
+                        "live": "polite"
+                    }
+                },
+                {
+                    "id": "email_input",
+                    "component": "TextField",
+                    "label": "Your Email",
+                    "value": { "@path": "/ui/email" },
+                    "@accessibility": {
+                        "description": "Enter a valid email address",
+                        "live": "assertive"
                     }
                 }
             ],
             "dataModel": {
                 "stats": { "total": 3, "ratio": 98.45 },
-                "items": [{ "name": "Alpha" }, { "name": "Beta" }, { "name": "Gamma" }]
+                "items": [{ "name": "Alpha" }, { "name": "Beta" }, { "name": "Gamma" }],
+                "ui": { "email": "" }
             }
         }
     });
@@ -121,7 +151,56 @@ fn template_loops_expressions_and_accessibility_conform_to_a2ui_v1() {
             .as_deref(),
         Some("Computed directly from source")
     );
+
+    // `TextField` attaches `role = Textbox` and `@accessibility` directly on the `Input`.
+    let input_a11y = app
+        .screen()
+        .accessibility(Some("id:a2ui-c1-email_input-input"))
+        .unwrap()
+        .expect("TextField Input must be in accessibility tree");
+    assert_eq!(input_a11y.role, Some(AccessibilityRole::Textbox));
+    assert_eq!(input_a11y.label.as_deref(), Some("Your Email"));
+    assert_eq!(
+        input_a11y.description.as_deref(),
+        Some("Enter a valid email address")
+    );
+    assert!(app.screen().matches("id:a2ui-c1-email_input").unwrap());
+
     assert!(diags.lock().expect("diags").is_empty());
+}
+
+#[test]
+fn resolve_accessibility_reads_v1_live_attribute_with_legacy_fallback() {
+    let model = DataModel::from_object(
+        json!({ "lbl": "Alert", "hide": true })
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let raw_v1 = json!({
+        "id": "alert",
+        "component": "Text",
+        "@accessibility": {
+            "label": { "@path": "/lbl" },
+            "description": "Critical",
+            "live": "assertive",
+            "liveRegion": "polite",
+            "hidden": { "@path": "/hide" }
+        }
+    });
+    let resolved = resolve_accessibility(&raw_v1, &model, "/", None);
+    assert_eq!(resolved.label.as_deref(), Some("Alert"));
+    assert_eq!(resolved.description.as_deref(), Some("Critical"));
+    assert_eq!(resolved.live_region.as_deref(), Some("assertive"));
+    assert!(resolved.hidden);
+
+    let raw_legacy = json!({
+        "id": "status",
+        "component": "Text",
+        "@accessibility": { "liveRegion": "polite" }
+    });
+    let resolved_legacy = resolve_accessibility(&raw_legacy, &model, "/", None);
+    assert_eq!(resolved_legacy.live_region.as_deref(), Some("polite"));
 }
 
 #[test]
@@ -154,6 +233,13 @@ fn cycles_unknown_components_blocked_writes_and_raw_html_fail_closed() {
         d.kind == DiagnosticKind::TextMarkup && d.component_id.as_deref() == Some("bad_html")
     }));
 
+    // Cyclic reference fails closed with `CyclicReference` / `CYCLIC_REFERENCE` diagnostic.
+    assert!(diags.lock().expect("diags").iter().any(|d| {
+        d.kind == DiagnosticKind::CyclicReference
+            && d.code.as_deref() == Some("CYCLIC_REFERENCE")
+            && d.component_id.as_deref() == Some("cycle_a")
+    }));
+
     // Unknown component takes no layout and emits UnknownComponent diagnostic.
     assert!(!app.screen().matches("id:a2ui-c1-ghost").unwrap());
     assert!(diags.lock().expect("diags").iter().any(|d| {
@@ -168,4 +254,145 @@ fn cycles_unknown_components_blocked_writes_and_raw_html_fail_closed() {
     assert!(diags.lock().expect("diags").iter().any(|d| {
         d.kind == DiagnosticKind::WriteBlocked && d.path.as_deref() == Some("/bindings/secret")
     }));
+}
+
+#[test]
+fn keyed_template_repeater_preserves_row_identity_across_insert_reorder_and_delete() {
+    let row_mounts: Arc<Mutex<BTreeMap<String, usize>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let mounts_cb = Arc::clone(&row_mounts);
+
+    let registry = CatalogRegistryHandle::with_standard();
+    let probe_catalog = json!({
+        "protocolVersion": "1.0",
+        "catalogId": "example.org/repeater-probe/v1",
+        "components": {
+            "KeyedRow": {
+                "type": "object",
+                "properties": {
+                    "component": { "const": "KeyedRow" },
+                    "child": { "type": "string" }
+                },
+                "required": ["component", "child"]
+            }
+        }
+    });
+
+    let mut renderers: BTreeMap<String, NativeComponentRenderer> = BTreeMap::new();
+    renderers.insert(
+        "KeyedRow".to_owned(),
+        Arc::new(move |ctx| {
+            *mounts_cb
+                .lock()
+                .expect("mounts")
+                .entry(ctx.data_path.to_owned())
+                .or_insert(0) += 1;
+            let child_id = ctx.raw.get("child").and_then(Value::as_str).unwrap_or("");
+            view()
+                .test_id(ctx.test_id)
+                .child((ctx.render_child)(child_id, ctx.data_path, None))
+                .into_element()
+        }),
+    );
+    registry
+        .with_mut(|r| r.register_native_catalog(&probe_catalog, renderers))
+        .expect("register repeater probe catalog");
+
+    // `ChoicePicker` with `selectionMode: "multiple"` writes an array to `/ui/items`,
+    // exercising real insert and delete mutations on the keyed `each` template repeater.
+    let surface = json!({
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "rep.r1",
+            "catalogId": "aimpact-inc/gen-ui/standard/v1",
+            "components": [
+                { "id": "root", "component": "Column", "children": ["picker", "items_list"] },
+                {
+                    "id": "picker",
+                    "component": "ChoicePicker",
+                    "label": "Items",
+                    "selectionMode": "multiple",
+                    "options": [
+                        { "label": "Alpha", "value": "Alpha" },
+                        { "label": "Gamma", "value": "Gamma" },
+                        { "label": "Beta", "value": "Beta" }
+                    ],
+                    "value": { "@path": "/ui/items" }
+                },
+                {
+                    "id": "items_list",
+                    "component": "List",
+                    "children": { "componentId": "row_shell", "path": "/ui/items" }
+                },
+                {
+                    "id": "row_shell",
+                    "component": "KeyedRow",
+                    "@catalogId": "example.org/repeater-probe/v1",
+                    "child": "row_text"
+                },
+                {
+                    "id": "row_text",
+                    "component": "Text",
+                    "text": {
+                        "@call": "formatString",
+                        "args": { "value": "Row: ${.}" }
+                    }
+                }
+            ],
+            "dataModel": {
+                "ui": { "items": ["Alpha", "Beta"] }
+            }
+        }
+    });
+
+    let (mut app, diags) = mount_surface_with_registry(surface, Some(registry));
+    app.wait_for("text:Row: Alpha").expect("initial row 0");
+    assert!(app.shows("Row: Beta"));
+    {
+        let m = row_mounts.lock().expect("mounts");
+        assert_eq!(m.get("/ui/items/0"), Some(&1));
+        assert_eq!(m.get("/ui/items/1"), Some(&1));
+        assert_eq!(m.get("/ui/items/2"), None);
+    }
+
+    // Insert "Gamma" in the middle -> ["Alpha", "Gamma", "Beta"].
+    // Keyed `each` MUST preserve `/ui/items/0` and `/ui/items/1` without remounting them!
+    app.press("id:a2ui-c1-picker-option-Gamma")
+        .expect("insert Gamma");
+    app.wait_for("text:Row: Gamma").expect("Gamma shown");
+    assert!(app.shows("Row: Alpha"));
+    assert!(app.shows("Row: Beta"));
+    {
+        let m = row_mounts.lock().expect("mounts");
+        assert_eq!(
+            m.get("/ui/items/0"),
+            Some(&1),
+            "row 0 must keep identity on insert"
+        );
+        assert_eq!(
+            m.get("/ui/items/1"),
+            Some(&1),
+            "row 1 must keep identity on insert"
+        );
+        assert_eq!(m.get("/ui/items/2"), Some(&1), "new row 2 mounted once");
+    }
+
+    // Delete "Alpha" and "Gamma" -> ["Beta"].
+    // Keyed `each` MUST keep `/ui/items/0` mounted with the exact same view identity!
+    app.press("id:a2ui-c1-picker-option-Alpha")
+        .expect("delete Alpha");
+    app.press("id:a2ui-c1-picker-option-Gamma")
+        .expect("delete Gamma");
+    assert!(app.shows("Row: Beta"));
+    assert!(!app.shows("Row: Alpha"));
+    assert!(!app.shows("Row: Gamma"));
+    {
+        let m = row_mounts.lock().expect("mounts");
+        assert_eq!(
+            m.get("/ui/items/0"),
+            Some(&1),
+            "row 0 must preserve identity after deleting leading elements"
+        );
+    }
+
+    assert!(diags.lock().expect("diags").is_empty());
 }

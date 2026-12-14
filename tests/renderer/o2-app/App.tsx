@@ -1,38 +1,50 @@
 /**
  * ADR-068 O2 size probe: the smallest app that mounts one generative UI item through the package entry,
- * with the standard-catalog fixture registered. Built with `nsh build --release`; its JS bundle is measured.
+ * using the built-in Rust standard catalog. Built with `nsh build --release`; its JS bundle is measured.
  */
-import { mount, View } from "nsh";
-import { CatalogRegistry, GenUiItem, GenUiRenderer, type ReadResult } from "nsh-gen-ui";
-import standardCatalogJson from "../../../fixtures/catalogs/standard/catalog.json";
-import { standardFixtureComponents, visibleWhenRule } from "../support/catalogs.tsx";
+import { mount, signal, View } from "nsh";
+import {
+  createSurfaceController,
+  GenUiSurface,
+  ReaderStateStore,
+  type CreateSurfaceMessage,
+  type ReadResult,
+} from "nsh-gen-ui";
 
-const registry = new CatalogRegistry();
-registry.register({ definition: standardCatalogJson as never, components: standardFixtureComponents({ textFieldDrafts: true }), visibility: visibleWhenRule });
+const surface: CreateSurfaceMessage = {
+  version: "1.0",
+  createSurface: {
+    surfaceId: "item.r1",
+    catalogId: "aimpact-inc/gen-ui/standard/v1",
+    components: [{ id: "root", component: "Text", text: "Hello **gen-ui**" }],
+    dataModel: { bindings: {}, status: {}, ui: {} },
+  },
+};
 
-const read = (): ReadResult => ({
+const read = async (): Promise<ReadResult> => ({
   kind: "surface",
   rev: 1,
-  createSurface: {
-    version: "1.0",
-    createSurface: {
-      surfaceId: "item.r1",
-      catalogId: "aimpact-inc/gen-ui/standard/v1",
-      components: [{ id: "root", component: "Text", text: "Hello **gen-ui**" }],
-      dataModel: { bindings: {}, status: {}, ui: {} },
-    },
-  },
+  createSurface: surface,
 });
 
-const renderer = new GenUiRenderer({
-  registry,
-  profile: true,
-  diagnostics: () => {},
-  source: { read: async () => read(), act: async () => {}, retryBlock: async () => {} },
+const readerState = new ReaderStateStore();
+const controller = createSurfaceController({
+  botId: "bot",
+  itemKey: "item",
+  read,
 });
+const snap = signal(controller.snapshot);
+controller.subscribe(() => snap.set(controller.snapshot));
+controller.setProjection({ rev: 1, acceptedActions: [] });
 
 mount(() => (
-  <View class="flex-1 p-4">
-    <GenUiItem renderer={renderer} botId="bot" itemKey="item" projection={() => ({ rev: 1, acceptedActions: [] })} />
+  <View class="flex-1 bg-background p-4">
+    <GenUiSurface
+      botId="bot"
+      itemKey="item"
+      surface={snap().surface}
+      projection={snap().projection}
+      readerState={readerState}
+    />
   </View>
 ));

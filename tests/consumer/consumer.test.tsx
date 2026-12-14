@@ -14,8 +14,13 @@ describe("an app that depends on gen-ui through nsh.json", () => {
     await app.waitFor("text:125.5");
     expect(app.shows("text:Filters: period")).toBe(true);
     expect(app.shows("text:Diagnostics: 0")).toBe(true);
+    expect(app.shows("text:Data as of 2026-12-14")).toBe(true);
+    expect(app.shows("text:Annual revenue rose 12%.")).toBe(true);
     expect(app.shows("text:Quarterly revenue rose 3%.")).toBe(false);
     expect(checkMissingValue(app, "id:a2ui-cat-mt_missing-value", "no value")).toEqual([]);
+    await app.press("id:a2ui-cat-flt-option-quarterly");
+    expect(app.shows("text:Quarterly revenue rose 3%.")).toBe(true);
+    expect(app.shows("text:Annual revenue rose 12%.")).toBe(false);
   });
 
   test("checks domain props against the installed standard definition", () => {

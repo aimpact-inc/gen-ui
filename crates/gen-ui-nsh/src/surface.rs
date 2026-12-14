@@ -30,7 +30,9 @@ use crate::registry::{
     ComponentImplKind, NativeRenderContext, RustCatalogRegistry, STANDARD_CATALOG_ID,
     snapshot_registry,
 };
-use crate::standard_catalog::{render_standard_component, upgrade_notice, wrap_block_status};
+use crate::standard_catalog::{
+    render_standard_component, upgrade_notice_view, wrap_block_status,
+};
 use crate::types::{
     BlockStatusInfo, ComponentFallbackProps, DesignRecipe, DiagnosticKind, LeafAccessibility,
     LeafRenderProps, StandardStrings, SurfaceActionEvent, SurfaceDiagnosticEvent,
@@ -295,9 +297,9 @@ struct SurfaceEnv {
     component_errors: Signal<BTreeMap<String, String>>,
     projection: Prop<Option<SurfaceProjection>>,
     strings: StandardStrings,
-    design: DesignRecipe,
-    card_class_override: Option<SharedString>,
-    card_style_override: Option<Style>,
+    design_recipe: Prop<Option<DesignRecipe>>,
+    card_class: Prop<Option<SharedString>>,
+    card_style: Prop<Style>,
     render_leaf: Option<Renderer<LeafRenderProps>>,
     render_fallback: Option<Renderer<ComponentFallbackProps>>,
     render_block_status: Option<Renderer<BlockStatusInfo>>,
@@ -306,6 +308,34 @@ struct SurfaceEnv {
     emit_diagnostic: Rc<dyn Fn(SurfaceDiagnosticEvent)>,
     emit_open_link: Rc<dyn Fn(SurfaceOpenLinkEvent)>,
     reported_unknowns: Rc<RefCell<BTreeSet<String>>>,
+    reported_cycles: Rc<RefCell<BTreeSet<String>>>,
+    input_focus: Rc<RefCell<InputFocus>>,
+    /// Identifies this build of the component tree in `InputFocus::focused`.
+    build_id: u64,
+}
+
+/// Which text input holds the keyboard focus, kept outside the component tree because a new
+/// `surface` or `rev` rebuilds every element.
+#[derive(Default)]
+struct InputFocus {
+    builds: u64,
+    /// `(build_id, input test id)`. The build tells a late blur of a replaced input from a
+    /// blur of the input that took its place.
+    focused: Option<(u64, String)>,
+    /// Input of the replaced tree whose successor takes the focus when it is built.
+    restore: Option<String>,
+}
+
+impl InputFocus {
+    fn begin_build(&mut self) -> u64 {
+        self.builds += 1;
+        // An unclaimed restore stays: `Tabs` builds its panel late, so a rebuild for `projection`
+        // can be replaced by the one for `surface` before the input exists.
+        if let Some((_, id)) = self.focused.take() {
+            self.restore = Some(id);
+        }
+        self.builds
+    }
 }
 
 impl SurfaceEnv {
@@ -474,6 +504,54 @@ impl SurfaceEnv {
             });
         }
     }
+
+    fn emit_cycle_once(&self, component_id: &str) {
+        let key = format!("{}|{}", self.surface_id, component_id);
+        if self.reported_cycles.borrow_mut().insert(key) {
+            (self.emit_diagnostic)(SurfaceDiagnosticEvent {
+                kind: DiagnosticKind::CyclicReference,
+                surface_id: Some(SharedString::from(self.surface_id.clone())),
+                component_id: Some(SharedString::from(component_id.to_owned())),
+                code: Some(SharedString::new_static("CYCLIC_REFERENCE")),
+                message: Some(SharedString::from(format!(
+                    "Cyclic component reference detected at component '{component_id}'"
+                ))),
+                path: None,
+                prop: None,
+                offset: None,
+                component_type: None,
+            });
+        }
+    }
+}
+
+/// Template repeater row index (static for imperative native child calls, reactive for keyed `each`).
+#[derive(Clone, Copy)]
+pub(crate) enum TemplateIndex {
+    Static(usize),
+    Reactive(ReadSignal<usize>),
+}
+
+impl TemplateIndex {
+    pub(crate) fn get(self) -> usize {
+        match self {
+            Self::Static(i) => i,
+            Self::Reactive(sig) => sig.get(),
+        }
+    }
+
+    pub(crate) fn get_untracked(self) -> usize {
+        match self {
+            Self::Static(i) => i,
+            Self::Reactive(sig) => sig.get_untracked(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TemplateEntry {
+    key: String,
+    data_path: String,
 }
 
 /// Per-node render context shared between `surface.rs` and `standard_catalog.rs`.
@@ -485,20 +563,72 @@ pub(crate) struct NodeRenderCtx {
     pub(crate) component_type: String,
     pub(crate) test_id: String,
     pub(crate) data_path: String,
-    pub(crate) template_index: Option<usize>,
+    pub(crate) template_index: Option<TemplateIndex>,
     pub(crate) raw: Value,
     pub(crate) props: Value,
     pub(crate) schema: Option<Value>,
     pub(crate) accessibility: LeafAccessibility,
     pub(crate) strings: StandardStrings,
-    pub(crate) design: DesignRecipe,
-    pub(crate) card_class_override: Option<SharedString>,
-    pub(crate) card_style_override: Option<Style>,
     pub(crate) form_locked: Rc<dyn Fn() -> bool>,
     ancestors: Rc<BTreeSet<String>>,
 }
 
 impl NodeRenderCtx {
+    /// Whether this input replaces the one that held the focus before the tree was rebuilt.
+    pub(crate) fn take_restored_focus(&self) -> bool {
+        let mut focus = self.env.input_focus.borrow_mut();
+        let restored = focus.restore.as_deref() == Some(self.test_id.as_str());
+        if restored {
+            // Recorded now, not on the focus event: `surface` and `projection` often change one
+            // after the other, and the second rebuild runs before that event arrives.
+            focus.focused = Some((self.env.build_id, self.test_id.clone()));
+            focus.restore = None;
+        }
+        restored
+    }
+
+    pub(crate) fn input_focused(&self) {
+        let mut focus = self.env.input_focus.borrow_mut();
+        focus.focused = Some((self.env.build_id, self.test_id.clone()));
+        focus.restore = None;
+    }
+
+    pub(crate) fn input_blurred(&self) {
+        let mut focus = self.env.input_focus.borrow_mut();
+        if focus
+            .focused
+            .as_ref()
+            .is_some_and(|(build, id)| *build == self.env.build_id && *id == self.test_id)
+        {
+            focus.focused = None;
+        }
+    }
+
+    pub(crate) fn design_recipe_prop(&self) -> Prop<Option<DesignRecipe>> {
+        self.env.design_recipe
+    }
+
+    pub(crate) fn card_class_prop(&self) -> Prop<Option<SharedString>> {
+        self.env.card_class
+    }
+
+    pub(crate) fn card_style_prop(&self) -> Prop<Style> {
+        self.env.card_style
+    }
+
+    pub(crate) fn has_dynamic_accessibility(&self) -> bool {
+        self.raw
+            .get("@accessibility")
+            .is_some_and(contains_dynamic_expr)
+    }
+
+    pub(crate) fn resolve_accessibility_reactive(&self) -> LeafAccessibility {
+        let idx = self.template_index.map(TemplateIndex::get);
+        self.env
+            .data_model
+            .with(|m| resolve_accessibility(&self.raw, m, &self.data_path, idx))
+    }
+
     pub(crate) fn with_form_locked(&self, locked: Rc<dyn Fn() -> bool>) -> Self {
         let mut next = self.clone();
         next.form_locked = locked;
@@ -555,6 +685,19 @@ impl NodeRenderCtx {
             return;
         };
         let Some(event) = action.get("event").and_then(Value::as_object) else {
+            self.emit_diagnostic(SurfaceDiagnosticEvent {
+                kind: DiagnosticKind::A2uiError,
+                surface_id: Some(SharedString::from(self.surface_id.clone())),
+                component_id: Some(SharedString::from(self.component_id.clone())),
+                code: Some(SharedString::new_static("UNSUPPORTED_ACTION")),
+                message: Some(SharedString::new_static(
+                    "Only `event` actions are supported; this action was not sent",
+                )),
+                path: None,
+                prop: Some(SharedString::from(action_prop.to_owned())),
+                offset: None,
+                component_type: Some(SharedString::from(self.component_type.clone())),
+            });
             return;
         };
         let Some(name) = event.get("name").and_then(Value::as_str) else {
@@ -566,7 +709,7 @@ impl NodeRenderCtx {
             let eval_cx = EvalContext {
                 data_model: &model,
                 context_path: &self.data_path,
-                index: self.template_index,
+                index: self.template_index.map(TemplateIndex::get_untracked),
             };
             for (k, v) in ctx_obj {
                 let resolved = evaluate_dynamic_value(v, &eval_cx)
@@ -584,7 +727,7 @@ impl NodeRenderCtx {
         &self,
         child_id: &str,
         data_path: &str,
-        template_index: Option<usize>,
+        template_index: Option<TemplateIndex>,
     ) -> AnyElement {
         render_node(
             Rc::clone(&self.env),
@@ -609,58 +752,68 @@ impl NodeRenderCtx {
             && let Some(raw_path) = obj.get("path").and_then(Value::as_str)
         {
             let resolved_list_path = resolve_data_path(raw_path, &self.data_path);
-            let env_tpl = Rc::clone(&self.env);
+            let env_items = Rc::clone(&self.env);
+            let env_row = Rc::clone(&self.env);
             let tpl_id = template_comp_id.to_owned();
             let form_locked = Rc::clone(&self.form_locked);
             let ancestors = Rc::clone(&self.ancestors);
-            return vec![dynamic(move || {
-                let items: Vec<(String, usize)> = env_tpl.data_model.with(|model| {
-                    match model.get(&resolved_list_path).ok().flatten() {
-                        Some(Value::Array(arr)) => (0..arr.len())
-                            .map(|idx| {
-                                let p = if resolved_list_path == "/" {
-                                    format!("/{idx}")
-                                } else {
-                                    format!("{resolved_list_path}/{idx}")
-                                };
-                                (p, idx)
-                            })
-                            .collect(),
-                        Some(Value::Object(map)) => map
-                            .keys()
-                            .enumerate()
-                            .map(|(idx, key)| {
-                                let p = if resolved_list_path == "/" {
-                                    format!("/{key}")
-                                } else {
-                                    format!("{resolved_list_path}/{key}")
-                                };
-                                (p, idx)
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    }
-                });
-                items
-                    .into_iter()
-                    .map(|(item_path, idx)| {
-                        render_node(
-                            Rc::clone(&env_tpl),
-                            &tpl_id,
-                            &item_path,
-                            Some(idx),
-                            Rc::clone(&form_locked),
-                            Rc::clone(&ancestors),
-                        )
+            return vec![each(
+                move || -> Vec<TemplateEntry> {
+                    env_items.data_model.with(|model| {
+                        match model.get(&resolved_list_path).ok().flatten() {
+                            Some(Value::Array(arr)) => (0..arr.len())
+                                .map(|idx| {
+                                    let p = if resolved_list_path == "/" {
+                                        format!("/{idx}")
+                                    } else {
+                                        format!("{resolved_list_path}/{idx}")
+                                    };
+                                    TemplateEntry {
+                                        key: p.clone(),
+                                        data_path: p,
+                                    }
+                                })
+                                .collect(),
+                            Some(Value::Object(map)) => map
+                                .keys()
+                                .map(|key| {
+                                    let escaped = key.replace('~', "~0").replace('/', "~1");
+                                    let p = if resolved_list_path == "/" {
+                                        format!("/{escaped}")
+                                    } else {
+                                        format!("{resolved_list_path}/{escaped}")
+                                    };
+                                    TemplateEntry {
+                                        key: p.clone(),
+                                        data_path: p,
+                                    }
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        }
                     })
-                    .collect::<Vec<_>>()
-            })];
+                },
+                |entry: &TemplateEntry| entry.key.clone(),
+                move |entry_sig: ReadSignal<TemplateEntry>, idx_sig: ReadSignal<usize>| {
+                    let entry = entry_sig.get_untracked();
+                    render_node(
+                        Rc::clone(&env_row),
+                        &tpl_id,
+                        &entry.data_path,
+                        Some(TemplateIndex::Reactive(idx_sig)),
+                        Rc::clone(&form_locked),
+                        Rc::clone(&ancestors),
+                    )
+                },
+            )];
         }
         Vec::new()
     }
 }
 
-fn make_test_id(item_key: &str, component_id: &str, data_path: &str) -> String {
+/// Computes the deterministic A2UI test ID (`a2ui-<itemKey>-<componentId>` or scoped template suffix).
+#[must_use]
+pub fn make_test_id(item_key: &str, component_id: &str, data_path: &str) -> String {
     if !data_path.is_empty() && data_path != "/" {
         let mut suffix = String::with_capacity(data_path.len());
         let mut prev_underscore = false;
@@ -681,7 +834,9 @@ fn make_test_id(item_key: &str, component_id: &str, data_path: &str) -> String {
     format!("a2ui-{item_key}-{component_id}")
 }
 
-fn resolve_component_props(
+/// Resolves all non-reserved properties of a raw component instance against `model` at `context_path`.
+#[must_use]
+pub fn resolve_component_props(
     raw: &Value,
     model: &DataModel,
     context_path: &str,
@@ -730,7 +885,10 @@ fn resolve_recursive(val: &Value, eval_cx: &EvalContext<'_>) -> Value {
     }
 }
 
-fn resolve_accessibility(
+/// Evaluates A2UI v1.0 `@accessibility` attributes (`label`, `description`, `live`, `hidden`)
+/// against `model` at `context_path`. Falls back to legacy `"liveRegion"` if `"live"` is absent.
+#[must_use]
+pub fn resolve_accessibility(
     raw: &Value,
     model: &DataModel,
     context_path: &str,
@@ -757,12 +915,14 @@ fn resolve_accessibility(
     LeafAccessibility {
         label: eval_str("label"),
         description: eval_str("description"),
-        live_region: eval_str("liveRegion"),
+        live_region: eval_str("live").or_else(|| eval_str("liveRegion")),
         hidden,
     }
 }
 
-fn contains_dynamic_render_props(raw: &Value) -> bool {
+/// Returns whether a raw component instance has any dynamic `@path`/`@call` render properties.
+#[must_use]
+pub fn contains_dynamic_render_props(raw: &Value) -> bool {
     let Some(obj) = raw.as_object() else {
         return false;
     };
@@ -797,12 +957,13 @@ fn render_node(
     env: Rc<SurfaceEnv>,
     component_id: &str,
     data_path: &str,
-    template_index: Option<usize>,
+    template_index: Option<TemplateIndex>,
     form_locked: Rc<dyn Fn() -> bool>,
     ancestors: Rc<BTreeSet<String>>,
 ) -> AnyElement {
-    // Guard against cyclic component graphs (takes no layout).
+    // Guard against cyclic component graphs (fail closed with diagnostic, takes no layout).
     if ancestors.contains(component_id) {
+        env.emit_cycle_once(component_id);
         return view().into_element();
     }
     let Some(raw) = env.surface.components_by_id.get(component_id).cloned() else {
@@ -851,7 +1012,7 @@ fn render_resolved_component(
     component_type: &str,
     catalog_id: &str,
     data_path: &str,
-    template_index: Option<usize>,
+    template_index: Option<TemplateIndex>,
     raw: &Value,
     impl_kind: &ComponentImplKind,
     schema: &Option<Value>,
@@ -923,7 +1084,7 @@ fn render_visible_component(
     catalog_id: &str,
     test_id: &str,
     data_path: &str,
-    template_index: Option<usize>,
+    template_index: Option<TemplateIndex>,
     raw: &Value,
     impl_kind: &ComponentImplKind,
     schema: &Option<Value>,
@@ -948,7 +1109,12 @@ fn render_visible_component(
             let explicit_error = env.component_errors.with(|m| m.get(&cid).cloned());
             if let Some(err_msg) = explicit_error {
                 let model = env.data_model.get_untracked();
-                let resolved_props = resolve_component_props(&raw_c, &model, &dp, template_index);
+                let resolved_props = resolve_component_props(
+                    &raw_c,
+                    &model,
+                    &dp,
+                    template_index.map(TemplateIndex::get_untracked),
+                );
                 return render_component_fallback(
                     &env,
                     &cat_id,
@@ -1000,10 +1166,10 @@ fn render_visible_component(
                             let anc_d = Rc::clone(&anc_el);
                             dynamic(move || {
                                 let model = env_d.data_model.get();
+                                let idx = template_index.map(TemplateIndex::get);
                                 let resolved_props =
-                                    resolve_component_props(&raw_d, &model, &dp_d, template_index);
-                                let a11y =
-                                    resolve_accessibility(&raw_d, &model, &dp_d, template_index);
+                                    resolve_component_props(&raw_d, &model, &dp_d, idx);
+                                let a11y = resolve_accessibility(&raw_d, &model, &dp_d, idx);
                                 let ctx = build_node_ctx(
                                     Rc::clone(&env_d),
                                     &cid_d,
@@ -1022,10 +1188,10 @@ fn render_visible_component(
                             })
                         } else {
                             let model = env_el.data_model.get_untracked();
+                            let idx = template_index.map(TemplateIndex::get_untracked);
                             let resolved_props =
-                                resolve_component_props(&raw_el, &model, &dp_el, template_index);
-                            let a11y =
-                                resolve_accessibility(&raw_el, &model, &dp_el, template_index);
+                                resolve_component_props(&raw_el, &model, &dp_el, idx);
+                            let a11y = resolve_accessibility(&raw_el, &model, &dp_el, idx);
                             let ctx = build_node_ctx(
                                 Rc::clone(&env_el),
                                 &cid_el,
@@ -1055,11 +1221,21 @@ fn render_visible_component(
                         let schema_n = schema_el.clone();
                         let fl_n = Rc::clone(&fl_el);
                         let anc_n = Rc::clone(&anc_el);
+                        let is_dynamic = contains_dynamic_render_props(&raw_el);
                         let render_once = move || {
-                            let model = env_n.data_model.get();
+                            let model = if is_dynamic {
+                                env_n.data_model.get()
+                            } else {
+                                env_n.data_model.get_untracked()
+                            };
+                            let idx = if is_dynamic {
+                                template_index.map(TemplateIndex::get)
+                            } else {
+                                template_index.map(TemplateIndex::get_untracked)
+                            };
                             let resolved_props =
-                                resolve_component_props(&raw_n, &model, &dp_n, template_index);
-                            let a11y = resolve_accessibility(&raw_n, &model, &dp_n, template_index);
+                                resolve_component_props(&raw_n, &model, &dp_n, idx);
+                            let a11y = resolve_accessibility(&raw_n, &model, &dp_n, idx);
                             let node_ctx = build_node_ctx(
                                 Rc::clone(&env_n),
                                 &cid_n,
@@ -1076,7 +1252,11 @@ fn render_visible_component(
                             );
                             let render_child_fn =
                                 |child_id: &str, path: &str, idx: Option<usize>| {
-                                    node_ctx.render_child(child_id, path, idx)
+                                    node_ctx.render_child(
+                                        child_id,
+                                        path,
+                                        idx.map(TemplateIndex::Static),
+                                    )
                                 };
                             let render_child_list_fn = |val: &Value| node_ctx.render_child_list(val);
                             let reader_val_fn = || node_ctx.read_reader_value();
@@ -1109,9 +1289,9 @@ fn render_visible_component(
                                 raw: &raw_n,
                                 accessibility: &a11y,
                                 strings: &env_n.strings,
-                                design: &env_n.design,
-                                card_class_override: env_n.card_class_override.as_ref(),
-                                card_style_override: env_n.card_style_override.as_ref(),
+                                design_recipe: env_n.design_recipe,
+                                card_class: env_n.card_class,
+                                card_style: env_n.card_style,
                                 schema: schema_n.as_ref(),
                                 render_child: &render_child_fn,
                                 render_child_list: &render_child_list_fn,
@@ -1125,11 +1305,9 @@ fn render_visible_component(
                             };
                             renderer_fn(&native_cx)
                         };
-                        if contains_dynamic_render_props(&raw_el) {
-                            dynamic(render_once)
-                        } else {
-                            render_once()
-                        }
+                        // Always its own reactive scope: a static component still re-renders when its
+                        // renderer reads a live style prop, and one that reads none never does.
+                        dynamic(render_once)
                     }
                     ComponentImplKind::TsxLeaf => {
                         let Some(ref leaf_renderer) = env_el.render_leaf else {
@@ -1146,9 +1324,10 @@ fn render_visible_component(
                         let raw_l = raw_el.clone();
                         dynamic(move || {
                             let model = env_l.data_model.get();
+                            let idx = template_index.map(TemplateIndex::get);
                             let resolved_props =
-                                resolve_component_props(&raw_l, &model, &dp_l, template_index);
-                            let a11y = resolve_accessibility(&raw_l, &model, &dp_l, template_index);
+                                resolve_component_props(&raw_l, &model, &dp_l, idx);
+                            let a11y = resolve_accessibility(&raw_l, &model, &dp_l, idx);
                             let payload = LeafRenderProps {
                                 surface_handle_id: env_l.handle_id.clone(),
                                 catalog_id: SharedString::from(cat_l.clone()),
@@ -1168,8 +1347,12 @@ fn render_visible_component(
                 },
                 move |err, _reset| {
                     let model = env_fb.data_model.get_untracked();
-                    let resolved_props =
-                        resolve_component_props(&raw_fb, &model, &dp_fb, template_index);
+                    let resolved_props = resolve_component_props(
+                        &raw_fb,
+                        &model,
+                        &dp_fb,
+                        template_index.map(TemplateIndex::get_untracked),
+                    );
                     render_component_fallback(
                         &env_fb,
                         &cat_fb,
@@ -1298,7 +1481,7 @@ fn build_node_ctx(
     component_type: &str,
     test_id: &str,
     data_path: &str,
-    template_index: Option<usize>,
+    template_index: Option<TemplateIndex>,
     raw: Value,
     props: Value,
     schema: Option<Value>,
@@ -1318,9 +1501,6 @@ fn build_node_ctx(
         schema,
         accessibility,
         strings: env.strings.clone(),
-        design: env.design.clone(),
-        card_class_override: env.card_class_override.clone(),
-        card_style_override: env.card_style_override.clone(),
         form_locked,
         ancestors,
         env,
@@ -1384,6 +1564,7 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             .map_or(1, |proj| proj.rev.max(1))
     });
 
+    let input_focus = Rc::new(RefCell::new(InputFocus::default()));
     let body = dynamic(move || {
         let bot_id = props.bot_id.get().to_string();
         let item_key = props.item_key.get().to_string();
@@ -1398,7 +1579,7 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
                 .as_deref()
                 .or(upg.missing_component.as_deref())
                 .or(upg.reason.as_deref());
-            return upgrade_notice(&strings, detail, Some(&format!("upgrade-{item_key}")))
+            return upgrade_notice_view(&strings, detail, Some(&format!("upgrade-{item_key}")))
                 .into_element();
         }
 
@@ -1450,9 +1631,9 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             .and_then(|id| snapshot_registry(&id))
             .unwrap_or_else(RustCatalogRegistry::with_standard);
 
-        let card_style_prop = props.card_style.get();
-        let card_style_override = (card_style_prop != Style::default()).then_some(card_style_prop);
-
+        // Keep `design_recipe`, `card_class`, and `card_style` as reactive `Prop`s on
+        // `SurfaceEnv` (like `projection`) so live theme/brand/recipe switches update
+        // styles in-place without remounting `<GenUiSurface>` or dropping input focus.
         let env = Rc::new(SurfaceEnv {
             handle_id: handle_id.clone(),
             bot_id,
@@ -1469,9 +1650,9 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             component_errors: signal_with(BTreeMap::new(), SignalEquals::Never),
             projection: props.projection,
             strings,
-            design: props.design_recipe.get().unwrap_or_default(),
-            card_class_override: props.card_class.get(),
-            card_style_override,
+            design_recipe: props.design_recipe,
+            card_class: props.card_class,
+            card_style: props.card_style,
             render_leaf: props.render_leaf.get(),
             render_fallback: props.render_fallback.get(),
             render_block_status: props.render_block_status.get(),
@@ -1480,6 +1661,9 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             emit_diagnostic: Rc::clone(&emit_diagnostic),
             emit_open_link: Rc::clone(&emit_open_link),
             reported_unknowns: Rc::new(RefCell::new(BTreeSet::new())),
+            reported_cycles: Rc::new(RefCell::new(BTreeSet::new())),
+            input_focus: Rc::clone(&input_focus),
+            build_id: input_focus.borrow_mut().begin_build(),
         });
 
         // Register active bridge callbacks for TSX leaf components.
@@ -1522,14 +1706,16 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
         }
 
         let default_locked: Rc<dyn Fn() -> bool> = Rc::new(|| false);
-        let root_el = render_node(
-            Rc::clone(&env),
-            "root",
-            "/",
-            None,
-            default_locked,
-            Rc::new(BTreeSet::new()),
-        );
+        let root_el = untracked(|| {
+            render_node(
+                Rc::clone(&env),
+                "root",
+                "/",
+                None,
+                default_locked,
+                Rc::new(BTreeSet::new()),
+            )
+        });
 
         view()
             .test_id(&format!("surface-{item_key}"))

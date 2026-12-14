@@ -63,6 +63,8 @@ pub enum DiagnosticKind {
     A2uiError,
     #[prop(rename = "unknown_component")]
     UnknownComponent,
+    #[prop(rename = "cyclic_reference")]
+    CyclicReference,
     #[prop(rename = "write_blocked")]
     WriteBlocked,
     #[prop(rename = "text_markup")]

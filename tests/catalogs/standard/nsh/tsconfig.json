@@ -1,5 +1,5 @@
 {
   "extends": "./.nsh/tsconfig.json",
   "compilerOptions": { "allowImportingTsExtensions": true, "resolveJsonModule": true },
-  "include": ["**/*.ts", "**/*.tsx", "../../../../src/**/*.ts", "../../../../src/**/*.tsx", "../../../../catalogs/**/*.tsx", "../../../../catalogs/**/*.ts", "../../../../testkit/**/*.ts", "../../../../testkit/**/*.tsx"]
+  "include": ["**/*.ts", "**/*.tsx", "../../../../packages/nsh/src/**/*.ts", "../../../../packages/nsh/src/**/*.tsx", "../../../../testkit/**/*.ts", "../../../../testkit/**/*.tsx"]
 }

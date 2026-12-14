@@ -1,7 +1,11 @@
 {
   "name": "gen-ui native nsh renderer tests",
   "id": "io.aimpact.genui.nshrenderertests",
-  "rust": "../../crates/gen-ui-nsh",
+  "dependencies": {
+    "nsh-gen-ui": {
+      "path": "../.."
+    }
+  },
   "capabilities": {
     "host": true
   },

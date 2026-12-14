@@ -17,8 +17,8 @@ use crate::pointer::{
 use crate::policy::{AdmissionPolicy, ValidationConfig};
 use crate::protocol::{
     A2uiMessage, BARE_MIXIN_KEYS, COMPONENT_BASE_ENVELOPE_KEYS, COMPONENT_CHECKABLE_ENVELOPE_KEYS,
-    ComponentInstance, CreateSurfacePayload, UpdateComponentsPayload, UpdateDataModelPayload,
-    parse_message, validate_envelope_metadata,
+    ComponentInstance, CreateSurfacePayload, ParseMessageOptions, UpdateComponentsPayload,
+    UpdateDataModelPayload, parse_message_with_options, validate_envelope_metadata,
 };
 use crate::schema::{builtin_common_defs, validate_value_against_schema};
 use crate::topology::{
@@ -69,6 +69,7 @@ pub struct SurfaceValidator {
     catalogs: CatalogRegistry,
     default_config: ValidationConfig,
     policy: AdmissionPolicy,
+    parse_options: ParseMessageOptions,
     surfaces: BTreeMap<String, SurfaceState>,
     last_rev: u64,
 }
@@ -84,9 +85,29 @@ impl SurfaceValidator {
             catalogs,
             default_config,
             policy,
+            parse_options: ParseMessageOptions::strict(),
             surfaces: BTreeMap::new(),
             last_rev: 0,
         }
+    }
+
+    /// Configures wire-level [`ParseMessageOptions`] (defaults to [`ParseMessageOptions::strict`]).
+    #[must_use]
+    pub const fn with_parse_options(mut self, options: ParseMessageOptions) -> Self {
+        self.parse_options = options;
+        self
+    }
+
+    /// Toggles strict vs permissive wire parsing (`strict_mode: false` drops `createSurface.theme`).
+    #[must_use]
+    pub const fn with_strict_mode(mut self, strict_mode: bool) -> Self {
+        self.parse_options.strict_mode = strict_mode;
+        self
+    }
+
+    #[must_use]
+    pub const fn parse_options(&self) -> ParseMessageOptions {
+        self.parse_options
     }
 
     #[must_use]
@@ -149,7 +170,7 @@ impl SurfaceValidator {
 
         for (idx, raw_msg) in messages.iter().enumerate() {
             let msg_ptr = format!("/{idx}");
-            let parsed = match parse_message(raw_msg, &msg_ptr) {
+            let parsed = match parse_message_with_options(raw_msg, &msg_ptr, self.parse_options) {
                 Ok(m) => m,
                 Err(errs) => {
                     errors.extend(errs);
@@ -1596,5 +1617,66 @@ fn validate_nested_calls_and_paths(
             surface_id,
             errors,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_validator_strict_rejects_theme_and_permissive_drops_theme() {
+        let mut catalogs = CatalogRegistry::new();
+        catalogs
+            .register_json(&json!({
+                "catalogId": "example.org/basic/v1",
+                "protocolVersion": "1.0",
+                "components": {
+                    "Text": {
+                        "type": "object",
+                        "properties": {
+                            "component": { "const": "Text" },
+                            "text": { "$ref": "common_types.json#/$defs/DynamicString" }
+                        },
+                        "required": ["component", "text"]
+                    }
+                }
+            }))
+            .expect("catalog registers");
+
+        let batch = vec![json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "s1",
+                "catalogId": "example.org/basic/v1",
+                "theme": { "primaryColor": "#FF00AA" },
+                "components": [
+                    { "id": "root", "component": "Text", "text": "Theme Independent v1.0" }
+                ]
+            }
+        })];
+
+        let mut strict = SurfaceValidator::new(
+            catalogs.clone(),
+            ValidationConfig::strict(),
+            AdmissionPolicy::a2ui_default(),
+        );
+        let errs = strict
+            .process_batch(&batch, ValidationMode::TwoStage, true)
+            .expect_err("strict validator rejects theme");
+        assert_eq!(errs[0].code, ErrorCode::SchemaInvalid);
+        assert_eq!(errs[0].pointer, "/0/createSurface/theme");
+
+        let mut permissive = SurfaceValidator::new(
+            catalogs,
+            ValidationConfig::permissive(),
+            AdmissionPolicy::a2ui_default(),
+        )
+        .with_strict_mode(false);
+        let rev = permissive
+            .process_batch(&batch, ValidationMode::TwoStage, true)
+            .expect("permissive validator drops theme with zero errors");
+        assert_eq!(rev, 1);
+        assert!(permissive.has_surface("s1"));
     }
 }

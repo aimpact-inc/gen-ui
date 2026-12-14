@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::error::{CoreError, ErrorCode};
 use crate::identifier::is_valid_uax31_identifier;
-use crate::pointer::join_pointer;
+use crate::pointer::{join_index, join_pointer};
 use crate::protocol::{PROTOCOL_VERSION, validate_envelope_metadata};
 use crate::schema::{
     COMMON_TYPES_ABS_PREFIX, COMMON_TYPES_PREFIX, collect_effective_properties, resolve_schema_ref,
@@ -191,6 +191,27 @@ pub fn register_v1_catalog(raw: &Value) -> Result<RegisteredCatalog, Vec<CoreErr
         validate_envelope_metadata(meta, "/metadata", None, &mut errors);
     }
 
+    if let Some(defs_val) = map.get("$defs") {
+        if let Some(defs_map) = defs_val.as_object() {
+            for (def_name, def_schema) in defs_map {
+                validate_schema_refs(
+                    def_schema,
+                    raw,
+                    Some(def_schema),
+                    &join_pointer("/$defs", def_name),
+                    &mut errors,
+                    0,
+                );
+            }
+        } else {
+            errors.push(CoreError::validation(
+                ErrorCode::SchemaInvalid,
+                "/$defs",
+                "catalog.$defs must be an object",
+            ));
+        }
+    }
+
     let mut components = BTreeMap::new();
     if let Some(comps_val) = map.get("components") {
         let Some(comps_map) = comps_val.as_object() else {
@@ -219,6 +240,14 @@ pub fn register_v1_catalog(raw: &Value) -> Result<RegisteredCatalog, Vec<CoreErr
                 ));
                 continue;
             }
+            validate_schema_refs(
+                comp_schema,
+                raw,
+                Some(comp_schema),
+                &comp_ptr,
+                &mut errors,
+                0,
+            );
             let child_refs = extract_component_child_refs(comp_schema, Some(raw));
             let checkable = is_schema_checkable(comp_schema, Some(raw));
             let data_binding_props = extract_data_binding_props(comp_schema, Some(raw));
@@ -274,6 +303,7 @@ pub fn register_v1_catalog(raw: &Value) -> Result<RegisteredCatalog, Vec<CoreErr
                 ));
                 continue;
             };
+            validate_schema_refs(fn_schema, raw, Some(fn_schema), &fn_ptr, &mut errors, 0);
             let return_type = match fn_obj.get("returnType").and_then(Value::as_str) {
                 Some(rt) if VALID_RETURN_TYPES.contains(&rt) => rt.to_owned(),
                 _ => {
@@ -615,4 +645,227 @@ fn extract_genui_ext_metadata(schema: &Value) -> (BTreeSet<String>, Option<Strin
         }
     }
     (markdown_props, host_bound_data_prop)
+}
+
+const MAX_CATALOG_SCHEMA_DEPTH: usize = 64;
+
+fn validate_schema_refs(
+    schema: &Value,
+    catalog: &Value,
+    root_schema: Option<&Value>,
+    pointer: &str,
+    errors: &mut Vec<CoreError>,
+    depth: usize,
+) {
+    if depth > MAX_CATALOG_SCHEMA_DEPTH {
+        errors.push(CoreError::recursion(
+            pointer,
+            "Catalog schema nesting exceeds supported depth limit",
+        ));
+        return;
+    }
+    if schema.is_boolean() {
+        return;
+    }
+    let Some(obj) = schema.as_object() else {
+        return;
+    };
+
+    if let Some(ref_val) = obj.get("$ref") {
+        let resolved = ref_val
+            .as_str()
+            .and_then(|s| resolve_schema_ref(s, Some(catalog), root_schema))
+            .filter(|target| target.is_object() || target.is_boolean());
+        if resolved.is_none() {
+            errors.push(CoreError::validation(
+                ErrorCode::SchemaInvalid,
+                join_pointer(pointer, "$ref"),
+                format!("Unsupported or unresolved $ref {ref_val}"),
+            ));
+        }
+    }
+
+    for map_key in ["properties", "patternProperties", "$defs"] {
+        if let Some(Value::Object(entries)) = obj.get(map_key) {
+            let base_ptr = join_pointer(pointer, map_key);
+            for (k, child) in entries {
+                validate_schema_refs(
+                    child,
+                    catalog,
+                    root_schema,
+                    &join_pointer(&base_ptr, k),
+                    errors,
+                    depth + 1,
+                );
+            }
+        }
+    }
+
+    for opt_key in ["additionalProperties", "unevaluatedProperties"] {
+        if let Some(child) = obj.get(opt_key)
+            && !child.is_boolean()
+        {
+            validate_schema_refs(
+                child,
+                catalog,
+                root_schema,
+                &join_pointer(pointer, opt_key),
+                errors,
+                depth + 1,
+            );
+        }
+    }
+
+    for single_key in [
+        "items",
+        "contains",
+        "not",
+        "if",
+        "then",
+        "else",
+        "propertyNames",
+        "parameters",
+    ] {
+        if let Some(child) = obj.get(single_key) {
+            validate_schema_refs(
+                child,
+                catalog,
+                root_schema,
+                &join_pointer(pointer, single_key),
+                errors,
+                depth + 1,
+            );
+        }
+    }
+
+    for list_key in ["allOf", "anyOf", "oneOf", "prefixItems"] {
+        if let Some(Value::Array(branches)) = obj.get(list_key) {
+            let list_ptr = join_pointer(pointer, list_key);
+            for (i, branch) in branches.iter().enumerate() {
+                validate_schema_refs(
+                    branch,
+                    catalog,
+                    root_schema,
+                    &join_index(&list_ptr, i),
+                    errors,
+                    depth + 1,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn register_v1_catalog_accepts_valid_local_common_and_recursive_refs() {
+        let raw = json!({
+            "catalogId": "example.org/valid-refs/v1",
+            "protocolVersion": "1.0",
+            "$defs": {
+                "Label": { "type": "string" },
+                "Node": {
+                    "type": "object",
+                    "properties": {
+                        "next": { "$ref": "#/$defs/Node" }
+                    }
+                },
+                "anyComponent": {
+                    "oneOf": [{ "$ref": "#/components/Widget" }]
+                }
+            },
+            "components": {
+                "Widget": {
+                    "type": "object",
+                    "properties": {
+                        "component": { "const": "Widget" },
+                        "label": { "$ref": "#/$defs/Label" },
+                        "text": { "$ref": "common_types.json#/$defs/DynamicString" },
+                        "node": { "$ref": "#/$defs/Node" }
+                    },
+                    "examples": [{ "$ref": "ignored-non-schema-example" }],
+                    "required": ["component"]
+                }
+            }
+        });
+
+        let cat = register_v1_catalog(&raw).expect("valid refs must register");
+        assert!(cat.components.contains_key("Widget"));
+    }
+
+    #[test]
+    fn register_v1_catalog_eagerly_rejects_external_and_unresolved_refs() {
+        let external = json!({
+            "catalogId": "example.org/ext-ref/v1",
+            "protocolVersion": "1.0",
+            "components": {
+                "Widget": {
+                    "type": "object",
+                    "properties": {
+                        "component": { "const": "Widget" },
+                        "value": { "$ref": "other.json#/$defs/Secret" }
+                    }
+                }
+            }
+        });
+        let errs = register_v1_catalog(&external).expect_err("external $ref must fail closed");
+        assert_eq!(errs[0].code, ErrorCode::SchemaInvalid);
+        assert_eq!(errs[0].pointer, "/components/Widget/properties/value/$ref");
+
+        let unknown_common = json!({
+            "catalogId": "example.org/unknown-common/v1",
+            "protocolVersion": "1.0",
+            "components": {
+                "Widget": {
+                    "type": "object",
+                    "properties": {
+                        "component": { "const": "Widget" },
+                        "value": { "$ref": "common_types.json#/$defs/Unknown" }
+                    }
+                }
+            }
+        });
+        let errs =
+            register_v1_catalog(&unknown_common).expect_err("unknown common_types $ref must fail");
+        assert_eq!(errs[0].code, ErrorCode::SchemaInvalid);
+        assert_eq!(errs[0].pointer, "/components/Widget/properties/value/$ref");
+
+        let missing_def = json!({
+            "catalogId": "example.org/missing-def/v1",
+            "protocolVersion": "1.0",
+            "$defs": {
+                "Wrapper": { "$ref": "#/$defs/DoesNotExist" }
+            },
+            "components": {}
+        });
+        let errs =
+            register_v1_catalog(&missing_def).expect_err("unresolved local $def must fail");
+        assert_eq!(errs[0].code, ErrorCode::SchemaInvalid);
+        assert_eq!(errs[0].pointer, "/$defs/Wrapper/$ref");
+
+        let unescaped_slash = json!({
+            "catalogId": "example.org/unescaped-slash/v1",
+            "protocolVersion": "1.0",
+            "$defs": {
+                "opt/child": { "type": "string" }
+            },
+            "components": {
+                "Widget": {
+                    "type": "object",
+                    "properties": {
+                        "component": { "const": "Widget" },
+                        "value": { "$ref": "#/$defs/opt/child" }
+                    }
+                }
+            }
+        });
+        let errs =
+            register_v1_catalog(&unescaped_slash).expect_err("unescaped slash in $ref must fail");
+        assert_eq!(errs[0].code, ErrorCode::SchemaInvalid);
+        assert_eq!(errs[0].pointer, "/components/Widget/properties/value/$ref");
+    }
 }

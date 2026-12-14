@@ -174,7 +174,8 @@ export default {
       typeof hostEntry.registerCatalog !== "function" ||
       typeof hostEntry.admitModelSubmission !== "function" ||
       typeof hostEntry.HostlessAdmission !== "function" ||
-      typeof hostEntry.createHostlessRuntime !== "function"
+      typeof hostEntry.createHostlessRuntime !== "function" ||
+      typeof hostEntry.parseModelText !== "function"
     ) {
       throw new Error("Bundled host-entry.mjs missing expected public exports");
     }
@@ -239,7 +240,12 @@ const testWorkerBuild = await esbuild.build({
 });
 
 for (const inputPath of Object.keys(testWorkerBuild.metafile.inputs)) {
-  if (inputPath.includes("node_modules/@a2ui") || inputPath.includes("nsh") || inputPath.includes("packages/host/src/index.ts")) {
+  if (
+    inputPath.includes("node_modules/@a2ui") ||
+    inputPath.includes("nsh") ||
+    inputPath.includes("packages/host/src/index.ts") ||
+    /(?:^|\/)src\/(?:core|host|reader-state|registry|renderer)\//.test(inputPath)
+  ) {
     throw new Error(`workerd test bundle unexpectedly pulled forbidden module: ${inputPath}`);
   }
 }

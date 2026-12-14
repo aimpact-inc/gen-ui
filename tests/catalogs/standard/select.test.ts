@@ -4,17 +4,18 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  ReaderStateStore,
   collectFilters,
   enumerateSelections,
   filterValueOf,
   isVisible,
   selectionOf,
+  validateValueAgainstSchema,
   visibleIds,
+  type JsonSchema,
   type SelectComponent,
   type VisibleWhen,
-} from "../../../src/core/select/index.ts";
-import { validateValueAgainstSchema, type JsonSchema } from "../../../packages/host/src/index.ts";
-import { ReaderStateStore } from "../../../src/reader-state/index.ts";
+} from "../../../packages/host/src/index.ts";
 import type {
   ReaderStateVector,
   VectorSuiteDoc,
@@ -61,11 +62,9 @@ test("visibleIds hides a child whose own rule holds when its parent is hidden", 
     { id: "inner", component: "Column", children: ["note"] },
     { id: "note", component: "Text", text: "N", visibleWhen: { filter: "period", in: ["quarter", "year"] } },
   ];
-  const childIds = (component: SelectComponent): readonly string[] =>
-    typeof component.child === "string" ? [component.child] : ((component.children as string[] | undefined) ?? []);
-  assert.deepEqual([...visibleIds(tree, { period: "year" }, childIds)].sort(), ["period", "root"]);
+  assert.deepEqual([...visibleIds(tree, { period: "year" })].sort(), ["period", "root"]);
   assert.deepEqual(
-    [...visibleIds(tree, { period: "quarter" }, childIds)].sort(),
+    [...visibleIds(tree, { period: "quarter" })].sort(),
     ["inner", "note", "period", "quarterly", "root"],
   );
 });
@@ -75,6 +74,14 @@ test("collectFilters reads every FilterBar in order", () => {
     { filterId: "period", defaultValue: "year", values: ["quarter", "year"] },
     { filterId: "region", defaultValue: "all", values: ["all"] },
   ]);
+});
+
+test("filterValueOf keeps valid stored option and falls back to defaultValue", () => {
+  const periodBar = components.find((c) => c.id === "period")!;
+  assert.equal(filterValueOf(periodBar, "quarter"), "quarter");
+  assert.equal(filterValueOf(periodBar, "invalid"), "year");
+  assert.equal(filterValueOf(periodBar, 42), "year");
+  assert.equal(filterValueOf(periodBar, undefined), "year");
 });
 
 test("enumerateSelections yields every combination, and one empty selection without filters", () => {
@@ -110,20 +117,6 @@ const visibleWhenSchema = JSON.parse(
   readFileSync(resolve(REPO_ROOT, "schemas/visible-when.json"), "utf8"),
 ) as JsonSchema;
 
-function childIdsOf(component: SelectComponent): readonly string[] {
-  const out: string[] = [];
-  if (typeof component.child === "string") out.push(component.child);
-  if (Array.isArray(component.children)) {
-    for (const id of component.children) if (typeof id === "string") out.push(id);
-  }
-  if (Array.isArray(component.tabs)) {
-    for (const tab of component.tabs as readonly { child?: unknown }[]) {
-      if (tab && typeof tab.child === "string") out.push(tab.child);
-    }
-  }
-  return out;
-}
-
 const selectVectorSuite = JSON.parse(
   readFileSync(resolve(REPO_ROOT, "conformance/vectors/visible-when-select.json"), "utf8"),
 ) as VectorSuiteDoc;
@@ -138,7 +131,7 @@ for (const rawVec of selectVectorSuite.vectors) {
       );
     } else if (vec.operation === "visible_ids") {
       assert.deepEqual(
-        [...visibleIds(vec.components ?? [], vec.selection ?? {}, childIdsOf, vec.root_id ?? "root")].sort(),
+        [...visibleIds(vec.components ?? [], vec.selection ?? {}, vec.root_id ?? "root")].sort(),
         vec.expect_ids,
       );
     } else if (vec.operation === "collect_filters") {
@@ -175,43 +168,26 @@ for (const rawVec of readerStateVectorSuite.vectors) {
   const vec = rawVec as ReaderStateVector;
   test(`conformance vector: ${vec.id}`, () => {
     const store = new ReaderStateStore();
-    for (const step of vec.steps) {
-      if (step.op === "set_component") {
-        store.set(step.bot_id, step.item_key, step.component_id, step.value);
-      } else if (step.op === "get_component") {
-        const val = store.get(step.bot_id, step.item_key, step.component_id);
-        if (step.expect_absent) assert.equal(val, undefined);
-        else assert.deepEqual(val, step.expect_value);
-      } else if (step.op === "revalidate_rev") {
-        const byId = new Map<string, Record<string, unknown>>();
-        for (const comp of step.components) {
-          if (typeof comp.id === "string") byId.set(comp.id, comp);
+    try {
+      for (const step of vec.steps) {
+        if (step.op === "set_component") {
+          store.set(step.bot_id, step.item_key, step.component_id, step.value);
+        } else if (step.op === "get_component") {
+          const val = store.get(step.bot_id, step.item_key, step.component_id);
+          if (step.expect_absent) assert.equal(val, undefined);
+          else assert.deepEqual(val, step.expect_value);
+        } else if (step.op === "revalidate_rev") {
+          store.revalidateComponents(step.bot_id, step.item_key, step.components);
+        } else if (step.op === "set_ui_draft") {
+          store.setUiDraft(step.bot_id, step.item_key, step.rev, step.ui);
+        } else if (step.op === "get_ui_draft") {
+          const draft = store.uiDraft(step.bot_id, step.item_key, step.rev);
+          if (step.expect_absent) assert.equal(draft, undefined);
+          else assert.deepEqual(draft, step.expect_value);
         }
-        store.revalidate(step.bot_id, step.item_key, (componentId, value) => {
-          const comp = byId.get(componentId);
-          if (!comp) return undefined;
-          if (comp.component === "Tabs") {
-            return typeof value === "number" &&
-              Number.isInteger(value) &&
-              value >= 0 &&
-              Array.isArray(comp.tabs) &&
-              value < comp.tabs.length
-              ? value
-              : undefined;
-          }
-          if (comp.component === "FilterBar") {
-            return filterValueOf(comp as unknown as SelectComponent, value) === value ? value : undefined;
-          }
-          if (comp.component === "Confirm") return value;
-          return undefined;
-        });
-      } else if (step.op === "set_ui_draft") {
-        store.setUiDraft(step.bot_id, step.item_key, step.rev, step.ui);
-      } else if (step.op === "get_ui_draft") {
-        const draft = store.uiDraft(step.bot_id, step.item_key, step.rev);
-        if (step.expect_absent) assert.equal(draft, undefined);
-        else assert.deepEqual(draft, step.expect_value);
       }
+    } finally {
+      store.free();
     }
   });
 }

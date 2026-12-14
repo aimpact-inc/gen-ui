@@ -1,36 +1,21 @@
 import {
-  A2uiV1MessageValidator,
-  checkComponentChannelRules,
-  checkModelChannelMembers,
-  checkPresentationComponents,
-  checkSurfaceStructuralLimits,
-  createPresentationPolicy,
-  jsonDeepEqual,
-  parseUiInputPath,
-  registerV1Catalog,
-  STRICT_VALIDATION_CONFIG,
-  validateValueAgainstSchema,
-  type A2uiMessageValidationError,
-  type AllowedPolicyMember,
-  type AdmissionError,
-  type CatalogDefinition,
-  type ComponentInstance,
-  type JsonSchema,
-  type RegisteredCatalog,
-  type ValidationConfig,
-} from "../../../packages/host/src/index.ts";
-import {
+  CoreDataModel,
+  CoreSurfaceValidator,
+  ReaderStateStore,
   collectFilters,
   enumerateSelections,
-  filterValueOf,
   isVisible,
+  jsonDeepEqual,
   selectionOf,
+  validateValueAgainstSchema,
+  validateVisibleWhen,
   visibleIds,
+  type CatalogDefinition,
+  type CoreError,
+  type JsonSchema,
   type SelectComponent,
   type VisibleWhen,
-} from "../../../src/core/select/index.ts";
-import { ReaderStateStore } from "../../../src/reader-state/index.ts";
-import { DataModelError, resolveDataPath, SurfaceDataModel } from "../../../src/renderer/core/data-model.ts";
+} from "../../../packages/host/src/index.ts";
 import type { SuiteReport, TestCaseResult } from "./admission-suite.ts";
 
 export type CatalogKey = "standard" | "basic" | "fin-ui";
@@ -236,25 +221,10 @@ export interface VectorSuiteDoc {
   readonly vectors: readonly SemanticVector[];
 }
 
-export interface RecordedTsDivergence {
-  readonly vector_id: string;
-  readonly step_index: number;
-  readonly canonical_expect: OutcomeExpect;
-  readonly observed_ts_outcome: OutcomeExpect;
-  readonly reason: string;
-  readonly tracking: string;
-}
-
-export interface TsDivergencesDoc {
-  readonly schema_version: string;
-  readonly divergences: readonly RecordedTsDivergence[];
-}
-
 export interface SemanticVectorFixtures {
   readonly vectorSchema: JsonSchema;
   readonly visibleWhenSchema: JsonSchema;
   readonly policies: PolicyCatalogDoc;
-  readonly tsDivergences: TsDivergencesDoc;
   /** Raw JSON strings so keys like "__proto__" stay own properties even after esbuild bundling. */
   readonly suiteJsonTexts: readonly string[];
   readonly catalogs: Readonly<Record<CatalogKey, CatalogDefinition>>;
@@ -269,271 +239,117 @@ export interface SemanticVectorReport extends SuiteReport {
   }[];
 }
 
-const PHASE1_VALIDATION_CONFIG: ValidationConfig = {
-  allowDanglingReferences: true,
-  allowMissingRoot: true,
-  allowOrphanComponents: true,
-  allowUnknownElements: false,
+const ERROR_CODE_TO_KIND: Readonly<Record<string, string>> = {
+  schema_invalid: "schema_invalid",
+  legacy_binding_syntax: "schema_invalid",
+  expression_error: "schema_invalid",
+  unknown_component: "unknown_component",
+  catalog_not_installed: "unknown_catalog",
+  duplicate_component_id: "duplicate_component_id",
+  missing_root: "missing_root",
+  dangling_reference: "dangling_reference",
+  self_reference: "cycle_detected",
+  circular_reference: "cycle_detected",
+  orphan_component: "orphan_component",
+  max_depth_exceeded: "recursion_limit",
+  policy_max_depth_exceeded: "policy_max_depth",
+  surface_already_exists: "surface_lifecycle",
+  surface_not_found: "surface_lifecycle",
+  unallowed_parent: "composition_violation",
+  unallowed_child: "composition_violation",
+  invalid_pointer: "invalid_pointer",
+  forbidden_path_segment: "invalid_pointer",
+  data_model_error: "data_model_error",
+  shared_child_forbidden: "policy_shared_child",
+  duplicate_child_in_parent: "policy_shared_child",
+  max_components_exceeded: "policy_max_components",
+  max_messages_exceeded: "policy_max_components",
+  max_text_bytes_exceeded: "policy_max_text_bytes",
+  component_not_allowed: "policy_disallowed_component",
+  media_or_url_forbidden: "policy_media_or_url_disallowed",
+  prefill_forbidden: "policy_prefill_disallowed",
+  write_path_forbidden: "policy_write_path_disallowed",
+  input_outside_form: "policy_form_constraint",
+  nested_form_forbidden: "policy_form_constraint",
+  duplicate_input_path: "policy_form_constraint",
+  submit_locked: "policy_one_shot_locked",
+  stale_revision: "policy_stale_revision",
 };
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-function resolvePolicy(
-  policies: PolicyCatalogDoc,
-  spec?: PolicySpec,
-): AdmissionPolicyProfile {
-  const base = policies.profiles[spec?.profile ?? "default_a2ui"];
-  assert(base !== undefined, `Unknown policy profile "${String(spec?.profile)}"`);
-  return spec?.overrides ? { ...base, ...spec.overrides } : base;
+function mapCoreErrorKind(err: CoreError): string {
+  return ERROR_CODE_TO_KIND[err.code] ?? err.code;
 }
 
-function mapValidatorErrorToKind(errors: readonly A2uiMessageValidationError[]): string {
-  for (const err of errors) {
-    const msg = err.message;
-    if (msg.includes("Duplicate component ID")) return "duplicate_component_id";
-    if (msg.includes("Missing root component")) return "missing_root";
-    if (msg.includes("Dangling reference")) return "dangling_reference";
-    if (msg.includes("Self-reference detected") || msg.includes("Circular component reference")) {
-      return "cycle_detected";
-    }
-    if (msg.includes("is not reachable from 'root'")) return "orphan_component";
-    if (err.category === "RecursionError") return "recursion_limit";
-    if (err.category === "CatalogError") return "unknown_catalog";
-    if (msg.includes("Unknown component type")) return "unknown_component";
-    if (msg.includes("does not allow child component") || msg.includes("is not allowed inside parent")) {
-      return "composition_violation";
-    }
-    if (msg.includes("already exists") || msg.includes("non-existent or deleted surface")) {
-      return "surface_lifecycle";
-    }
-    if (msg.includes("Invalid path syntax") || msg.includes("Forbidden path segment")) {
-      return "invalid_pointer";
-    }
-  }
-  return "schema_invalid";
+function resolvePolicyArg(policies: PolicyCatalogDoc, spec?: PolicySpec): unknown {
+  if (!spec) return undefined;
+  const base = policies.profiles[spec.profile];
+  assert(base !== undefined, `Unknown policy profile "${String(spec.profile)}"`);
+  // Pass { profile, overrides } so Rust's fail-closed override validation runs inside WASM.
+  return spec.overrides ? spec : base;
 }
 
-function mapDataModelErrorToKind(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes("Invalid JSON Pointer") || msg.includes("Forbidden path segment")) {
-    return "invalid_pointer";
-  }
-  return "data_model_error";
-}
-
-function buildRegisteredCatalogs(
+function splitCatalogSpecs(
   keys: readonly CatalogKey[],
   catalogDefs: Readonly<Record<CatalogKey, CatalogDefinition>>,
-): Map<string, RegisteredCatalog> {
-  const map = new Map<string, RegisteredCatalog>();
+): { readonly catalogs: CatalogDefinition[]; readonly includeStandard: boolean } {
+  const catalogs: CatalogDefinition[] = [];
+  let includeStandard = false;
   for (const key of keys) {
-    const def = catalogDefs[key];
-    assert(def !== undefined, `Missing catalog definition for key "${key}"`);
-    const reg = registerV1Catalog(def);
-    assert(reg.ok, `Catalog "${key}" failed registerV1Catalog: ${reg.ok ? "" : JSON.stringify(reg.errors)}`);
-    map.set(reg.catalog.catalogId, reg.catalog);
+    if (key === "standard") {
+      includeStandard = true;
+    } else {
+      const def = catalogDefs[key];
+      assert(def !== undefined, `Missing catalog definition for key "${key}"`);
+      catalogs.push(def);
+    }
   }
-  return map;
+  return { catalogs, includeStandard };
 }
 
-function childIdsOfSelectComponent(comp: SelectComponent): readonly string[] {
-  const out: string[] = [];
-  if (typeof comp.child === "string") out.push(comp.child);
-  if (Array.isArray(comp.children)) {
-    for (const id of comp.children) {
-      if (typeof id === "string") out.push(id);
+function assertOutcome(
+  vectorId: string,
+  stepIndex: number,
+  expected: OutcomeExpect,
+  actual:
+    | { readonly ok: true; readonly rev?: number }
+    | { readonly ok: false; readonly errors: readonly CoreError[] },
+  parityLog: string[],
+): void {
+  if (expected.ok) {
+    assert(
+      actual.ok,
+      `${vectorId}[${stepIndex}]: expected ok=true, got errors=${JSON.stringify(actual.ok ? [] : actual.errors)}`,
+    );
+    if (expected.rev !== undefined) {
+      assert(
+        actual.rev === expected.rev,
+        `${vectorId}[${stepIndex}]: expected rev=${expected.rev}, got rev=${String(actual.rev)}`,
+      );
     }
-  } else if (
-    comp.children &&
-    typeof comp.children === "object" &&
-    typeof (comp.children as { componentId?: unknown }).componentId === "string"
-  ) {
-    out.push((comp.children as { componentId: string }).componentId);
-  }
-  if (Array.isArray(comp.tabs)) {
-    for (const tab of comp.tabs as readonly { child?: unknown }[]) {
-      if (tab && typeof tab.child === "string") out.push(tab.child);
-    }
-  }
-  return out;
-}
-
-/**
- * Evaluates a single validation_batch step against real legacy TS modules (`A2uiV1MessageValidator`,
- * `checkModelChannelMembers`, `checkComponentChannelRules`, `checkPresentationComponents`,
- * `checkSurfaceStructuralLimits`) without polyfilling missing Tier 5 AdmissionPolicy features.
- */
-function runTsValidationBatchStep(
-  validator: A2uiV1MessageValidator,
-  surfaceSnapshots: Map<string, { defaultCatalogId: string; components: Map<string, ComponentInstance> }>,
-  catalogs: ReadonlyMap<string, RegisteredCatalog>,
-  mode: ValidationBatchVector["mode"],
-  policy: AdmissionPolicyProfile,
-  step: ValidationBatchStep,
-): OutcomeExpect {
-  const callCfg: ValidationConfig =
-    mode === "two_stage" && !step.integrity_boundary
-      ? PHASE1_VALIDATION_CONFIG
-      : STRICT_VALIDATION_CONFIG;
-
-  // 1. Existing TS model-channel prefill/updateDataModel policy checks (src/host/profile/channel.ts).
-  if (!policy.allow_data_model_prefill || !policy.allow_update_data_model) {
-    const allowedMembers = new Set<AllowedPolicyMember>();
-    if (policy.allow_data_model_prefill) allowedMembers.add("createSurface.dataModel");
-    if (policy.allow_update_data_model) allowedMembers.add("updateDataModel");
-    for (const rawMsg of step.messages) {
-      if (!rawMsg || typeof rawMsg !== "object" || Array.isArray(rawMsg)) continue;
-      const msg = rawMsg as Record<string, unknown>;
-      if (msg.createSurface && typeof msg.createSurface === "object" && "dataModel" in (msg.createSurface as object)) {
-        const errs = checkModelChannelMembers({ createSurface: msg.createSurface }, { allowedMembers });
-        if (errs.some((e) => e.code === "data_model_write")) {
-          return { ok: false, error_kind: "policy_prefill_disallowed" };
-        }
-      }
-      if ("updateDataModel" in msg) {
-        const errs = checkModelChannelMembers({ updateDataModel: msg.updateDataModel }, { allowedMembers });
-        if (errs.some((e) => e.code === "data_model_write")) {
-          return { ok: false, error_kind: "policy_prefill_disallowed" };
-        }
-      }
-    }
+    parityLog.push(`vec:${vectorId}[${stepIndex}]=>ok:${String(actual.rev ?? "-")}`);
+    return;
   }
 
-  // 2. Existing TS A2UI v1.0 message & topology validator (src/host/admission/v1-validator.ts).
-  const prepared = validator.prepareMessages(step.messages, callCfg);
-  if (!prepared.ok) {
-    return { ok: false, error_kind: mapValidatorErrorToKind(prepared.errors) };
-  }
-
-  // Build candidate snapshots for existing TS presentation & channel helpers.
-  const nextSnapshots = new Map<string, { defaultCatalogId: string; components: Map<string, ComponentInstance> }>();
-  for (const [sid, snap] of surfaceSnapshots.entries()) {
-    nextSnapshots.set(sid, {
-      defaultCatalogId: snap.defaultCatalogId,
-      components: new Map(snap.components),
-    });
-  }
-
-  const touchedSurfaces = new Set<string>();
-  for (const rawMsg of step.messages) {
-    const msg = rawMsg as Record<string, unknown>;
-    if (msg.createSurface && typeof msg.createSurface === "object") {
-      const cs = msg.createSurface as {
-        surfaceId: string;
-        catalogId?: string;
-        components?: ComponentInstance[];
-      };
-      const comps = new Map<string, ComponentInstance>();
-      for (const c of cs.components ?? []) comps.set(c.id, c);
-      nextSnapshots.set(cs.surfaceId, {
-        defaultCatalogId: cs.catalogId ?? "",
-        components: comps,
-      });
-      touchedSurfaces.add(cs.surfaceId);
-    } else if (msg.updateComponents && typeof msg.updateComponents === "object") {
-      const uc = msg.updateComponents as {
-        surfaceId: string;
-        components: ComponentInstance[];
-      };
-      const snap = nextSnapshots.get(uc.surfaceId);
-      if (snap) {
-        for (const c of uc.components) snap.components.set(c.id, c);
-        touchedSurfaces.add(uc.surfaceId);
-      }
-    } else if (msg.deleteSurface && typeof msg.deleteSurface === "object") {
-      const ds = msg.deleteSurface as { surfaceId: string };
-      nextSnapshots.delete(ds.surfaceId);
-      touchedSurfaces.delete(ds.surfaceId);
-    }
-  }
-
-  // 3. Existing TS host-bound /ui/ write-path rules (src/host/profile/channel.ts).
-  const enforcesUiPrefix =
-    policy.writable_path_prefixes?.includes("/ui/") ||
-    policy.forbidden_write_prefixes.includes("/bindings/") ||
-    policy.forbidden_write_prefixes.includes("/status/");
-  if (enforcesUiPrefix && step.integrity_boundary) {
-    for (const sid of touchedSurfaces) {
-      const snap = nextSnapshots.get(sid);
-      if (!snap) continue;
-      const comps = Array.from(snap.components.values());
-      const errs: AdmissionError[] = [];
-      for (let i = 0; i < comps.length; i += 1) {
-        const comp = comps[i]!;
-        const catId = (typeof comp["@catalogId"] === "string" ? comp["@catalogId"] : snap.defaultCatalogId) || "";
-        const cat = catalogs.get(catId);
-        const def = cat?.components.get(comp.component);
-        checkComponentChannelRules(comp, def, cat?.definition, `/components/${i}`, undefined, true, errs);
-      }
-      if (errs.some((e) => e.code === "data_model_write" || e.code === "input_path_outside_ui")) {
-        return { ok: false, error_kind: "policy_write_path_disallowed" };
-      }
-    }
-  }
-
-  // 4. Existing TS presentation policy checks: allowed_components, max_components, max_depth
-  //    (src/host/presentation/policy.ts).
-  if (
-    step.integrity_boundary &&
-    (policy.allowed_components !== null || policy.max_components !== null || policy.max_depth !== null)
-  ) {
-    const presPolicy = createPresentationPolicy("card", {
-      limits: {
-        ...(policy.max_components !== null ? { maxComponents: policy.max_components } : {}),
-        ...(policy.max_depth !== null ? { maxDepth: policy.max_depth } : {}),
-      },
-      ...(policy.allowed_components !== null
-        ? { allowedComponents: new Set(policy.allowed_components) }
-        : {}),
-    });
-    for (const sid of touchedSurfaces) {
-      const snap = nextSnapshots.get(sid);
-      if (!snap || snap.components.size === 0) continue;
-      const comps = Array.from(snap.components.values());
-      const compErrs = checkPresentationComponents(comps, catalogs, snap.defaultCatalogId, presPolicy);
-      if (compErrs.length > 0) {
-        return { ok: false, error_kind: "policy_disallowed_component" };
-      }
-      const limitErrs = checkSurfaceStructuralLimits({
-        components: comps,
-        catalogs,
-        defaultCatalogId: snap.defaultCatalogId,
-        policy: presPolicy,
-      });
-      if (limitErrs.length > 0) {
-        const first = limitErrs[0]!;
-        if (first.message.includes("Component count")) {
-          return { ok: false, error_kind: "policy_max_components" };
-        }
-        if (first.message.includes("maxDepth")) {
-          return { ok: false, error_kind: "policy_max_depth" };
-        }
-        return { ok: false, error_kind: "schema_invalid" };
-      }
-    }
-  }
-
-  prepared.commit();
-  surfaceSnapshots.clear();
-  for (const [k, v] of nextSnapshots.entries()) surfaceSnapshots.set(k, v);
-  return { ok: true };
-}
-
-function outcomesMatch(actual: OutcomeExpect, expected: OutcomeExpect): boolean {
-  if (actual.ok !== expected.ok) return false;
-  if (actual.ok && expected.ok) {
-    return expected.rev === undefined || actual.rev === expected.rev;
-  }
-  return !actual.ok && !expected.ok && actual.error_kind === expected.error_kind;
+  assert(
+    !actual.ok,
+    `${vectorId}[${stepIndex}]: expected error_kind="${expected.error_kind}", got ok=true`,
+  );
+  const kinds = actual.errors.map(mapCoreErrorKind);
+  assert(
+    kinds.includes(expected.error_kind),
+    `${vectorId}[${stepIndex}]: expected error_kind="${expected.error_kind}", got kinds=${JSON.stringify(kinds)} errors=${JSON.stringify(actual.errors)}`,
+  );
+  parityLog.push(`vec:${vectorId}[${stepIndex}]=>${expected.error_kind}`);
 }
 
 /**
- * Executes all P0 cross-language semantic vector suites against existing TypeScript modules
- * across Node, Bun, and workerd. Validates every suite against `conformance/vectors/schema.json`,
- * verifies every recorded TS divergence honestly, and fails closed on any unrecorded divergence
- * or stale divergence record.
+ * Executes 100% of the P0 cross-language semantic vector suites against the single-authority
+ * Rust/WASM engine (`packages/host` -> `gen-ui-wasm` -> `gen-ui-core`) across Node, Bun, and
+ * `workerd` with ZERO divergences.
  */
 export function runSemanticVectorSuite(
   runtime: string,
@@ -541,20 +357,6 @@ export function runSemanticVectorSuite(
 ): SemanticVectorReport {
   const results: TestCaseResult[] = [];
   const parityLog: string[] = [];
-  const recordedTsGaps: {
-    readonly vectorId: string;
-    readonly stepIndex: number;
-    readonly tracking: string;
-    readonly reason: string;
-  }[] = [];
-
-  const divergencesByKey = new Map<string, RecordedTsDivergence>();
-  const matchedDivergences = new Set<string>();
-  for (const div of fixtures.tsDivergences.divergences) {
-    const key = `${div.vector_id}#${div.step_index}`;
-    assert(!divergencesByKey.has(key), `Duplicate ts-divergences entry for ${key}`);
-    divergencesByKey.set(key, div);
-  }
 
   function runCase(name: string, fn: () => void): void {
     try {
@@ -591,162 +393,79 @@ export function runSemanticVectorSuite(
     });
   }
 
-  function checkOutcomeWithGapRegistry(
-    vectorId: string,
-    stepIndex: number,
-    actual: OutcomeExpect,
-    canonical: OutcomeExpect,
-  ): "matched" | "recorded_gap" {
-    const key = `${vectorId}#${stepIndex}`;
-    const recorded = divergencesByKey.get(key);
-    if (recorded) {
-      assert(
-        outcomesMatch(canonical, recorded.canonical_expect),
-        `${vectorId}[${stepIndex}]: ts-divergences canonical_expect drifted from vector file`,
-      );
-      assert(
-        !outcomesMatch(actual, canonical),
-        `${vectorId}[${stepIndex}]: recorded TS gap is now fixed in TS — remove stale entry from ts-divergences.json`,
-      );
-      assert(
-        outcomesMatch(actual, recorded.observed_ts_outcome),
-        `${vectorId}[${stepIndex}]: TS gap changed — expected recorded ${JSON.stringify(recorded.observed_ts_outcome)}, got ${JSON.stringify(actual)}`,
-      );
-      matchedDivergences.add(key);
-      recordedTsGaps.push({
-        vectorId,
-        stepIndex,
-        tracking: recorded.tracking,
-        reason: recorded.reason,
-      });
-      parityLog.push(
-        `vec:${vectorId}[${stepIndex}]=>ts_gap:${actual.ok ? "ok" : actual.error_kind}`,
-      );
-      return "recorded_gap";
-    }
-    assert(
-      outcomesMatch(actual, canonical),
-      `${vectorId}[${stepIndex}]: unrecorded TS divergence — expected ${JSON.stringify(canonical)}, got ${JSON.stringify(actual)}`,
-    );
-    parityLog.push(`vec:${vectorId}[${stepIndex}]=>${actual.ok ? "ok" : actual.error_kind}`);
-    return "matched";
-  }
-
   for (const suiteDoc of parsedSuites) {
     for (const vec of suiteDoc.vectors) {
       runCase(`vector.${vec.id}`, () => {
         if (vec.kind === "validation_batch") {
-          const catalogs = buildRegisteredCatalogs(vec.catalogs, fixtures.catalogs);
-          const policy = resolvePolicy(fixtures.policies, vec.policy);
-          const validator = new A2uiV1MessageValidator(catalogs, STRICT_VALIDATION_CONFIG);
-          const surfaceSnapshots = new Map<
-            string,
-            { defaultCatalogId: string; components: Map<string, ComponentInstance> }
-          >();
-
-          for (let sIdx = 0; sIdx < vec.steps.length; sIdx += 1) {
-            const step = vec.steps[sIdx]!;
-            const actual = runTsValidationBatchStep(
-              validator,
-              surfaceSnapshots,
-              catalogs,
-              vec.mode,
-              policy,
-              step,
-            );
-            const status = checkOutcomeWithGapRegistry(vec.id, sIdx, actual, step.expect);
-            if (status === "recorded_gap") break;
+          const { catalogs, includeStandard } = splitCatalogSpecs(vec.catalogs, fixtures.catalogs);
+          const policy = resolvePolicyArg(fixtures.policies, vec.policy);
+          const created = CoreSurfaceValidator.create({ catalogs, includeStandard, policy });
+          if (!created.ok) {
+            assertOutcome(vec.id, 0, vec.steps[0]!.expect, created, parityLog);
+            return;
+          }
+          try {
+            for (let sIdx = 0; sIdx < vec.steps.length; sIdx += 1) {
+              const step = vec.steps[sIdx]!;
+              const res = created.validator.processBatch(
+                step.messages,
+                vec.mode,
+                step.integrity_boundary,
+              );
+              assertOutcome(vec.id, sIdx, step.expect, res, parityLog);
+            }
+          } finally {
+            created.validator.free();
           }
           return;
         }
 
         if (vec.kind === "data_model_binding") {
-          const policy = resolvePolicy(fixtures.policies, vec.policy);
-          const dm = new SurfaceDataModel(vec.initial_data_model);
-
-          for (let sIdx = 0; sIdx < vec.steps.length; sIdx += 1) {
-            const step = vec.steps[sIdx]!;
-            if (step.op === "update_data_model") {
-              let actual: OutcomeExpect;
-              if (!policy.allow_update_data_model) {
-                const errs = checkModelChannelMembers({ updateDataModel: {} }, { allowedMembers: new Set() });
-                actual = errs.some((e) => e.code === "data_model_write")
-                  ? { ok: false, error_kind: "policy_prefill_disallowed" }
-                  : { ok: true };
-              } else {
-                try {
-                  dm.set(step.path, step.value);
-                  actual = { ok: true };
-                } catch (err) {
-                  actual = { ok: false, error_kind: mapDataModelErrorToKind(err) };
-                }
-              }
-              checkOutcomeWithGapRegistry(vec.id, sIdx, actual, step.expect);
-            } else if (step.op === "input_write") {
-              let actual: OutcomeExpect;
-              const enforcesUiPrefix =
-                policy.writable_path_prefixes?.includes("/ui/") ||
-                policy.forbidden_write_prefixes.includes("/bindings/") ||
-                policy.forbidden_write_prefixes.includes("/status/");
-              if (enforcesUiPrefix) {
-                const check = parseUiInputPath(step.path);
-                if (!check.ok) {
-                  actual = { ok: false, error_kind: "policy_write_path_disallowed" };
-                } else {
-                  try {
-                    dm.set(step.path, step.value);
-                    actual = { ok: true };
-                  } catch (err) {
-                    actual = { ok: false, error_kind: mapDataModelErrorToKind(err) };
-                  }
-                }
-              } else {
-                try {
-                  dm.set(step.path, step.value);
-                  actual = { ok: true };
-                } catch (err) {
-                  actual = { ok: false, error_kind: mapDataModelErrorToKind(err) };
-                }
-              }
-              checkOutcomeWithGapRegistry(vec.id, sIdx, actual, step.expect);
-            } else if (step.op === "read_path") {
-              try {
-                const resolved = resolveDataPath(step.path, step.context_path ?? "/");
-                const val = dm.get(resolved);
+          const policy = resolvePolicyArg(fixtures.policies, vec.policy);
+          const dm = new CoreDataModel(vec.initial_data_model, policy);
+          try {
+            for (let sIdx = 0; sIdx < vec.steps.length; sIdx += 1) {
+              const step = vec.steps[sIdx]!;
+              if (step.op === "update_data_model") {
+                const res = dm.updateDataModel(step.path, step.value);
+                assertOutcome(vec.id, sIdx, step.expect, res, parityLog);
+              } else if (step.op === "input_write") {
+                const res = dm.inputWrite(step.path, step.value);
+                assertOutcome(vec.id, sIdx, step.expect, res, parityLog);
+              } else if (step.op === "read_path") {
+                const res = dm.readPath(step.path, step.context_path);
                 if (step.expect_error) {
-                  throw new Error(
-                    `${vec.id}[${sIdx}]: expected read error ${step.expect_error.error_kind}, got ${JSON.stringify(val)}`,
+                  assert(!res.ok, `${vec.id}[${sIdx}]: expected read_path error ${step.expect_error.error_kind}`);
+                  const kinds = res.errors.map(mapCoreErrorKind);
+                  assert(
+                    kinds.includes(step.expect_error.error_kind),
+                    `${vec.id}[${sIdx}]: expected error ${step.expect_error.error_kind}, got ${JSON.stringify(kinds)}`,
                   );
-                }
-                if (step.expect_absent) {
-                  assert(val === undefined, `${vec.id}[${sIdx}]: expected absent at "${resolved}", got ${JSON.stringify(val)}`);
+                  parityLog.push(`vec:${vec.id}[${sIdx}]=>${step.expect_error.error_kind}`);
+                } else if (step.expect_absent) {
+                  assert(
+                    res.ok && !res.present,
+                    `${vec.id}[${sIdx}]: expected absent at "${step.path}", got ${JSON.stringify(res)}`,
+                  );
+                  parityLog.push(`vec:${vec.id}[${sIdx}]=>read_absent`);
                 } else {
                   assert(
-                    jsonDeepEqual(val, step.expect_value),
-                    `${vec.id}[${sIdx}]: at "${resolved}" expected ${JSON.stringify(step.expect_value)}, got ${JSON.stringify(val)}`,
+                    res.ok && res.present && jsonDeepEqual(res.value, step.expect_value),
+                    `${vec.id}[${sIdx}]: at "${step.path}" expected ${JSON.stringify(step.expect_value)}, got ${JSON.stringify(res)}`,
                   );
+                  parityLog.push(`vec:${vec.id}[${sIdx}]=>read_ok`);
                 }
-                parityLog.push(`vec:${vec.id}[${sIdx}]=>read_ok`);
-              } catch (err) {
-                if (step.expect_error && err instanceof DataModelError) {
-                  const kind = mapDataModelErrorToKind(err);
-                  assert(
-                    kind === step.expect_error.error_kind,
-                    `${vec.id}[${sIdx}]: expected error ${step.expect_error.error_kind}, got ${kind}`,
-                  );
-                  parityLog.push(`vec:${vec.id}[${sIdx}]=>${kind}`);
-                } else {
-                  throw err;
-                }
+              } else if (step.op === "expect_data_model") {
+                const snap = dm.snapshot();
+                assert(
+                  jsonDeepEqual(snap, step.expected),
+                  `${vec.id}[${sIdx}]: data model mismatch — expected ${JSON.stringify(step.expected)}, got ${JSON.stringify(snap)}`,
+                );
+                parityLog.push(`vec:${vec.id}[${sIdx}]=>dm_ok`);
               }
-            } else if (step.op === "expect_data_model") {
-              const root = dm.get("/");
-              assert(
-                jsonDeepEqual(root, step.expected),
-                `${vec.id}[${sIdx}]: data model mismatch — expected ${JSON.stringify(step.expected)}, got ${JSON.stringify(root)}`,
-              );
-              parityLog.push(`vec:${vec.id}[${sIdx}]=>dm_ok`);
             }
+          } finally {
+            dm.free();
           }
           return;
         }
@@ -764,12 +483,7 @@ export function runSemanticVectorSuite(
             parityLog.push(`vec:${vec.id}=>${String(actual)}`);
           } else if (vec.operation === "visible_ids") {
             const ids = Array.from(
-              visibleIds(
-                vec.components ?? [],
-                vec.selection ?? {},
-                childIdsOfSelectComponent,
-                vec.root_id ?? "root",
-              ),
+              visibleIds(vec.components ?? [], vec.selection ?? {}, vec.root_id ?? "root"),
             ).sort();
             assert(
               jsonDeepEqual(ids, vec.expect_ids),
@@ -806,120 +520,98 @@ export function runSemanticVectorSuite(
             );
             parityLog.push(`vec:${vec.id}=>enum:${enumerated.length}`);
           } else if (vec.operation === "validate_schema") {
-            const errs = validateValueAgainstSchema(vec.visible_when, fixtures.visibleWhenSchema);
-            const actual: OutcomeExpect =
-              errs.length === 0 ? { ok: true } : { ok: false, error_kind: "schema_invalid" };
-            checkOutcomeWithGapRegistry(vec.id, 0, actual, vec.expect!);
+            const coreRes = validateVisibleWhen(vec.visible_when);
+            assertOutcome(vec.id, 0, vec.expect!, coreRes, parityLog);
+            const schemaErrs = validateValueAgainstSchema(
+              vec.visible_when,
+              fixtures.visibleWhenSchema,
+            );
+            assert(
+              (schemaErrs.length === 0) === vec.expect!.ok,
+              `${vec.id}: JSON Schema visible-when check disagreed with core validateVisibleWhen`,
+            );
           }
           return;
         }
 
         if (vec.kind === "reader_state") {
           const store = new ReaderStateStore();
-          for (let sIdx = 0; sIdx < vec.steps.length; sIdx += 1) {
-            const step = vec.steps[sIdx]!;
-            if (step.op === "set_component") {
-              store.set(step.bot_id, step.item_key, step.component_id, step.value);
-            } else if (step.op === "get_component") {
-              const val = store.get(step.bot_id, step.item_key, step.component_id);
-              if (step.expect_absent) {
-                assert(val === undefined, `${vec.id}[${sIdx}]: expected absent, got ${JSON.stringify(val)}`);
-              } else {
-                assert(
-                  jsonDeepEqual(val, step.expect_value),
-                  `${vec.id}[${sIdx}]: expected ${JSON.stringify(step.expect_value)}, got ${JSON.stringify(val)}`,
-                );
-              }
-            } else if (step.op === "revalidate_rev") {
-              const byId = new Map<string, Record<string, unknown>>();
-              for (const comp of step.components) {
-                if (typeof comp.id === "string") byId.set(comp.id, comp);
-              }
-              store.revalidate(step.bot_id, step.item_key, (componentId, value) => {
-                const comp = byId.get(componentId);
-                if (!comp) return undefined;
-                if (comp.component === "Tabs") {
-                  return typeof value === "number" &&
-                    Number.isInteger(value) &&
-                    value >= 0 &&
-                    Array.isArray(comp.tabs) &&
-                    value < comp.tabs.length
-                    ? value
-                    : undefined;
+          try {
+            for (let sIdx = 0; sIdx < vec.steps.length; sIdx += 1) {
+              const step = vec.steps[sIdx]!;
+              if (step.op === "set_component") {
+                store.set(step.bot_id, step.item_key, step.component_id, step.value);
+              } else if (step.op === "get_component") {
+                const val = store.get(step.bot_id, step.item_key, step.component_id);
+                if (step.expect_absent) {
+                  assert(
+                    val === undefined,
+                    `${vec.id}[${sIdx}]: expected absent, got ${JSON.stringify(val)}`,
+                  );
+                } else {
+                  assert(
+                    jsonDeepEqual(val, step.expect_value),
+                    `${vec.id}[${sIdx}]: expected ${JSON.stringify(step.expect_value)}, got ${JSON.stringify(val)}`,
+                  );
                 }
-                if (comp.component === "FilterBar") {
-                  return filterValueOf(comp as unknown as SelectComponent, value) === value
-                    ? value
-                    : undefined;
+              } else if (step.op === "revalidate_rev") {
+                store.revalidateComponents(step.bot_id, step.item_key, step.components);
+              } else if (step.op === "set_ui_draft") {
+                store.setUiDraft(step.bot_id, step.item_key, step.rev, step.ui);
+              } else if (step.op === "get_ui_draft") {
+                const draft = store.uiDraft(step.bot_id, step.item_key, step.rev);
+                if (step.expect_absent) {
+                  assert(
+                    draft === undefined,
+                    `${vec.id}[${sIdx}]: expected absent draft, got ${JSON.stringify(draft)}`,
+                  );
+                } else {
+                  assert(
+                    jsonDeepEqual(draft, step.expect_value),
+                    `${vec.id}[${sIdx}]: expected draft ${JSON.stringify(step.expect_value)}, got ${JSON.stringify(draft)}`,
+                  );
                 }
-                if (comp.component === "Confirm") {
-                  return value;
-                }
-                return undefined;
-              });
-            } else if (step.op === "set_ui_draft") {
-              store.setUiDraft(step.bot_id, step.item_key, step.rev, step.ui);
-            } else if (step.op === "get_ui_draft") {
-              const draft = store.uiDraft(step.bot_id, step.item_key, step.rev);
-              if (step.expect_absent) {
-                assert(draft === undefined, `${vec.id}[${sIdx}]: expected absent draft, got ${JSON.stringify(draft)}`);
-              } else {
-                assert(
-                  jsonDeepEqual(draft, step.expect_value),
-                  `${vec.id}[${sIdx}]: expected draft ${JSON.stringify(step.expect_value)}, got ${JSON.stringify(draft)}`,
-                );
               }
             }
+          } finally {
+            store.free();
           }
           parityLog.push(`vec:${vec.id}=>rs_ok`);
           return;
         }
 
         if (vec.kind === "policy_submit_session") {
-          const catalogs = buildRegisteredCatalogs(vec.catalogs, fixtures.catalogs);
-          const policy = resolvePolicy(fixtures.policies, vec.policy);
-          const validator = new A2uiV1MessageValidator(catalogs, STRICT_VALIDATION_CONFIG);
-          const surfaceSnapshots = new Map<
-            string,
-            { defaultCatalogId: string; components: Map<string, ComponentInstance> }
-          >();
-          let rev = 0;
-
-          for (let sIdx = 0; sIdx < vec.steps.length; sIdx += 1) {
-            const step = vec.steps[sIdx]!;
-            if (step.op === "present") {
-              const res = runTsValidationBatchStep(
-                validator,
-                surfaceSnapshots,
-                catalogs,
-                "two_stage",
-                policy,
-                { messages: step.messages, integrity_boundary: true, expect: step.expect },
-              );
-              const actual: OutcomeExpect = res.ok ? { ok: true, rev: ++rev } : res;
-              const status = checkOutcomeWithGapRegistry(vec.id, sIdx, actual, step.expect);
-              if (status === "recorded_gap") break;
-            } else {
-              // Legacy TS src/host/ has no stateful one-shot submit lock manager, so submit/dismiss
-              // are unchecked (always ok) on legacy TS.
-              const actual: OutcomeExpect = { ok: true };
-              const status = checkOutcomeWithGapRegistry(vec.id, sIdx, actual, step.expect);
-              if (status === "recorded_gap") break;
+          const { catalogs, includeStandard } = splitCatalogSpecs(vec.catalogs, fixtures.catalogs);
+          const policy = resolvePolicyArg(fixtures.policies, vec.policy);
+          const created = CoreSurfaceValidator.create({ catalogs, includeStandard, policy });
+          assert(created.ok, `${vec.id}: CoreSurfaceValidator.create failed: ${JSON.stringify(created.ok ? [] : created.errors)}`);
+          const { validator } = created;
+          try {
+            for (let sIdx = 0; sIdx < vec.steps.length; sIdx += 1) {
+              const step = vec.steps[sIdx]!;
+              if (step.op === "present") {
+                const res = validator.processBatch(step.messages, "two_stage", true);
+                assertOutcome(vec.id, sIdx, step.expect, res, parityLog);
+              } else if (step.op === "submit") {
+                const res = validator.submit(
+                  step.surface_id,
+                  step.rev,
+                  step.component_id,
+                  step.values,
+                );
+                assertOutcome(vec.id, sIdx, step.expect, res, parityLog);
+              } else if (step.op === "dismiss") {
+                const res = validator.dismiss(step.surface_id, step.rev, step.component_id);
+                assertOutcome(vec.id, sIdx, step.expect, res, parityLog);
+              }
             }
+          } finally {
+            validator.free();
           }
         }
       });
     }
   }
-
-  runCase("ts_divergences.no_stale_entries", () => {
-    const stale = Array.from(divergencesByKey.keys()).filter((k) => !matchedDivergences.has(k));
-    assert(
-      stale.length === 0,
-      `Stale entries in conformance/vectors/ts-divergences.json never triggered: ${stale.join(", ")}`,
-    );
-    parityLog.push(`vec-gaps:${recordedTsGaps.length}`);
-  });
 
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
@@ -928,7 +620,7 @@ export function runSemanticVectorSuite(
     passed,
     failed,
     results,
-    recordedTsGaps,
+    recordedTsGaps: [],
     parityFingerprint: parityLog.join("|"),
   };
 }

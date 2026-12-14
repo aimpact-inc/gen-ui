@@ -10,7 +10,7 @@ export const VECTOR_SUITE_FILES = [
   "admission-policy.json",
 ];
 
-const NON_SUITE_JSON_FILES = new Set(["schema.json", "policies.json", "ts-divergences.json"]);
+const NON_SUITE_JSON_FILES = new Set(["schema.json", "policies.json"]);
 
 /**
  * Loads all P0 semantic vector suites and schemas from `conformance/vectors/` into a
@@ -33,7 +33,6 @@ export function loadSemanticVectorFixtures(repoRoot, catalogs) {
     vectorSchema: loadJson(resolve(vectorsDir, "schema.json")),
     visibleWhenSchema: loadJson(resolve(repoRoot, "schemas/visible-when.json")),
     policies: loadJson(resolve(vectorsDir, "policies.json")),
-    tsDivergences: loadJson(resolve(vectorsDir, "ts-divergences.json")),
     suiteJsonTexts: VECTOR_SUITE_FILES.map((name) =>
       readFileSync(resolve(vectorsDir, name), "utf8"),
     ),

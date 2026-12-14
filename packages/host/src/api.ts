@@ -30,11 +30,20 @@ import {
   type ComponentChildRefs,
   type ComponentInstance,
   type ComponentKindClass,
+  type CoreActionResult,
+  type CoreBatchResult,
+  type CoreDataReadResult,
+  type CoreDataWriteResult,
+  type CoreError,
+  type CoreSurfaceSummary,
+  type CoreSurfaceValidatorOptions,
+  type CoreValidationMode,
   type DepthOrPathViolation,
   type DomainComponentAdapter,
   type EditResult,
   type EvidenceNumber,
   type ExtractedChildRef,
+  type FilterSelection,
   type FunctionDefinition,
   type HostBoundIdentity,
   type HostItemConfig,
@@ -47,6 +56,7 @@ import {
   type HostlessRuntimeTarget,
   type HostlessValidationResult,
   type JsonSchema,
+  type ModelTextFormat,
   type NumberCheckHook,
   type NumberCheckOptions,
   type NumberCheckScope,
@@ -55,6 +65,7 @@ import {
   type NumberExemptionInput,
   type NumberExemptionPredicate,
   type NumberScanOptions,
+  type ParsedText,
   type Presentation,
   type PresentationError,
   type PresentationLimits,
@@ -80,19 +91,24 @@ import {
   type RetryErrorCode,
   type RetryResult,
   type SchemaEvalStringMatch,
+  type SelectComponent,
+  type SelectFilterSpec,
   type SnapshotProjectionResult,
   type SnapshotValidationResult,
   type SnapshotValidator,
   type SurfaceSummaryEnvelope,
+  type TextDocument,
   type TopologyEntry,
   type TurnQuotaTrackerLike,
   type ValidateComponentOptions,
   type ValidateComponentResult,
   type ValidateFunctionCallOptions,
   type ValidationConfig,
+  type VisibleWhen,
   type VisibleWhenRule,
   type AdmitOptions,
   type AdmitResult,
+  COM_AIMPACT_GENUI_EXTENSION_KEY,
 } from "./types.ts";
 import { getWasm } from "./wasm-runtime.ts";
 
@@ -103,7 +119,16 @@ export * from "./types.ts";
 const CATALOG_HANDLES = new WeakMap<RegisteredCatalog, number>();
 const QUOTA_HANDLES = new WeakMap<TurnQuotaTrackerLike, number>();
 
-type FinalizerKind = "catalog" | "validator" | "prepared" | "quota" | "comparator" | "item";
+type FinalizerKind =
+  | "catalog"
+  | "validator"
+  | "prepared"
+  | "quota"
+  | "comparator"
+  | "item"
+  | "core_validator"
+  | "core_data_model"
+  | "reader_state";
 
 const HANDLE_FINALIZER:
   | {
@@ -125,6 +150,9 @@ const HANDLE_FINALIZER:
           else if (kind === "quota") w.host_quota_free(handle);
           else if (kind === "comparator") w.host_comparator_free(handle);
           else if (kind === "item") w.host_item_free(handle);
+          else if (kind === "core_validator") w.core_validator_free(handle);
+          else if (kind === "core_data_model") w.core_data_model_free(handle);
+          else if (kind === "reader_state") w.core_reader_state_free(handle);
         } catch {
           // Ignore teardown errors during isolate shutdown.
         }
@@ -2454,3 +2482,406 @@ export class HostSurfaceItem {
     return JSON.parse(getWasm().host_item_summary_envelope(this.#handle)) as SurfaceSummaryEnvelope;
   }
 }
+
+// --- Model-text parser (`gen_ui_core::text`) ------------------------------------------------
+
+/** Parses model text in `format` (`"plain"` or `"markdown-subset"`) via Rust `gen_ui_core::text`. */
+export function parseModelText(
+  text: string,
+  format: ModelTextFormat = "markdown-subset",
+): ParsedText {
+  const raw = getWasm().host_parse_model_text(text, format);
+  return JSON.parse(raw) as ParsedText;
+}
+
+/** Projects a parsed `TextDocument` into the plain text shown to the reader. */
+export function projectPlainText(document: TextDocument): string {
+  const raw = getWasm().host_project_plain_text(safeJsonStringify(document));
+  const parsed = JSON.parse(raw) as { ok: true; plainText: string } | { ok: false; error: string };
+  if (!parsed.ok) {
+    throw new Error(parsed.error);
+  }
+  return parsed.plainText;
+}
+
+/**
+ * Reads `metadata.extensions.com_aimpact_genui.textFormat[prop]` from a component definition.
+ * Throws if `textFormat` is non-object or if `textFormat[prop]` is any value other than `"markdown-subset"`.
+ */
+export function textFormatOf(componentDefinition: unknown, prop: string): ModelTextFormat {
+  if (isPlainObject(componentDefinition)) {
+    const meta = ownGet(componentDefinition, "metadata");
+    const exts = isPlainObject(meta) ? ownGet(meta, "extensions") : undefined;
+    const decl = isPlainObject(exts) ? ownGet(exts, COM_AIMPACT_GENUI_EXTENSION_KEY) : undefined;
+    const formats = isPlainObject(decl) ? ownGet(decl, "textFormat") : undefined;
+    if (isPlainObject(formats) && Object.hasOwn(formats, prop) && formats[prop] === undefined) {
+      throw new Error(
+        `${COM_AIMPACT_GENUI_EXTENSION_KEY}.textFormat.${prop} must be "markdown-subset", got undefined`,
+      );
+    }
+  }
+  const raw = getWasm().host_text_format_of(safeJsonStringify(componentDefinition), prop);
+  const parsed = JSON.parse(raw) as
+    | { ok: true; format: ModelTextFormat }
+    | { ok: false; error: string };
+  if (!parsed.ok) {
+    throw new Error(parsed.error);
+  }
+  return parsed.format;
+}
+
+// --- Visibility (`gen_ui_core::visibility`) -------------------------------------------------
+
+/** Returns whether a component with `visibleWhen` shows under `selection` (via Rust `gen-ui-core`). */
+export function isVisible(
+  visibleWhen: VisibleWhen | null | undefined,
+  selection: FilterSelection,
+): boolean {
+  const raw = getWasm().eval_visible_when(
+    safeJsonStringify({
+      operation: "is_visible",
+      visible_when: visibleWhen ?? null,
+      selection,
+    }),
+  );
+  const parsed = JSON.parse(raw) as { ok: true; result: boolean } | { ok: false };
+  return parsed.ok ? parsed.result : false;
+}
+
+/** Returns component IDs visible from `rootId` under `selection` (via Rust `gen-ui-core`). */
+export function visibleIds(
+  components: readonly SelectComponent[],
+  selection: FilterSelection,
+  rootId = "root",
+): Set<string> {
+  const raw = getWasm().eval_visible_when(
+    safeJsonStringify({
+      operation: "visible_ids",
+      components,
+      selection,
+      root_id: rootId,
+    }),
+  );
+  const parsed = JSON.parse(raw) as { ok: true; ids: string[] } | { ok: false };
+  return new Set(parsed.ok ? parsed.ids : []);
+}
+
+/** Collects every `FilterBar` in `components`, in component order (via Rust `gen-ui-core`). */
+export function collectFilters(components: readonly SelectComponent[]): SelectFilterSpec[] {
+  const raw = getWasm().eval_visible_when(
+    safeJsonStringify({
+      operation: "collect_filters",
+      components,
+    }),
+  );
+  const parsed = JSON.parse(raw) as
+    | {
+        ok: true;
+        filters: readonly {
+          filter_id: string;
+          default_value: string;
+          values: string[];
+        }[];
+      }
+    | { ok: false };
+  if (!parsed.ok) return [];
+  return parsed.filters.map((f) => ({
+    filterId: f.filter_id,
+    defaultValue: f.default_value,
+    values: f.values,
+  }));
+}
+
+/** Returns the active value for one `FilterBar`, falling back to `defaultValue` when stored is invalid. */
+export function filterValueOf(bar: SelectComponent, stored: unknown): string | undefined {
+  const raw = getWasm().eval_visible_when(
+    safeJsonStringify({
+      operation: "filter_value_of",
+      component: bar,
+      ...(stored !== undefined ? { stored } : {}),
+    }),
+  );
+  const parsed = JSON.parse(raw) as
+    | { ok: true; present: true; value: string }
+    | { ok: true; present: false }
+    | { ok: false };
+  return parsed.ok && parsed.present ? parsed.value : undefined;
+}
+
+/** Computes the current filter selection for a surface, returning a null-prototype map. */
+export function selectionOf(
+  components: readonly SelectComponent[],
+  stored: (componentId: string) => unknown,
+): FilterSelection {
+  const storedMap: Record<string, unknown> = Object.create(null);
+  for (const comp of components) {
+    if (comp.component === "FilterBar" && typeof comp.id === "string") {
+      const val = stored(comp.id);
+      if (val !== undefined) storedMap[comp.id] = val;
+    }
+  }
+  const raw = getWasm().eval_visible_when(
+    safeJsonStringify({
+      operation: "selection_of",
+      components,
+      stored: storedMap,
+    }),
+  );
+  const parsed = JSON.parse(raw) as { ok: true; selection: Record<string, string> } | { ok: false };
+  return toNullProtoMap(parsed.ok ? parsed.selection : {});
+}
+
+/** Enumerates every Cartesian combination of `filters` option values (via Rust `gen-ui-core`). */
+export function enumerateSelections(filters: readonly SelectFilterSpec[]): FilterSelection[] {
+  const wireFilters = filters.map((f) => ({
+    filter_id: f.filterId,
+    default_value: f.defaultValue,
+    values: f.values,
+  }));
+  const raw = getWasm().eval_visible_when(
+    safeJsonStringify({
+      operation: "enumerate_selections",
+      filters: wireFilters,
+    }),
+  );
+  const parsed = JSON.parse(raw) as
+    | { ok: true; selections: Record<string, string>[] }
+    | { ok: false };
+  return parsed.ok ? parsed.selections : [];
+}
+
+/** Validates a raw value strictly against `schemas/visible-when.json` via Rust `gen-ui-core`. */
+export function validateVisibleWhen(value: unknown): CoreActionResult {
+  const raw = getWasm().eval_visible_when(
+    safeJsonStringify({
+      operation: "validate_schema",
+      visible_when: value,
+    }),
+  );
+  return JSON.parse(raw) as CoreActionResult;
+}
+
+// --- Core engine (`gen_ui_core`) wrappers ---------------------------------------------------
+
+/** Resolves an absolute or relative A2UI data path against `contextPath` (via Rust `gen-ui-core`). */
+export function resolveDataPath(path: string, contextPath = "/"): string {
+  return getWasm().core_resolve_data_path(path, contextPath);
+}
+
+/**
+ * Stateful A2UI v1.0 surface validator backed by Rust `gen_ui_core::SurfaceValidator`.
+ * Supports two-stage and single-message validation, `AdmissionPolicy` profiles/overrides,
+ * and interactive `Form`/`Confirm` submit/dismiss locking.
+ */
+export class CoreSurfaceValidator {
+  readonly #handle: number;
+  readonly #token = {};
+  #freed = false;
+
+  private constructor(handle: number) {
+    this.#handle = handle;
+    registerFinalizer(this, "core_validator", handle, this.#token);
+  }
+
+  /** Creates a `CoreSurfaceValidator`, returning typed `CoreError[]` if catalog or policy validation fails. */
+  static create(
+    options: CoreSurfaceValidatorOptions = {},
+  ):
+    | { readonly ok: true; readonly validator: CoreSurfaceValidator }
+    | { readonly ok: false; readonly errors: readonly CoreError[] } {
+    const catalogsJson =
+      options.catalogs && options.catalogs.length > 0
+        ? safeJsonStringify(options.catalogs)
+        : undefined;
+    const includeStandard = options.includeStandard ?? false;
+    const policyJson = options.policy !== undefined ? safeJsonStringify(options.policy) : undefined;
+    const raw = getWasm().core_validator_create(catalogsJson, includeStandard, policyJson);
+    const parsed = JSON.parse(raw) as
+      | { ok: true; handle: number }
+      | { ok: false; errors: readonly CoreError[] };
+    if (!parsed.ok) {
+      return { ok: false, errors: parsed.errors };
+    }
+    return { ok: true, validator: new CoreSurfaceValidator(parsed.handle) };
+  }
+
+  processBatch(
+    messages: readonly unknown[],
+    mode: CoreValidationMode = "two_stage",
+    integrityBoundary = true,
+  ): CoreBatchResult {
+    return JSON.parse(
+      getWasm().core_validator_process_batch(
+        this.#handle,
+        safeJsonStringify(messages),
+        mode,
+        integrityBoundary,
+      ),
+    ) as CoreBatchResult;
+  }
+
+  checkIntegrity(): CoreActionResult {
+    return JSON.parse(getWasm().core_validator_check_integrity(this.#handle)) as CoreActionResult;
+  }
+
+  submit(
+    surfaceId: string,
+    rev: number,
+    componentId: string,
+    values: Readonly<Record<string, unknown>>,
+  ): CoreActionResult {
+    return JSON.parse(
+      getWasm().core_validator_submit(
+        this.#handle,
+        surfaceId,
+        rev,
+        componentId,
+        safeJsonStringify(values),
+      ),
+    ) as CoreActionResult;
+  }
+
+  dismiss(surfaceId: string, rev: number, componentId: string): CoreActionResult {
+    return JSON.parse(
+      getWasm().core_validator_dismiss(this.#handle, surfaceId, rev, componentId),
+    ) as CoreActionResult;
+  }
+
+  surfaceSummary(surfaceId: string): CoreSurfaceSummary {
+    return JSON.parse(
+      getWasm().core_validator_surface_summary(this.#handle, surfaceId),
+    ) as CoreSurfaceSummary;
+  }
+
+  free(): void {
+    if (this.#freed) return;
+    this.#freed = true;
+    unregisterFinalizer(this.#token);
+    getWasm().core_validator_free(this.#handle);
+  }
+}
+
+/**
+ * Stateful A2UI v1.0 Data Model backed by Rust `gen_ui_core::DataModel` with RFC 6901 pointer
+ * validation, `@path` binding resolution, and `AdmissionPolicy` enforcement.
+ */
+export class CoreDataModel {
+  readonly #handle: number;
+  readonly #token = {};
+  #freed = false;
+
+  constructor(initial?: Readonly<Record<string, unknown>>, policy?: unknown) {
+    const initialJson = initial !== undefined ? safeJsonStringify(initial) : undefined;
+    const policyJson = policy !== undefined ? safeJsonStringify(policy) : undefined;
+    const raw = getWasm().core_data_model_create(initialJson, policyJson);
+    const parsed = JSON.parse(raw) as
+      | { ok: true; handle: number }
+      | { ok: false; errors: readonly CoreError[] };
+    if (!parsed.ok) {
+      const detail = parsed.errors.map((e) => `${e.code}: ${e.message}`).join("; ");
+      throw new Error(`CoreDataModel creation failed: ${detail}`);
+    }
+    this.#handle = parsed.handle;
+    registerFinalizer(this, "core_data_model", this.#handle, this.#token);
+  }
+
+  updateDataModel(path: string, value: unknown): CoreDataWriteResult {
+    return JSON.parse(
+      getWasm().core_data_model_update(this.#handle, path, safeJsonStringify(value)),
+    ) as CoreDataWriteResult;
+  }
+
+  inputWrite(path: string, value: unknown): CoreDataWriteResult {
+    return JSON.parse(
+      getWasm().core_data_model_input_write(this.#handle, path, safeJsonStringify(value)),
+    ) as CoreDataWriteResult;
+  }
+
+  readPath(path: string, contextPath?: string): CoreDataReadResult {
+    return JSON.parse(
+      getWasm().core_data_model_read_path(this.#handle, path, contextPath),
+    ) as CoreDataReadResult;
+  }
+
+  snapshot(): Record<string, unknown> {
+    return JSON.parse(getWasm().core_data_model_snapshot(this.#handle)) as Record<string, unknown>;
+  }
+
+  free(): void {
+    if (this.#freed) return;
+    this.#freed = true;
+    unregisterFinalizer(this.#token);
+    getWasm().core_data_model_free(this.#handle);
+  }
+}
+
+/**
+ * External reader UI state store backed by Rust `gen_ui_core::ReaderStateStore`.
+ * Preserves cross-revision tab/filter/confirm choices with revalidation and keeps `/ui` drafts
+ * scoped to a single revision.
+ */
+export class ReaderStateStore {
+  readonly #handle: number;
+  readonly #token = {};
+  #freed = false;
+
+  constructor() {
+    this.#handle = getWasm().core_reader_state_create();
+    registerFinalizer(this, "reader_state", this.#handle, this.#token);
+  }
+
+  get(botId: string, itemKey: string, componentId: string): unknown {
+    const parsed = JSON.parse(
+      getWasm().core_reader_state_get(this.#handle, botId, itemKey, componentId),
+    ) as { present: true; value: unknown } | { present: false };
+    return parsed.present ? parsed.value : undefined;
+  }
+
+  set(botId: string, itemKey: string, componentId: string, value: unknown): void {
+    getWasm().core_reader_state_set(
+      this.#handle,
+      botId,
+      itemKey,
+      componentId,
+      safeJsonStringify(value),
+    );
+  }
+
+  revalidateComponents(
+    botId: string,
+    itemKey: string,
+    components: readonly Record<string, unknown>[],
+  ): void {
+    getWasm().core_reader_state_revalidate_components(
+      this.#handle,
+      botId,
+      itemKey,
+      safeJsonStringify(components),
+    );
+  }
+
+  uiDraft(botId: string, itemKey: string, rev: number): unknown {
+    const parsed = JSON.parse(
+      getWasm().core_reader_state_get_ui_draft(this.#handle, botId, itemKey, rev),
+    ) as { present: true; value: unknown } | { present: false };
+    return parsed.present ? parsed.value : undefined;
+  }
+
+  setUiDraft(botId: string, itemKey: string, rev: number, ui: unknown): void {
+    getWasm().core_reader_state_set_ui_draft(
+      this.#handle,
+      botId,
+      itemKey,
+      rev,
+      safeJsonStringify(ui),
+    );
+  }
+
+  free(): void {
+    if (this.#freed) return;
+    this.#freed = true;
+    unregisterFinalizer(this.#token);
+    getWasm().core_reader_state_free(this.#handle);
+  }
+}
+

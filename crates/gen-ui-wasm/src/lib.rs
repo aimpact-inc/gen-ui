@@ -12,11 +12,11 @@ pub mod host;
 
 use gen_ui_core::{
     AdmissionPolicy, CatalogRegistry, CoreError, DataBinding, DataModel, ErrorCode, EvalContext,
-    FilterSelection, PROTOCOL_VERSION, ReaderStateStore, RegisteredCatalog, SurfaceValidator,
-    ValidationConfig, ValidationMode, VisibleWhen, collect_filters, default_child_ids,
-    enumerate_selections, eval_format_string, evaluate_dynamic_value, is_visible,
-    parse_data_binding, read_binding, register_v1_catalog, resolve_data_path, selection_of,
-    validate_visible_when, visible_ids, write_binding,
+    FilterSelection, FilterSpec, PROTOCOL_VERSION, ReaderStateStore, RegisteredCatalog,
+    SurfaceValidator, ValidationConfig, ValidationMode, VisibleWhen, collect_filters,
+    default_child_ids, enumerate_selections, eval_format_string, evaluate_dynamic_value,
+    filter_value_of, is_visible, parse_data_binding, read_binding, register_v1_catalog,
+    resolve_data_path, selection_of, validate_visible_when, visible_ids, write_binding,
 };
 use serde_json::{Map, Value, json};
 use wasm_bindgen::prelude::*;
@@ -24,7 +24,7 @@ use wasm_bindgen::prelude::*;
 /// Real `gen-ui` standard catalog JSON bundled directly into the WASM artifact.
 pub const STANDARD_CATALOG_JSON: &str = include_str!("../../../catalogs/standard/catalog.json");
 
-fn cached_standard_catalog() -> &'static RegisteredCatalog {
+pub(crate) fn cached_standard_catalog() -> &'static RegisteredCatalog {
     static STD: OnceLock<RegisteredCatalog> = OnceLock::new();
     STD.get_or_init(|| {
         let raw: Value = serde_json::from_str(STANDARD_CATALOG_JSON)
@@ -34,7 +34,7 @@ fn cached_standard_catalog() -> &'static RegisteredCatalog {
     })
 }
 
-fn parse_policy(policy_json: Option<&str>) -> Result<AdmissionPolicy, CoreError> {
+pub(crate) fn parse_policy(policy_json: Option<&str>) -> Result<AdmissionPolicy, CoreError> {
     let Some(raw) = policy_json.filter(|s| !s.trim().is_empty()) else {
         return Ok(AdmissionPolicy::a2ui_default());
     };
@@ -59,7 +59,7 @@ fn parse_policy(policy_json: Option<&str>) -> Result<AdmissionPolicy, CoreError>
         .map_err(|e| CoreError::validation(ErrorCode::SchemaInvalid, "", e.to_string()))
 }
 
-fn parse_mode(mode: &str) -> Result<ValidationMode, CoreError> {
+pub(crate) fn parse_mode(mode: &str) -> Result<ValidationMode, CoreError> {
     match mode {
         "two_stage" | "twoStage" => Ok(ValidationMode::TwoStage),
         "single_message_strict" | "singleMessageStrict" => Ok(ValidationMode::SingleMessageStrict),
@@ -71,7 +71,7 @@ fn parse_mode(mode: &str) -> Result<ValidationMode, CoreError> {
     }
 }
 
-fn parse_js_rev(rev: f64) -> Result<u64, CoreError> {
+pub(crate) fn parse_js_rev(rev: f64) -> Result<u64, CoreError> {
     if !rev.is_finite() || rev < 0.0 || rev.fract() != 0.0 || rev > 9_007_199_254_740_991.0 {
         return Err(CoreError::validation(
             ErrorCode::SchemaInvalid,
@@ -82,7 +82,7 @@ fn parse_js_rev(rev: f64) -> Result<u64, CoreError> {
     Ok(rev as u64)
 }
 
-fn format_errors_json(errors: &[CoreError]) -> String {
+pub(crate) fn format_errors_json(errors: &[CoreError]) -> String {
     json!({
         "ok": false,
         "errors": errors,
@@ -328,12 +328,39 @@ pub fn eval_visible_when(request_json: &str) -> String {
             let sel = selection_of(&comps, |id| stored.get(id));
             json!({ "ok": true, "selection": sel }).to_string()
         }
-        "enumerate_selections" => {
-            let comps = match parse_optional_components(&req) {
-                Ok(c) => c,
-                Err(e) => return format_errors_json(&[e]),
+        "filter_value_of" => {
+            let Some(bar) = req.get("component") else {
+                return format_errors_json(&[CoreError::validation(
+                    ErrorCode::SchemaInvalid,
+                    "/component",
+                    "Missing 'component'",
+                )]);
             };
-            let filters = collect_filters(&comps);
+            let stored = req.get("stored");
+            match filter_value_of(bar, stored) {
+                Some(val) => json!({ "ok": true, "present": true, "value": val }).to_string(),
+                None => json!({ "ok": true, "present": false }).to_string(),
+            }
+        }
+        "enumerate_selections" => {
+            let filters = if let Some(raw_filters) = req.get("filters") {
+                match serde_json::from_value::<Vec<FilterSpec>>(raw_filters.clone()) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        return format_errors_json(&[CoreError::validation(
+                            ErrorCode::SchemaInvalid,
+                            "/filters",
+                            format!("Invalid filters array: {e}"),
+                        )]);
+                    }
+                }
+            } else {
+                let comps = match parse_optional_components(&req) {
+                    Ok(c) => c,
+                    Err(e) => return format_errors_json(&[e]),
+                };
+                collect_filters(&comps)
+            };
             let selections = enumerate_selections(&filters);
             json!({ "ok": true, "selections": selections }).to_string()
         }
@@ -350,6 +377,13 @@ pub fn eval_visible_when(request_json: &str) -> String {
             format!("Unknown visibleWhen operation '{other}'"),
         )]),
     }
+}
+
+/// Resolves an absolute or relative A2UI data path against `context_path`.
+#[wasm_bindgen]
+#[must_use]
+pub fn core_resolve_data_path(path: &str, context_path: &str) -> String {
+    resolve_data_path(path, context_path)
 }
 
 /// Stateful WASM surface validator supporting multi-step two-stage validation,
