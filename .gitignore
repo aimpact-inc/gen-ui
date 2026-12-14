@@ -4,3 +4,4 @@ target/
 nsh.lock
 bun.lock
 Cargo.lock
+packages/host/wasm/

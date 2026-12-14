@@ -14,12 +14,61 @@ permissions:
   contents: read
 
 jobs:
+  build-host-wasm:
+    name: Build Host WASM Artifact (gen-ui-host + gen-ui-wasm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-host-wasm-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-host/Cargo.toml', 'crates/gen-ui-wasm/Cargo.toml') }}
+          restore-keys: rust-host-wasm-
+      - name: Install wasm-bindgen CLI 0.2.130 and binaryen (wasm-opt)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq binaryen
+          WBG_DIR="$RUNNER_TEMP/wasm-bindgen-0.2.130"
+          mkdir -p "$WBG_DIR"
+          curl -fsSLo "$WBG_DIR/wbg.tar.gz" "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz"
+          tar -xzf "$WBG_DIR/wbg.tar.gz" -C "$WBG_DIR"
+          WBG_BIN="$(find "$WBG_DIR" -maxdepth 3 -type f -name wasm-bindgen | head -n 1)"
+          test -x "$WBG_BIN"
+          "$WBG_BIN" --version
+          wasm-opt --version
+          echo "$(dirname "$WBG_BIN")" >> "$GITHUB_PATH"
+      - name: Build packages/host/wasm artifacts
+        run: npm run build:host:wasm
+      - name: Upload built Host WASM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gen-ui-host-wasm
+          path: packages/host/wasm
+          if-no-files-found: error
+          retention-days: 1
+
   host-node-bun-workerd:
     name: Host S0 Gates (Node, Bun, workerd)
+    needs: [build-host-wasm]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - name: Download built Host WASM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: gen-ui-host-wasm
+          path: packages/host/wasm
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -186,10 +235,16 @@ jobs:
 
   standard-catalog:
     name: Standard catalog and test kit (node checks, nsh test light and dark)
+    needs: [build-host-wasm]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Download built Host WASM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: gen-ui-host-wasm
+          path: packages/host/wasm
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -230,10 +285,16 @@ jobs:
 
   host-admission:
     name: Host Admission, Hostless, Registration Testkit and Validation Conformance (Node, Bun, workerd)
+    needs: [build-host-wasm]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - name: Download built Host WASM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: gen-ui-host-wasm
+          path: packages/host/wasm
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -307,10 +368,16 @@ jobs:
 
   host-report:
     name: Host Report Semantics, Presentations and Upgrade (Node, Bun, workerd)
+    needs: [build-host-wasm]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - name: Download built Host WASM artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: gen-ui-host-wasm
+          path: packages/host/wasm
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -497,7 +564,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: rust-p1-wasm-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-wasm/Cargo.toml') }}
+          key: rust-p1-wasm-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-host/Cargo.toml', 'crates/gen-ui-wasm/Cargo.toml') }}
           restore-keys: rust-p1-wasm-
       - name: Install wasm-bindgen CLI 0.2.130 and binaryen (wasm-opt)
         run: |
@@ -515,20 +582,31 @@ jobs:
         run: |
           bun install
           npm run s0:setup
-      - name: Audit gen-ui-core dependency tree (zero nsh_*, regex, schemars, JS/DOM)
+      - name: Audit gen-ui-core and gen-ui-host dependency trees (zero nsh_*, regex, schemars, JS/DOM)
         run: |
-          TREE="$(cargo tree -p gen-ui-core)"
-          echo "$TREE"
-          if echo "$TREE" | grep -E '(^|[^[:alnum:]_])(nsh[_-]|regex[[:space:]]+v|regex-automata|schemars|wasm-bindgen|web-sys|js-sys)'; then
-            echo "::error::Forbidden dependency entered gen-ui-core dependency tree"
-            exit 1
-          fi
-      - name: Run cargo clippy across workspace
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Run gen-ui-core native tests and 100% of P0 conformance vectors
-        run: cargo test -p gen-ui-core
+          check_tree() {
+            echo "=== cargo tree $* ==="
+            TREE="$(cargo tree "$@")"
+            echo "$TREE"
+            if echo "$TREE" | grep -E '(^|[^[:alnum:]_])(nsh[_-]|regex[[:space:]]+v|regex-automata|schemars|wasm-bindgen|web-sys|js-sys)'; then
+              echo "::error::Forbidden dependency entered dependency tree ($*)"
+              exit 1
+            fi
+          }
+          check_tree -p gen-ui-core
+          check_tree -p gen-ui-host
+          check_tree -p gen-ui-host --no-default-features
+      - name: Run cargo clippy across workspace and gen-ui-host without report feature
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p gen-ui-host --no-default-features --all-targets -- -D warnings
+      - name: Run gen-ui-core and gen-ui-host native tests (including --no-default-features)
+        run: |
+          cargo test -p gen-ui-core
+          cargo test -p gen-ui-host
+          cargo test -p gen-ui-host --no-default-features
       - name: Verify wasm32-unknown-unknown target compilation
-        run: cargo check --target wasm32-unknown-unknown -p gen-ui-core -p gen-ui-wasm
+        run: cargo check --target wasm32-unknown-unknown -p gen-ui-core -p gen-ui-host -p gen-ui-wasm
       - name: Run P1 WASM gate on Node, Bun, and real workerd
         run: node tests/p1-wasm-gate/run-wasm-gate.mjs
 

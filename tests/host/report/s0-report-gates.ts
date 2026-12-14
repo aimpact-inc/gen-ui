@@ -13,7 +13,7 @@ import {
   type HostItemConfig,
   type NumberCheckHook,
   type RegisteredCatalog,
-} from "../../../src/host/index.ts";
+} from "../../../packages/host/src/index.ts";
 import {
   deriveKpiStatus,
   extractKpiEvidence,

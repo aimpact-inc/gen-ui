@@ -1,4 +1,4 @@
-import { createHostlessRuntime, type CatalogDefinition } from "../../../src/host/index.ts";
+import { createHostlessRuntime, type CatalogDefinition } from "../../../packages/host/src/index.ts";
 import { CatalogRegistry } from "../../../src/registry/index.ts";
 import type { ComponentImplementation } from "../../../src/renderer/component.ts";
 import { SurfaceRuntime } from "../../../src/renderer/runtime.ts";

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import esbuild from "esbuild";
 import { ensureAllUpstreams, REPO_ROOT } from "../setup-upstream.mjs";
@@ -60,6 +60,12 @@ writeFileSync(resolve(outDir, "bazi-ui-catalog.json"), JSON.stringify(baziUiCata
 writeFileSync(resolve(outDir, "bazi-selection.json"), JSON.stringify(paipanGolden.cases[0].selections[0].selection));
 writeFileSync(resolve(outDir, "entry.ts"), entrySource);
 
+const wasmSrcPath = resolve(REPO_ROOT, "packages/host/wasm/gen_ui_wasm_bg.wasm");
+if (!existsSync(wasmSrcPath)) {
+  throw new Error("Missing packages/host/wasm/gen_ui_wasm_bg.wasm; run `npm run build:host:wasm` first");
+}
+copyFileSync(wasmSrcPath, resolve(outDir, "gen_ui_wasm_bg.wasm"));
+
 const built = await esbuild.build({
   entryPoints: [resolve(outDir, "entry.ts")],
   bundle: true,
@@ -68,11 +74,25 @@ const built = await esbuild.build({
   target: "es2022",
   outfile: resolve(outDir, "worker.mjs"),
   metafile: true,
+  plugins: [
+    {
+      name: "gen-ui-workerd-host-resolve",
+      setup(build) {
+        build.onResolve({ filter: /packages\/host\/src\/index\.ts$/ }, () => ({
+          path: resolve(REPO_ROOT, "packages/host/src/workerd.ts"),
+        }));
+        build.onResolve({ filter: /gen_ui_wasm_bg\.wasm$/ }, () => ({
+          path: "./gen_ui_wasm_bg.wasm",
+          external: true,
+        }));
+      },
+    },
+  ],
 });
 
 // Verify bundle imports zero node:*, nsh, or DOM modules.
 for (const inputPath of Object.keys(built.metafile.inputs)) {
-  if (inputPath.includes("node_modules/@a2ui") || inputPath.includes("nsh")) {
+  if (inputPath.includes("node_modules/@a2ui") || inputPath.includes("nsh") || inputPath.includes("packages/host/src/index.ts")) {
     throw new Error(`workerd host bundle unexpectedly pulled forbidden module: ${inputPath}`);
   }
 }
@@ -93,6 +113,7 @@ const config :Workerd.Config = (
 const s0Worker :Workerd.Worker = (
   modules = [
     (name = "worker.mjs", esModule = embed "worker.mjs"),
+    (name = "gen_ui_wasm_bg.wasm", wasm = embed "gen_ui_wasm_bg.wasm"),
   ],
   compatibilityDate = "2026-01-01",
 );

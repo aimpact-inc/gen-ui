@@ -8,6 +8,8 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+pub mod host;
+
 use gen_ui_core::{
     AdmissionPolicy, CatalogRegistry, CoreError, DataBinding, DataModel, ErrorCode, EvalContext,
     FilterSelection, PROTOCOL_VERSION, ReaderStateStore, RegisteredCatalog, SurfaceValidator,

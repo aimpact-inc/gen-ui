@@ -1,0 +1,15 @@
+{
+  "name": "@aimpact-inc/gen-ui-host",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": ["./src/index.ts", "./src/workerd.ts"],
+  "exports": {
+    ".": {
+      "types": "./src/api.ts",
+      "workerd": "./src/workerd.ts",
+      "worker": "./src/workerd.ts",
+      "default": "./src/index.ts"
+    }
+  }
+}

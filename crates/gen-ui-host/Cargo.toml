@@ -1,0 +1,19 @@
+[package]
+name = "gen-ui-host"
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "UI-free A2UI v1.0 Host engine: strict admission, host-binding profile, presentations, upgrade projection, and optional report semantics"
+repository = "https://github.com/aimpact-inc/gen-ui"
+keywords = ["a2ui", "generative-ui", "host", "validator"]
+categories = ["encoding", "parser-implementations"]
+
+[features]
+default = ["report"]
+report = []
+
+[dependencies]
+gen-ui-core = { path = "../gen-ui-core" }
+regex-lite = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import esbuild from "esbuild";
 import { ensureAllUpstreams, REPO_ROOT } from "../../s0/setup-upstream.mjs";
@@ -23,17 +23,34 @@ const outDir = resolve(REPO_ROOT, "node_modules/.gen-ui-host-report-workerd-tmp"
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
 
-// 1. Verify the public UI-free Host entry (`src/host/index.ts`, including admission/profile/hostless
-//    + presentation/upgrade/report + src/core/select/) has ZERO node_modules/*, node:*, @a2ui/web_core,
-//    zod, lit, nsh, spike/, src/renderer/, or DOM deps.
+// 1. Verify the public UI-free Host workerd entry (`packages/host/src/workerd.ts`) has ZERO
+//    node_modules/*, node:*, @a2ui/web_core, zod, lit, nsh, spike/, src/renderer/, or DOM deps.
+const wasmSrcPath = resolve(REPO_ROOT, "packages/host/wasm/gen_ui_wasm_bg.wasm");
+if (!existsSync(wasmSrcPath)) {
+  throw new Error("Missing packages/host/wasm/gen_ui_wasm_bg.wasm; run `npm run build:host:wasm` first");
+}
+copyFileSync(wasmSrcPath, resolve(outDir, "gen_ui_wasm_bg.wasm"));
+
+const wasmExternalPlugin = {
+  name: "gen-ui-wasm-external",
+  setup(build) {
+    build.onResolve({ filter: /gen_ui_wasm_bg\.wasm$/ }, () => ({
+      path: "./gen_ui_wasm_bg.wasm",
+      external: true,
+    }));
+  },
+};
+
+const hostEntryOutPath = resolve(outDir, "host-report-entry.mjs");
 const hostEntryBuild = await esbuild.build({
-  entryPoints: [resolve(REPO_ROOT, "src/host/index.ts")],
+  entryPoints: [resolve(REPO_ROOT, "packages/host/src/workerd.ts")],
   bundle: true,
   format: "esm",
   platform: "neutral",
   target: "es2022",
-  outfile: resolve(outDir, "host-report-entry.mjs"),
+  outfile: hostEntryOutPath,
   metafile: true,
+  plugins: [wasmExternalPlugin],
 });
 
 for (const inputPath of Object.keys(hostEntryBuild.metafile.inputs)) {
@@ -41,13 +58,14 @@ for (const inputPath of Object.keys(hostEntryBuild.metafile.inputs)) {
     inputPath.includes("node_modules/") ||
     inputPath.includes("nsh") ||
     inputPath.includes("spike/") ||
-    inputPath.includes("src/renderer/")
+    inputPath.includes("src/renderer/") ||
+    inputPath.includes("packages/host/src/index.ts")
   ) {
     throw new Error(`Bundled Host report entry pulled forbidden dependency: ${inputPath}`);
   }
 }
 
-const hostEntryCode = readFileSync(resolve(outDir, "host-report-entry.mjs"), "utf8");
+const hostEntryCode = readFileSync(hostEntryOutPath, "utf8");
 for (const forbidden of [
   /\bfrom\s+["']node:/,
   /\brequire\s*\(\s*["']node:/,
@@ -61,7 +79,7 @@ for (const forbidden of [
   }
 }
 console.log(
-  `[workerd] Bundled Host entry verified zero external/Node/NSH/DOM deps (${Buffer.byteLength(hostEntryCode, "utf8")} bytes)`,
+  `[workerd] Bundled Host entry verified zero external/Node/NSH/DOM deps (${Buffer.byteLength(hostEntryCode, "utf8")} bytes JS + ${readFileSync(wasmSrcPath).byteLength} bytes WASM)`,
 );
 
 // 2. Build and run the full report + golden comparator + moved S0 gate suite inside real workerd
@@ -157,13 +175,25 @@ const testWorkerBuild = await esbuild.build({
   target: "es2022",
   outfile: resolve(outDir, "worker.mjs"),
   metafile: true,
+  plugins: [
+    wasmExternalPlugin,
+    {
+      name: "redirect-host-to-workerd-bundle",
+      setup(build) {
+        build.onResolve({ filter: /packages\/host\/src\/index\.ts$/ }, () => ({
+          path: hostEntryOutPath,
+        }));
+      },
+    },
+  ],
 });
 
 for (const inputPath of Object.keys(testWorkerBuild.metafile.inputs)) {
   if (
     inputPath.includes("node_modules/@a2ui") ||
     inputPath.includes("nsh") ||
-    inputPath.includes("spike/")
+    inputPath.includes("spike/") ||
+    inputPath.includes("packages/host/src/index.ts")
   ) {
     throw new Error(`workerd report test bundle pulled forbidden module: ${inputPath}`);
   }
@@ -180,6 +210,7 @@ const config :Workerd.Config = (
 const reportWorker :Workerd.Worker = (
   modules = [
     (name = "worker.mjs", esModule = embed "worker.mjs"),
+    (name = "gen_ui_wasm_bg.wasm", wasm = embed "gen_ui_wasm_bg.wasm"),
   ],
   compatibilityDate = "2026-01-01",
 );

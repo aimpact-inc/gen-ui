@@ -15,7 +15,7 @@ import {
   type PriorSurfaceState,
   type RegisteredCatalog,
   type SnapshotValidator,
-} from "../../../src/host/index.ts";
+} from "../../../packages/host/src/index.ts";
 import {
   extractKpiEvidence,
   extractKpiSubjectCodes,

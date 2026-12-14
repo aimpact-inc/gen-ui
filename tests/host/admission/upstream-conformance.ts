@@ -8,7 +8,7 @@ import {
   type CommonTypeName,
   type RegisteredCatalog,
   type ValidationConfig,
-} from "../../../src/host/index.ts";
+} from "../../../packages/host/src/index.ts";
 import type { SuiteReport, TestCaseResult } from "./admission-suite.ts";
 
 export interface CommonTypesCase {

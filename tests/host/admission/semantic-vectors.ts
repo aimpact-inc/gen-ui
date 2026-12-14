@@ -18,7 +18,7 @@ import {
   type JsonSchema,
   type RegisteredCatalog,
   type ValidationConfig,
-} from "../../../src/host/index.ts";
+} from "../../../packages/host/src/index.ts";
 import {
   collectFilters,
   enumerateSelections,

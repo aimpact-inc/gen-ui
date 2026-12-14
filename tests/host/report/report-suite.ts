@@ -1,34 +1,28 @@
 import {
-  canonicalJson,
-  snapshotDigest,
-  type CatalogDefinition,
-  type ComponentInstance,
-  type RegisteredCatalog,
-} from "../../../src/host/admission/index.ts";
-import {
-  registerCatalog,
-  type CheckTextHook,
-} from "../../../src/host/profile/index.ts";
-import {
-  classifyComponentKind,
-  createPresentationPolicy,
-  getPresentationPolicy,
-  isHostBoundComponent,
-  TurnQuotaTracker,
-  type PresentationPolicy,
-  type PresentationsConfig,
-} from "../../../src/host/presentation/index.ts";
-import {
   admitReportSubmission,
+  canonicalJson,
+  classifyComponentKind,
   createNumberComparator,
+  createPresentationPolicy,
   createReportNumberCheckHook,
+  getPresentationPolicy,
   HostSurfaceItem,
+  isHostBoundComponent,
+  registerCatalog,
   replaceVisibleWhen,
+  snapshotDigest,
+  TurnQuotaTracker,
   type BlockStatus,
+  type CatalogDefinition,
+  type CheckTextHook,
+  type ComponentInstance,
   type DomainComponentAdapter,
   type HostItemConfig,
   type NumberCheckHook,
-} from "../../../src/host/report/index.ts";
+  type PresentationPolicy,
+  type PresentationsConfig,
+  type RegisteredCatalog,
+} from "../../../packages/host/src/index.ts";
 import {
   deriveKpiStatus,
   extractKpiEvidence,

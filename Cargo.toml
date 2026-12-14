@@ -15,6 +15,7 @@ include = ["/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE", "/NOTICE", 
 resolver = "3"
 members = [
     "crates/gen-ui-core",
+    "crates/gen-ui-host",
     "crates/gen-ui-nsh",
     "crates/gen-ui-wasm",
 ]
