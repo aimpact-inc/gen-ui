@@ -93,7 +93,7 @@
       "authorityRefs": [
         "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L1042-L1050",
         "a2ui@5086aa3:conformance/core/data_deletion.yaml#L15-L160",
-        "a2ui@5086aa3:conformance/core/data_deletion.yaml#L187-L213"
+        "a2ui@5086aa3:conformance/core/data_deletion.yaml#L187-L212"
       ],
       "description": "Setting value=null removes an object key without vivifying missing paths, preserves sibling keys, and resets root '/' to an empty object.",
       "kind": "data_model_ops",
@@ -136,7 +136,7 @@
       "authorityTier": 2,
       "authorityRefs": [
         "a2ui@5086aa3:conformance/core/data_model_pointers.yaml#L146-L168",
-        "a2ui@5086aa3:conformance/core/data_model_pointers.yaml#L193-L215"
+        "a2ui@5086aa3:conformance/core/data_model_pointers.yaml#L193-L214"
       ],
       "description": "RFC 6901 array writes reject leading-zero indices (/items/01) and non-numeric segments (/items/bad).",
       "kind": "data_model_ops",

@@ -521,7 +521,7 @@
       "ruling": "R5",
       "authorityTier": 3,
       "authorityRefs": [
-        "gen-ui:schemas/visible-when.json#L1-L15",
+        "gen-ui:schemas/visible-when.json#L1-L14",
         "gen-ui:docs/authoring.md#L52-L54"
       ],
       "description": "visibleWhen with an undeclared property or a dynamic @path filter key MUST fail closed.",

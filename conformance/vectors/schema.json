@@ -539,7 +539,12 @@
           "items": { "type": "string", "minLength": 1 }
         },
         "maxComponents": { "type": "integer", "minimum": 1 },
-        "maxDepth": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "maxDepth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "description": "1-indexed component node depth limit where root has depth 1 (per src/host/presentation/policy.ts: root -> mid -> leaf is depth 3, so maxDepth=2 rejects leaf). Distinct from A2UI core MAX_GLOBAL_DEPTH=50, which is 0-indexed edge depth (root=0; 52 nodes has edge depth 51 > 50)."
+        },
         "maxTextBytes": { "type": "integer", "minimum": 1 },
         "maxPayloadBytes": { "type": "integer", "minimum": 1 },
         "oneShotSubmitLock": { "type": "boolean" },
@@ -566,6 +571,7 @@
     },
     "AdmissionPolicyInteractionStep": {
       "type": "object",
+      "description": "One post-admission interaction step evaluated against policy rules (such as oneShotSubmitLock) after the initial submission admits cleanly.",
       "properties": {
         "op": {
           "type": "string",
@@ -602,10 +608,12 @@
             "submission": {},
             "interactionSteps": {
               "type": "array",
+              "description": "When present, initial admission of submission MUST succeed (ok=true); each step is then executed in order and checked against step.expectAllowed, while top-level expect summarizes the blocked policy interaction outcome.",
               "items": { "$ref": "#/$defs/AdmissionPolicyInteractionStep" }
             },
             "expect": {
               "type": "object",
+              "description": "Expected outcome of admission, or (when interactionSteps is present) the policy rejection reason triggered by disallowed interaction steps after initial admission succeeds.",
               "properties": {
                 "ok": { "type": "boolean" },
                 "errorCode": { "type": "string", "minLength": 1 },

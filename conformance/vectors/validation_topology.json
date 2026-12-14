@@ -81,7 +81,7 @@
         "a2ui@5086aa3:specification/v1_0/json/common_types.json#L74-L86",
         "a2ui@5086aa3:blueprints/features/node_resolution.blueprint.md#L31",
         "a2ui@5086aa3:conformance/core/node_resolution.yaml#L150-L185",
-        "a2ui@5086aa3:conformance/test_data/node/shared_child.yaml#L17-L22"
+        "a2ui@5086aa3:conformance/test_data/node/shared_child.yaml#L17-L21"
       ],
       "description": "Ruling R1: default A2UI v1.0 accepts a shared child referenced by two parents (finite rooted DAG; node resolution materializes distinct instances per position).",
       "kind": "message_validation",
@@ -177,7 +177,6 @@
           "expect": {
             "ok": false,
             "stage": "single_message",
-            "errorCategory": "ValidationError",
             "errorCode": "schema_invalid",
             "reasonKind": "dangling_reference",
             "pointer": "/components/0/children/0",

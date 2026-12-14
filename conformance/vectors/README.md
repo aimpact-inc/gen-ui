@@ -29,9 +29,9 @@ Every semantic question resolves strictly in the following authority order (ADR-
 
 | Ruling | Divergence / Topic | Default A2UI v1.0 (`gen-ui-core`) | Strict `AdmissionPolicy` (Tier 5) | Primary `a2ui@5086aa3` Citations |
 |---|---|---|---|---|
-| **R1** | Duplicate child ref within one parent & shared child across two parents | **ACCEPT** (finite rooted DAG; distinct node instance per position). Reject duplicate component *definitions* (`id`) in one message (`INTEGRITY_ERROR`). | **REJECT** when `allowSharedChildren: false` (`policy_shared_child`) | `common_types.json` L74–86; `a2ui_protocol.md` L129–133, L223–228; `node_resolution.blueprint.md` L31–32, L74; `a2ui_core.blueprint.md` L959–965, L1422–1443; `node_resolution.yaml` L150–185; `shared_child.yaml` L17–22; `message_processor_v1_0.yaml` L437–446 |
+| **R1** | Duplicate child ref within one parent & shared child across two parents | **ACCEPT** (finite rooted DAG; distinct node instance per position). Reject duplicate component *definitions* (`id`) in one message (`INTEGRITY_ERROR`). | **REJECT** when `allowSharedChildren: false` (`policy_shared_child`) | `common_types.json` L74–86; `a2ui_protocol.md` L129–133, L223–228; `node_resolution.blueprint.md` L31–32, L74; `a2ui_core.blueprint.md` L959–965, L1422–1443; `node_resolution.yaml` L150–185; `shared_child.yaml` L17–21; `message_processor_v1_0.yaml` L437–446 |
 | **R2** | Forward references & two-stage batch validation | **Two-stage**: `single_message_strict` checks full topology per message; `two_stage_batch` defers forward refs, missing root, and reachability during Stage 1 per message (still rejecting schema, duplicate IDs, composition, self-refs, and unrooted cycles) and enforces root, missing refs, cycles, depth `<= 50`, and changed-set reachability at Stage 2 boundary. | Same core validator; policy checks run at commit boundary. | `a2ui_protocol.md` L49–55, L223; `a2ui_core.blueprint.md` **L959–974**, L1410–1443; `validator_v1_0.yaml` L213–307; `message_processor_v1_0.yaml` L3255–3325 |
-| **R3** | `@path` on input controls & Data Model binding | **Local Data Model two-way binding** using RFC 6901 JSON Pointer; user edits write immediately and **create missing paths** (auto-vivification). Bare `{path}` without `@` fails closed. | `allowDataModelPrefill: false`, `allowedInputPathPrefixes` (e.g. `["/ui/"]`), and `forbiddenInputPathPrefixes` (e.g. `["/bindings/", "/status/"]`) restrict prefill & writable subtrees without changing `@path` grammar. | `common_types.json` L104–114; `a2ui_protocol.md` **L911–1050** (esp. **L986–1009**); `data_model_pointers.yaml` L15–215; `data_deletion.yaml` L15–213; `reserved_keys.yaml` L19–287 |
+| **R3** | `@path` on input controls & Data Model binding | **Local Data Model two-way binding** using RFC 6901 JSON Pointer; user edits write immediately and **create missing paths** (auto-vivification). Bare `{path}` without `@` fails closed. | `allowDataModelPrefill: false`, `allowedInputPathPrefixes` (e.g. `["/ui/"]`), and `forbiddenInputPathPrefixes` (e.g. `["/bindings/", "/status/"]`) restrict prefill & writable subtrees without changing `@path` grammar. | `common_types.json` L104–114; `a2ui_protocol.md` **L911–1050** (esp. **L986–1009**); `data_model_pointers.yaml` L15–214; `data_deletion.yaml` L15–212; `reserved_keys.yaml` L19–287 |
 | **R4** | Strict tree, ceilings, banned subsets, media/URL bans, one-shot submit lock | **Not in core protocol** — default A2UI allows DAGs, full catalog components, media/URLs, `sendDataModel: true`, and standard `Action` dispatch. | **Strictly inside `AdmissionPolicy`**: `allowSharedChildren`, `allowedComponents`/`bannedComponents`, `maxComponents`/`maxDepth`/`maxTextBytes`/`maxPayloadBytes`, `allowExternalUrls`/`allowedUrlSchemes`, `oneShotSubmitLock`. Never relaxes Tier 1–2 checks. | `ADR-0001` D3 L70–84, L108; `schemas/com_aimpact_genui.json`; `docs/authoring.md` |
 | **R5** | Cross-catalog `visibleWhen` (`select`) & external `ReaderState` | Shared UI-free deterministic rules across renderer, Host, and print/export. | Host adds placement & `filter_empty_container` checks (`validateFilterDeclarations`, `checkFilterEmptyContainers`). | `schemas/visible-when.json`; `docs/authoring.md` L45–63; `ADR-0001` D4 L85–90; `src/core/select/index.ts`; `src/reader-state/index.ts` |
 
@@ -46,7 +46,7 @@ Every semantic question resolves strictly in the following authority order (ADR-
   1. `specification/v1_0/json/common_types.json` L74–86 defines `Child` as `$ref: "#/$defs/ComponentId"` and `ChildList`'s static branch as `{ "type": "array", "items": { "$ref": "#/$defs/ComponentId" } }` with **no** `uniqueItems: true` constraint.
   2. `specification/v1_0/docs/a2ui_protocol.md` L129–133 and L223–228 define surface relationships via an adjacency list of ID references with no single-parent constraint.
   3. `blueprints/features/node_resolution.blueprint.md` L31–32 and L74 explicitly specify: *"One node exists per referencing position: two parents that reference the same component id hold two distinct nodes"*, with distinct sibling `instanceId`s and shared reactive metadata.
-  4. `conformance/core/node_resolution.yaml` L150–185 (`shared_definition_independent_instances`) and `conformance/test_data/node/shared_child.yaml` L17–22 require shared children across two parents to resolve as independent live instances.
+  4. `conformance/core/node_resolution.yaml` L150–185 (`shared_definition_independent_instances`) and `conformance/test_data/node/shared_child.yaml` L17–21 require shared children across two parents to resolve as independent live instances.
   5. `blueprints/modules/a2ui_core.blueprint.md` L959–965 and L1422–1443 validate a finite rooted DAG (root presence, no dangling references, no self-references, no cycles, depth `<= 50`, reachability), while L961 and `conformance/core/message_processor_v1_0.yaml` L437–446 reject duplicate component **definitions** with the same `id` inside one message (`INTEGRITY_ERROR`).
 - **Ruling**:
   - Core A2UI v1.0 (`gen-ui-core`) **accepts** both duplicate child references within one parent and shared children across parents, while **rejecting** duplicate component ID definitions in a single message.
@@ -78,7 +78,7 @@ Every semantic question resolves strictly in the following authority order (ADR-
      - **Write (View -> Model)** (L995): user input immediately updates the local Data Model at `@path`, **creating missing paths** if the agent never initialized them.
      - **Reactivity** (L999–1001): sibling components bound to the same `@path` update reactively.
      - **Local-only until Action** (L1005–1028): edits trigger no network traffic until an `action` resolves `@path` references in `action.event.context`.
-  3. `conformance/core/data_model_pointers.yaml` L15–215, `conformance/core/data_deletion.yaml` L15–213, and `conformance/core/reserved_keys.yaml` L19–287 define RFC 6901 `~0`/`~1` escaping, auto-vivification, `null` deletion, leading-zero and write-through-primitive rejections, and `@@` literal key unescaping.
+  3. `conformance/core/data_model_pointers.yaml` L15–214, `conformance/core/data_deletion.yaml` L15–212, and `conformance/core/reserved_keys.yaml` L19–287 define RFC 6901 `~0`/`~1` escaping, auto-vivification, `null` deletion, leading-zero and write-through-primitive rejections, and `@@` literal key unescaping.
 - **Ruling**:
   - `@path` is ALWAYS a standard RFC 6901 Data Model two-way binding (creating missing paths on write; rejecting invalid escapes, leading-zero array indices, write-through-primitive, prototype segments `__proto__`/`constructor`/`prototype`, and non-`@` `{path}`).
   - Applications forbidding model-supplied prefill (`allowDataModelPrefill: false`) or restricting writable input path prefixes (`allowedInputPathPrefixes: ["/ui/"]`, `forbiddenInputPathPrefixes: ["/bindings/", "/status/"]`) enforce those rules in Tier 3/5 `AdmissionPolicy` without altering `@path` semantics.
@@ -104,7 +104,7 @@ Every semantic question resolves strictly in the following authority order (ADR-
 
 ---
 
-## 3. Suite Layout
+## 3. Suite Layout & Cross-Language Runner Conventions
 
 | File | Kind(s) | Purpose |
 |---|---|---|
@@ -117,6 +117,16 @@ Every semantic question resolves strictly in the following authority order (ADR-
 | `reader_state.json` | `reader_state` | R5 isolation, tab/filter/confirm revalidation across `rev`, `/ui` draft retention vs reset |
 | `admission_policy.json` | `admission_policy` | R1/R3/R4 positive & negative cases across `default_a2ui`, `excelrs_strict`, `com_aimpact_genui` |
 | `negative_fail_closed.json` | `message_validation`, `admission_policy` | Explicit fail-closed vectors for bare `{path}`, undeclared fields, legacy mixins, unknown `@` keys, forbidden policy constructs |
+
+### Cross-Language Conventions (for P1/P5 Rust Runners)
+
+1. **Depth indexing (`AdmissionPolicy.maxDepth` vs A2UI `MAX_GLOBAL_DEPTH`)**:
+   - **`AdmissionPolicy.maxDepth`** is **1-indexed node depth** (`root = 1`, matching `src/host/presentation/policy.ts` L306): `root -> mid -> leaf` has node depth 3, so `maxDepth: 2` rejects `leaf` (`policy_excelrs_strict_rejects_max_depth_exceeded`).
+   - **A2UI v1.0 `MAX_GLOBAL_DEPTH = 50`** is **0-indexed edge depth** (`root = 0`, matching `src/host/admission/topology.ts` L477 and upstream `validator_v1_0.yaml` L553–744): a chain of 52 components (`root -> n1 -> ... -> n51`) has edge depth `51 > 50` and rejects with `RecursionError` (`v1_topology_depth_limit_exceeded_reject`).
+2. **Stateful `AdmissionPolicyVector` with `interactionSteps`**:
+   - When `interactionSteps` is present (e.g. `policy_excelrs_strict_one_shot_submit_lock_blocks_resubmit`), initial admission of `submission` MUST succeed (`ok: true`).
+   - Runners then execute each step in `interactionSteps` sequentially and assert that whether the operation is permitted equals `step.expectAllowed`.
+   - Top-level `expect` (`ok: false`, `reasonKind: "policy_one_shot_submit_lock"`) summarizes the policy rejection triggered by the disallowed post-accept steps.
 
 ---
 

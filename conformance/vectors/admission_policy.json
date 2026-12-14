@@ -505,7 +505,7 @@
       "ruling": "R4",
       "authorityTier": 3,
       "authorityRefs": [
-        "gen-ui:schemas/com_aimpact_genui.json#L1-L77",
+        "gen-ui:schemas/com_aimpact_genui.json#L1-L76",
         "gen-ui:src/host/profile/admit.ts#L68-L354"
       ],
       "description": "Host-bound com_aimpact_genui card profile accepts a trusted Host-bound KpiStrip bound to /bindings/kpi_main alongside a /ui/note input.",

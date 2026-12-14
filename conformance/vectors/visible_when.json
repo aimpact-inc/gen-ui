@@ -14,7 +14,7 @@
       "ruling": "R5",
       "authorityTier": 3,
       "authorityRefs": [
-        "gen-ui:schemas/visible-when.json#L1-L15",
+        "gen-ui:schemas/visible-when.json#L1-L14",
         "gen-ui:docs/authoring.md#L55-L60"
       ],
       "description": "A component with no visibleWhen rule always shows regardless of selection.",
@@ -29,7 +29,7 @@
       "ruling": "R5",
       "authorityTier": 3,
       "authorityRefs": [
-        "gen-ui:schemas/visible-when.json#L1-L15",
+        "gen-ui:schemas/visible-when.json#L1-L14",
         "gen-ui:docs/authoring.md#L55-L60"
       ],
       "description": "A component shows when its filter's selected value is listed in visibleWhen.in.",
@@ -44,7 +44,7 @@
       "ruling": "R5",
       "authorityTier": 3,
       "authorityRefs": [
-        "gen-ui:schemas/visible-when.json#L1-L15",
+        "gen-ui:schemas/visible-when.json#L1-L14",
         "gen-ui:docs/authoring.md#L55-L60"
       ],
       "description": "A component hides when its filter's selected value is not listed in visibleWhen.in.",
