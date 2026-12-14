@@ -1,0 +1,627 @@
+{
+  "schema_version": "gen-ui.conformance-vectors/v1",
+  "suite": "data-model-binding",
+  "description": "Adjudicated A2UI v1.0 @path RFC 6901 Data Model and two-way binding vectors: validates strict {\"@path\": string} grammar (rejecting non-@ {path}, extra keys, invalid escapes, prototype segments), two-way auto-vivification of missing paths, RFC 6901 escapes/deletion/scoping, and Tier 5 prefill/write-path AdmissionPolicy restrictions.",
+  "authority_order": [
+    "A2UI v1.0 Spec & Schema (a2ui@5086aa3)",
+    "Upstream Core Blueprint & Conformance (a2ui@5086aa3)",
+    "gen-ui Extension Contract (schemas/com_aimpact_genui.json, schemas/visible-when.json)",
+    "Domain Catalog Contract (catalogs/standard/catalog.json)",
+    "App AdmissionPolicy"
+  ],
+  "vectors": [
+    {
+      "id": "binding.standard_at_path_and_prefill_accepted_default_a2ui",
+      "kind": "validation_batch",
+      "description": "Standard {\"@path\": \"/form/email\"} DataBinding on TextField with createSurface.dataModel prefill is accepted in default A2UI v1.0 mode.",
+      "authority_tier": 1,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/json/common_types.json:L104-114; specification/v1_0/docs/a2ui_protocol.md:L986-1009",
+      "ruling": "A2UI v1.0 defines DataBinding as {\"@path\": string} and allows agent-supplied initial dataModel prefill.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_bind_ok",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "dataModel": {
+                  "form": {
+                    "email": "ada@example.com"
+                  }
+                },
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["email_input"] },
+                  {
+                    "id": "email_input",
+                    "component": "TextField",
+                    "label": "Email",
+                    "value": { "@path": "/form/email" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "binding.non_at_bare_path_rejected_fail_closed",
+      "kind": "validation_batch",
+      "description": "Legacy non-@ {\"path\": \"/form/email\"} on a DataBinding property fails closed under A2UI v1.0.",
+      "authority_tier": 1,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/json/common_types.json:L104-114",
+      "ruling": "A2UI v1.0 DataBinding requires \"@path\" with additionalProperties: false; legacy bare {\"path\": ...} must fail closed.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_bare_path",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["email_input"] },
+                  {
+                    "id": "email_input",
+                    "component": "TextField",
+                    "label": "Email",
+                    "value": { "path": "/form/email" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "schema_invalid" }
+        }
+      ]
+    },
+    {
+      "id": "binding.at_path_extra_property_rejected_fail_closed",
+      "kind": "validation_batch",
+      "description": "A DataBinding object carrying extra keys alongside \"@path\" fails closed.",
+      "authority_tier": 1,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/json/common_types.json:L104-114; conformance/core/common_types.yaml:L156-158",
+      "ruling": "DataBinding sets additionalProperties: false, so any extra key beside \"@path\" is schema_invalid.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_extra_key",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["email_input"] },
+                  {
+                    "id": "email_input",
+                    "component": "TextField",
+                    "label": "Email",
+                    "value": { "@path": "/form/email", "fallback": "none" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "schema_invalid" }
+        }
+      ]
+    },
+    {
+      "id": "binding.invalid_rfc6901_escape_rejected",
+      "kind": "validation_batch",
+      "description": "A DataBinding @path containing an invalid RFC 6901 tilde escape (~2) fails closed.",
+      "authority_tier": 1,
+      "authority_ref": "a2ui@5086aa3 conformance/core/validator_v1_0.yaml:L528-552",
+      "ruling": "RFC 6901 only permits ~0 and ~1 escape sequences; malformed escapes must be rejected.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_bad_escape",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["email_input"] },
+                  {
+                    "id": "email_input",
+                    "component": "TextField",
+                    "label": "Email",
+                    "value": { "@path": "/invalid/escape/~2" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "invalid_pointer" }
+        }
+      ]
+    },
+    {
+      "id": "binding.forbidden_proto_segment_rejected",
+      "kind": "validation_batch",
+      "description": "A DataBinding @path targeting reserved prototype-pollution segments (__proto__, constructor, prototype) fails closed.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/docs/a2ui_protocol.md:L911-913; gen-ui src/host/admission/pointer.ts",
+      "ruling": "Prototype-pollution segments are forbidden in RFC 6901 data paths across all runtimes.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_proto",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["f1"] },
+                  {
+                    "id": "f1",
+                    "component": "TextField",
+                    "label": "Bad",
+                    "value": { "@path": "/__proto__/polluted" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "invalid_pointer" }
+        }
+      ]
+    },
+    {
+      "id": "binding.two_way_input_write_creates_missing_paths",
+      "kind": "data_model_binding",
+      "description": "Writing through an input control's @path auto-vivifies missing intermediate objects in the local Data Model even when the agent never initialized that path.",
+      "authority_tier": 1,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/docs/a2ui_protocol.md:L994-1009",
+      "ruling": "Two-way binding updates the local Data Model immediately and creates missing intermediate containers along the RFC 6901 pointer.",
+      "policy": { "profile": "default_a2ui" },
+      "initial_data_model": {},
+      "steps": [
+        {
+          "op": "read_path",
+          "path": "/form/contact/email",
+          "expect_absent": true
+        },
+        {
+          "op": "input_write",
+          "path": "/form/contact/email",
+          "value": "jane@example.com",
+          "expect": { "ok": true }
+        },
+        {
+          "op": "read_path",
+          "path": "/form/contact/email",
+          "expect_value": "jane@example.com"
+        },
+        {
+          "op": "expect_data_model",
+          "expected": {
+            "form": {
+              "contact": {
+                "email": "jane@example.com"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "binding.two_way_write_overwrites_prefill_and_updates_dependents",
+      "kind": "data_model_binding",
+      "description": "User input write updates a prefilled Data Model path so dependent reads bound to the same @path immediately observe the new value.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/docs/a2ui_protocol.md:L997-1002; conformance/core/adapter_conformance.yaml:L258-300",
+      "ruling": "The local Data Model is the single reactive source of truth shared by input controls and display components bound to the same @path.",
+      "policy": { "profile": "default_a2ui" },
+      "initial_data_model": {
+        "username": "Ada"
+      },
+      "steps": [
+        {
+          "op": "read_path",
+          "path": "/username",
+          "expect_value": "Ada"
+        },
+        {
+          "op": "input_write",
+          "path": "/username",
+          "value": "Grace",
+          "expect": { "ok": true }
+        },
+        {
+          "op": "read_path",
+          "path": "/username",
+          "expect_value": "Grace"
+        }
+      ]
+    },
+    {
+      "id": "binding.rfc6901_escapes_arrays_and_relative_scope",
+      "kind": "data_model_binding",
+      "description": "RFC 6901 escape sequences (~0, ~1, ~01, ~10), array indexing, and relative vs absolute scope resolution work identically across languages.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/docs/a2ui_protocol.md:L917-976; conformance/core/data_model_pointers.yaml:L15-145",
+      "ruling": "Paths starting with '/' resolve from root; non-'/' paths resolve relative to context_path; ~1 unescapes to '/' and ~0 unescapes to '~' without double-decoding.",
+      "policy": { "profile": "default_a2ui" },
+      "initial_data_model": {
+        "company": "Acme Corp",
+        "a/b": { "c~d": "orig" },
+        "m~1": "tilde_one",
+        "m/0": "slash_zero",
+        "employees": [
+          { "name": "Alice", "role": "Engineer" },
+          { "name": "Bob", "role": "Designer" }
+        ]
+      },
+      "steps": [
+        {
+          "op": "update_data_model",
+          "path": "/a~1b/c~0d",
+          "value": "updated",
+          "expect": { "ok": true }
+        },
+        {
+          "op": "read_path",
+          "path": "/a~1b/c~0d",
+          "expect_value": "updated"
+        },
+        {
+          "op": "read_path",
+          "path": "/m~01",
+          "expect_value": "tilde_one"
+        },
+        {
+          "op": "read_path",
+          "path": "/m~10",
+          "expect_value": "slash_zero"
+        },
+        {
+          "op": "read_path",
+          "path": "name",
+          "context_path": "/employees/1",
+          "expect_value": "Bob"
+        },
+        {
+          "op": "read_path",
+          "path": "/company",
+          "context_path": "/employees/1",
+          "expect_value": "Acme Corp"
+        },
+        {
+          "op": "update_data_model",
+          "path": "/employees/0/role",
+          "value": "Staff Engineer",
+          "expect": { "ok": true }
+        },
+        {
+          "op": "read_path",
+          "path": "/employees/0/role",
+          "expect_value": "Staff Engineer"
+        }
+      ]
+    },
+    {
+      "id": "binding.update_data_model_null_deletion_and_root_reset",
+      "kind": "data_model_binding",
+      "description": "updateDataModel with value=null deletes object keys while preserving siblings, clears array elements in place, and resets root '/' to {}.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/docs/a2ui_protocol.md:L1038-1093; conformance/core/data_deletion.yaml:L15-212",
+      "ruling": "Null deletion removes object keys, preserves sibling keys and array length, and resets root '/' to an empty object.",
+      "policy": { "profile": "default_a2ui" },
+      "initial_data_model": {
+        "user": { "name": "Alice", "bio": "Engineer" },
+        "items": ["a", "b", "c"]
+      },
+      "steps": [
+        {
+          "op": "update_data_model",
+          "path": "/user/bio",
+          "value": null,
+          "expect": { "ok": true }
+        },
+        {
+          "op": "read_path",
+          "path": "/user/bio",
+          "expect_absent": true
+        },
+        {
+          "op": "read_path",
+          "path": "/user/name",
+          "expect_value": "Alice"
+        },
+        {
+          "op": "update_data_model",
+          "path": "/items/1",
+          "value": null,
+          "expect": { "ok": true }
+        },
+        {
+          "op": "read_path",
+          "path": "/items/2",
+          "expect_value": "c"
+        },
+        {
+          "op": "update_data_model",
+          "path": "/",
+          "value": null,
+          "expect": { "ok": true }
+        },
+        {
+          "op": "expect_data_model",
+          "expected": {}
+        }
+      ]
+    },
+    {
+      "id": "binding.leading_zero_index_and_write_through_primitive_rejected",
+      "kind": "data_model_binding",
+      "description": "RFC 6901 leading-zero array index (/items/01) and writing a nested path through a primitive intermediate value both fail with data_model_error.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 conformance/core/data_model_pointers.yaml:L146-192",
+      "ruling": "Array indices forbid leading zeros per RFC 6901 §4 and writes cannot traverse through primitive values.",
+      "policy": { "profile": "default_a2ui" },
+      "initial_data_model": {
+        "items": ["a", "b", "c"],
+        "user": "Alice"
+      },
+      "steps": [
+        {
+          "op": "update_data_model",
+          "path": "/items/01",
+          "value": "bad",
+          "expect": { "ok": false, "error_kind": "data_model_error" }
+        },
+        {
+          "op": "update_data_model",
+          "path": "/user/name/first",
+          "value": "Alice",
+          "expect": { "ok": false, "error_kind": "data_model_error" }
+        }
+      ]
+    },
+    {
+      "id": "binding.excelrs_policy_rejects_data_model_prefill",
+      "kind": "validation_batch",
+      "description": "Under excelrs_strict AdmissionPolicy, model-supplied createSurface.dataModel prefill is rejected while keeping standard @path binding syntax.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L105-116",
+      "ruling": "Forbidding model-supplied prefill is an AdmissionPolicy restriction (allow_data_model_prefill: false), not a separate binding grammar.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "excelrs_strict" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_no_prefill",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "dataModel": {
+                  "discountRate": "0.10"
+                },
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Form",
+                    "children": ["rate_input"],
+                    "submitLabel": "Apply",
+                    "action": { "event": { "name": "apply_rate" } }
+                  },
+                  {
+                    "id": "rate_input",
+                    "component": "TextField",
+                    "label": "Discount Rate",
+                    "value": { "@path": "/discountRate" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_prefill_disallowed" }
+        }
+      ]
+    },
+    {
+      "id": "binding.excelrs_policy_rejects_update_data_model",
+      "kind": "validation_batch",
+      "description": "Under excelrs_strict AdmissionPolicy, updateDataModel messages are rejected with policy_prefill_disallowed.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L946-950",
+      "ruling": "Disallowing updateDataModel is enforced by AdmissionPolicy (allow_update_data_model: false) without altering core protocol messages.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "excelrs_strict" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_no_udm",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Text", "text": "Read-only summary." }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "updateDataModel": {
+                "surfaceId": "s_no_udm",
+                "path": "/discountRate",
+                "value": "0.15"
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_prefill_disallowed" }
+        }
+      ]
+    },
+    {
+      "id": "binding.host_bound_policy_enforces_ui_writable_prefix_on_admission",
+      "kind": "validation_batch",
+      "description": "Under host_bound_genui AdmissionPolicy, input @path under /ui/ succeeds, while /bindings/, /status/, and other prefixes are rejected.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/host/profile/channel.ts:L98-138; docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3",
+      "ruling": "Host-bound gen-ui profile restricts input writes to /ui/* and forbids Host-owned /bindings/* and /status/* subtrees via AdmissionPolicy.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "host_bound_genui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_hb_ok",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["note_in"] },
+                  {
+                    "id": "note_in",
+                    "component": "TextField",
+                    "label": "Note",
+                    "value": { "@path": "/ui/note" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_hb_bindings",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["bad_in"] },
+                  {
+                    "id": "bad_in",
+                    "component": "TextField",
+                    "label": "Tamper",
+                    "value": { "@path": "/bindings/kpi" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_write_path_disallowed" }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_hb_outside",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["bad_out"] },
+                  {
+                    "id": "bad_out",
+                    "component": "TextField",
+                    "label": "Outside",
+                    "value": { "@path": "/form/note" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_write_path_disallowed" }
+        }
+      ]
+    },
+    {
+      "id": "binding.policy_runtime_write_path_enforcement",
+      "kind": "data_model_binding",
+      "description": "At runtime under host_bound_genui policy, input_write succeeds under /ui/* and fails closed on /bindings/*, /status/*, and outside /ui/*; update_data_model is disallowed.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; gen-ui src/host/profile/channel.ts:L98-138",
+      "ruling": "AdmissionPolicy write-path prefixes guard runtime two-way input writes and forbid writes into Host-owned subtrees.",
+      "policy": { "profile": "host_bound_genui" },
+      "initial_data_model": {
+        "bindings": { "kpi": { "rev": 125.5 } },
+        "status": { "k1": "ready" }
+      },
+      "steps": [
+        {
+          "op": "input_write",
+          "path": "/ui/draft/comment",
+          "value": "Looks solid",
+          "expect": { "ok": true }
+        },
+        {
+          "op": "input_write",
+          "path": "/bindings/kpi/rev",
+          "value": 999,
+          "expect": { "ok": false, "error_kind": "policy_write_path_disallowed" }
+        },
+        {
+          "op": "input_write",
+          "path": "/status/k1",
+          "value": "failed",
+          "expect": { "ok": false, "error_kind": "policy_write_path_disallowed" }
+        },
+        {
+          "op": "input_write",
+          "path": "/arbitrary/key",
+          "value": "nope",
+          "expect": { "ok": false, "error_kind": "policy_write_path_disallowed" }
+        },
+        {
+          "op": "update_data_model",
+          "path": "/ui/draft/comment",
+          "value": "prefill",
+          "expect": { "ok": false, "error_kind": "policy_prefill_disallowed" }
+        },
+        {
+          "op": "read_path",
+          "path": "/bindings/kpi/rev",
+          "expect_value": 125.5
+        },
+        {
+          "op": "read_path",
+          "path": "/ui/draft/comment",
+          "expect_value": "Looks solid"
+        }
+      ]
+    }
+  ]
+}

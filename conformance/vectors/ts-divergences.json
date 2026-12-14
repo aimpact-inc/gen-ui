@@ -1,0 +1,110 @@
+{
+  "schema_version": "gen-ui.ts-divergences/v1",
+  "description": "Explicit registry of pre-existing legacy TypeScript divergences from the adjudicated A2UI v1.0 / AdmissionPolicy vector suite. Used ONLY by the TS test runner to verify known gaps without weakening canonical vectors; Rust gen-ui-core MUST pass 100% of conformance/vectors/*.json with zero entries skipped.",
+  "divergences": [
+    {
+      "vector_id": "two_stage.forward_ref_resolved_in_same_batch",
+      "step_index": 0,
+      "canonical_expect": { "ok": true },
+      "observed_ts_outcome": { "ok": false, "error_kind": "dangling_reference" },
+      "reason": "Legacy TS A2uiV1MessageValidator.validateMessages runs strict single-message topology checks on message 0 before reading message 1 of the same batch (ADR-0001 / gen-ui#62 observed divergence).",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "two_stage.out_of_order_root_in_same_batch",
+      "step_index": 0,
+      "canonical_expect": { "ok": true },
+      "observed_ts_outcome": { "ok": false, "error_kind": "missing_root" },
+      "reason": "Legacy TS A2uiV1MessageValidator.validateMessages runs strict single-message root checks on message 0 before reading message 1 of the same batch.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "topology.duplicate_child_in_one_parent_rejected_strict_tree",
+      "step_index": 0,
+      "canonical_expect": { "ok": false, "error_kind": "policy_shared_child" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/admission/topology.ts does not implement Tier 5 AdmissionPolicy.allow_shared_children: false.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "topology.shared_child_across_two_parents_rejected_strict_tree",
+      "step_index": 0,
+      "canonical_expect": { "ok": false, "error_kind": "policy_shared_child" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/admission/topology.ts does not implement Tier 5 AdmissionPolicy.allow_shared_children: false.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "topology.shared_child_rejected_excelrs_profile",
+      "step_index": 0,
+      "canonical_expect": { "ok": false, "error_kind": "policy_shared_child" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/admission/topology.ts does not implement Tier 5 AdmissionPolicy.allow_shared_children: false.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "topology.tabs_shared_child_rejected_strict_tree",
+      "step_index": 0,
+      "canonical_expect": { "ok": false, "error_kind": "policy_shared_child" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/admission/topology.ts does not implement Tier 5 AdmissionPolicy.allow_shared_children: false.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "policy.max_text_bytes_utf8_exact_and_over_limit",
+      "step_index": 1,
+      "canonical_expect": { "ok": false, "error_kind": "policy_max_text_bytes" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/presentation/policy.ts checks serialized maxPayloadBytes rather than AdmissionPolicy.max_text_bytes.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "policy.media_ban_rejects_image",
+      "step_index": 0,
+      "canonical_expect": { "ok": false, "error_kind": "policy_media_or_url_disallowed" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/ has no orthogonal AdmissionPolicy.disallow_media_and_urls check.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "policy.url_ban_rejects_link",
+      "step_index": 0,
+      "canonical_expect": { "ok": false, "error_kind": "policy_media_or_url_disallowed" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/ has no orthogonal AdmissionPolicy.disallow_media_and_urls check.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "policy.excelrs_input_outside_form_rejected",
+      "step_index": 0,
+      "canonical_expect": { "ok": false, "error_kind": "policy_form_constraint" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/ does not implement ExcelRS Tier 5 AdmissionPolicy.require_inputs_in_form.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "policy.excelrs_nested_form_rejected",
+      "step_index": 0,
+      "canonical_expect": { "ok": false, "error_kind": "policy_form_constraint" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/ does not implement ExcelRS Tier 5 AdmissionPolicy.forbid_nested_forms.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "policy.excelrs_duplicate_input_path_rejected",
+      "step_index": 0,
+      "canonical_expect": { "ok": false, "error_kind": "policy_form_constraint" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/ does not implement ExcelRS Tier 5 AdmissionPolicy.require_unique_input_paths.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    },
+    {
+      "vector_id": "policy.one_shot_submit_lock_and_update_reopen_excelrs",
+      "step_index": 2,
+      "canonical_expect": { "ok": false, "error_kind": "policy_one_shot_locked" },
+      "observed_ts_outcome": { "ok": true },
+      "reason": "Legacy TS src/host/ does not implement stateful AdmissionPolicy.one_shot_submit_lock tracking.",
+      "tracking": "aimpact-inc/gen-ui#63"
+    }
+  ]
+}

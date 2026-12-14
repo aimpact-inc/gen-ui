@@ -1,0 +1,74 @@
+{
+  "schema_version": "gen-ui.conformance-policies/v1",
+  "description": "Canonical named AdmissionPolicy profiles referenced by conformance/vectors/*.json. Lower layers (Tier 5) may only restrict upper-layer A2UI v1.0 semantics, never relax or reinterpret them.",
+  "profiles": {
+    "default_a2ui": {
+      "allow_shared_children": true,
+      "max_components": null,
+      "max_depth": null,
+      "max_text_bytes": null,
+      "allowed_components": null,
+      "disallow_media_and_urls": false,
+      "allow_data_model_prefill": true,
+      "allow_update_data_model": true,
+      "writable_path_prefixes": null,
+      "forbidden_write_prefixes": [],
+      "require_inputs_in_form": false,
+      "forbid_nested_forms": false,
+      "require_unique_input_paths": false,
+      "one_shot_submit_lock": false
+    },
+    "excelrs_strict": {
+      "allow_shared_children": false,
+      "max_components": 200,
+      "max_depth": 12,
+      "max_text_bytes": 65536,
+      "allowed_components": [
+        "Column",
+        "Row",
+        "List",
+        "Card",
+        "Text",
+        "Narrative",
+        "Callout",
+        "Badge",
+        "Status",
+        "Progress",
+        "TextField",
+        "ChoicePicker",
+        "Form",
+        "Confirm"
+      ],
+      "disallow_media_and_urls": true,
+      "allow_data_model_prefill": false,
+      "allow_update_data_model": false,
+      "writable_path_prefixes": null,
+      "forbidden_write_prefixes": [],
+      "require_inputs_in_form": true,
+      "forbid_nested_forms": true,
+      "require_unique_input_paths": true,
+      "one_shot_submit_lock": true
+    },
+    "host_bound_genui": {
+      "allow_shared_children": true,
+      "max_components": null,
+      "max_depth": null,
+      "max_text_bytes": null,
+      "allowed_components": null,
+      "disallow_media_and_urls": false,
+      "allow_data_model_prefill": false,
+      "allow_update_data_model": false,
+      "writable_path_prefixes": [
+        "/ui/"
+      ],
+      "forbidden_write_prefixes": [
+        "/bindings/",
+        "/status/"
+      ],
+      "require_inputs_in_form": false,
+      "forbid_nested_forms": false,
+      "require_unique_input_paths": false,
+      "one_shot_submit_lock": false
+    }
+  }
+}

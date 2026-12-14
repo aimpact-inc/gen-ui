@@ -1,0 +1,739 @@
+{
+  "schema_version": "gen-ui.conformance-vectors/v1",
+  "suite": "admission-policy",
+  "description": "Cross-language AdmissionPolicy vectors covering structural bounds (max_components, max_depth, max_text_bytes), disallowed component subsets, media/URL bans, Form containment & unique input paths, fail-closed unknown fields/types, and one-shot submit lock lifecycle.",
+  "authority_order": [
+    "A2UI v1.0 Spec & Schema (a2ui@5086aa3)",
+    "Upstream Core Blueprint & Conformance (a2ui@5086aa3)",
+    "gen-ui Extension Contract (schemas/com_aimpact_genui.json, schemas/visible-when.json)",
+    "Domain Catalog Contract (catalogs/standard/catalog.json)",
+    "App AdmissionPolicy"
+  ],
+  "vectors": [
+    {
+      "id": "policy.max_components_exact_and_over_limit",
+      "kind": "validation_batch",
+      "description": "AdmissionPolicy.max_components accepts a surface at the exact ceiling (3) and rejects one past the ceiling (4).",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; gen-ui src/host/presentation/policy.ts:L252-258; excelrs surface.rs:L826-834",
+      "ruling": "Component count ceilings are enforced strictly at the AdmissionPolicy layer.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": {
+        "profile": "default_a2ui",
+        "overrides": { "max_components": 3 }
+      },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_cap_ok",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["t1", "t2"] },
+                  { "id": "t1", "component": "Text", "text": "One" },
+                  { "id": "t2", "component": "Text", "text": "Two" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_cap_over",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["t1", "t2", "t3"] },
+                  { "id": "t1", "component": "Text", "text": "One" },
+                  { "id": "t2", "component": "Text", "text": "Two" },
+                  { "id": "t3", "component": "Text", "text": "Three" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_max_components" }
+        }
+      ]
+    },
+    {
+      "id": "policy.max_depth_exact_and_over_limit",
+      "kind": "validation_batch",
+      "description": "AdmissionPolicy.max_depth (1-based nesting levels from root=1) accepts depth 2 (root -> leaf) and rejects depth 3 (root -> mid -> leaf).",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; gen-ui src/host/presentation/policy.ts:L304-329; excelrs surface.rs:L865-877",
+      "ruling": "Policy max_depth counts 1-based levels from root=1 and only tightens below A2UI's 50-edge global recursion limit.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": {
+        "profile": "default_a2ui",
+        "overrides": { "max_depth": 2 }
+      },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_depth_ok",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["leaf"] },
+                  { "id": "leaf", "component": "Text", "text": "Level 2" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_depth_over",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["mid"] },
+                  { "id": "mid", "component": "Card", "child": "leaf" },
+                  { "id": "leaf", "component": "Text", "text": "Level 3" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_max_depth" }
+        }
+      ]
+    },
+    {
+      "id": "policy.max_text_bytes_utf8_exact_and_over_limit",
+      "kind": "validation_batch",
+      "description": "AdmissionPolicy.max_text_bytes measures UTF-8 byte length (not char or UTF-16 count): 4 CJK chars = 12 UTF-8 bytes passes limit 12; +1 ASCII byte = 13 fails.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L835-848",
+      "ruling": "Model text ceilings count UTF-8 bytes identically across Rust and JS runtimes.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": {
+        "profile": "default_a2ui",
+        "overrides": { "max_text_bytes": 12 }
+      },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_bytes_ok",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Text", "text": "你好世界" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_bytes_over",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Text", "text": "你好世界!" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_max_text_bytes" }
+        }
+      ]
+    },
+    {
+      "id": "policy.disallowed_component_subset_rejected_excelrs_and_allowed_default",
+      "kind": "validation_batch",
+      "description": "Standard catalog component Tabs is accepted in default_a2ui mode but rejected under excelrs_strict allowed_components subset.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L402-568",
+      "ruling": "Restricting a catalog to an application component subset belongs strictly in AdmissionPolicy.allowed_components.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "excelrs_strict" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_disallowed_tabs",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Tabs",
+                    "tabs": [{ "title": "Main", "child": "t1" }]
+                  },
+                  { "id": "t1", "component": "Text", "text": "Tab body" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_disallowed_component" }
+        }
+      ]
+    },
+    {
+      "id": "policy.media_and_url_components_accepted_default_a2ui",
+      "kind": "validation_batch",
+      "description": "Standard catalog Image and Link components are valid under default_a2ui when disallow_media_and_urls is false.",
+      "authority_tier": 4,
+      "authority_ref": "gen-ui catalogs/standard/catalog.json:L567-592,L799-832",
+      "ruling": "Media and Link components are legal standard-catalog components unless restricted by AdmissionPolicy.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_media_ok",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["img1", "lnk1"] },
+                  {
+                    "id": "img1",
+                    "component": "Image",
+                    "url": "https://example.com/chart.png",
+                    "altText": "Quarterly revenue chart"
+                  },
+                  {
+                    "id": "lnk1",
+                    "component": "Link",
+                    "label": "Filing",
+                    "url": "https://example.com/filing"
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "policy.media_ban_rejects_image",
+      "kind": "validation_batch",
+      "description": "AdmissionPolicy { disallow_media_and_urls: true } rejects Image components even without a component allowlist.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs surface.rs:L9-14",
+      "ruling": "disallow_media_and_urls bans media components (Image, Video, AudioPlayer) orthogonally to allowed_components.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": {
+        "profile": "default_a2ui",
+        "overrides": { "disallow_media_and_urls": true }
+      },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_ban_img",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Image",
+                    "url": "https://example.com/chart.png",
+                    "altText": "Chart"
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_media_or_url_disallowed" }
+        }
+      ]
+    },
+    {
+      "id": "policy.url_ban_rejects_link",
+      "kind": "validation_batch",
+      "description": "AdmissionPolicy { disallow_media_and_urls: true } rejects Link components and URI-bearing properties.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs surface.rs:L9-14",
+      "ruling": "disallow_media_and_urls bans Link components and url properties orthogonally to allowed_components.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": {
+        "profile": "default_a2ui",
+        "overrides": { "disallow_media_and_urls": true }
+      },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_ban_link",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Link",
+                    "label": "Docs",
+                    "url": "https://example.com/docs"
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_media_or_url_disallowed" }
+        }
+      ]
+    },
+    {
+      "id": "policy.excelrs_input_outside_form_rejected",
+      "kind": "validation_batch",
+      "description": "Under excelrs_strict (require_inputs_in_form: true), a TextField outside a Form fails with policy_form_constraint.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L788-807",
+      "ruling": "Requiring input controls to live inside a Form is a Tier 5 AdmissionPolicy rule rather than a core A2UI restriction.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "excelrs_strict" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_input_outside_form",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["tf1"] },
+                  {
+                    "id": "tf1",
+                    "component": "TextField",
+                    "label": "Rate",
+                    "value": { "@path": "/rate" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_form_constraint" }
+        }
+      ]
+    },
+    {
+      "id": "policy.excelrs_nested_form_rejected",
+      "kind": "validation_batch",
+      "description": "Under excelrs_strict (forbid_nested_forms: true), nesting a Form inside another Form fails with policy_form_constraint.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L808-811",
+      "ruling": "Forbidding nested Forms is a Tier 5 AdmissionPolicy restriction.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "excelrs_strict" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_nested_form",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Form",
+                    "children": ["inner_form"],
+                    "submitLabel": "Outer",
+                    "action": { "event": { "name": "outer" } }
+                  },
+                  {
+                    "id": "inner_form",
+                    "component": "Form",
+                    "children": ["tf1"],
+                    "submitLabel": "Inner",
+                    "action": { "event": { "name": "inner" } }
+                  },
+                  {
+                    "id": "tf1",
+                    "component": "TextField",
+                    "label": "Rate",
+                    "value": { "@path": "/rate" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_form_constraint" }
+        }
+      ]
+    },
+    {
+      "id": "policy.excelrs_duplicate_input_path_rejected",
+      "kind": "validation_batch",
+      "description": "Under excelrs_strict (require_unique_input_paths: true), two input controls sharing one @path fail with policy_form_constraint.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L804-806",
+      "ruling": "Requiring unique input @path targets per surface is a Tier 5 AdmissionPolicy restriction.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "excelrs_strict" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_dup_input_path",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Form",
+                    "children": ["tf1", "tf2"],
+                    "submitLabel": "Submit",
+                    "action": { "event": { "name": "save" } }
+                  },
+                  {
+                    "id": "tf1",
+                    "component": "TextField",
+                    "label": "First",
+                    "value": { "@path": "/same" }
+                  },
+                  {
+                    "id": "tf2",
+                    "component": "TextField",
+                    "label": "Second",
+                    "value": { "@path": "/same" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_form_constraint" }
+        }
+      ]
+    },
+    {
+      "id": "policy.excelrs_valid_form_accepted",
+      "kind": "validation_batch",
+      "description": "A single non-nested Form with TextField and ChoicePicker bound to distinct @path targets passes excelrs_strict AdmissionPolicy.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L788-817",
+      "ruling": "Compliant ExcelRS forms pass both core A2UI validation and excelrs_strict AdmissionPolicy.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "excelrs_strict" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_form_ok",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Form",
+                    "children": ["tf1", "cp1"],
+                    "submitLabel": "Apply",
+                    "action": { "event": { "name": "apply_assumptions" } }
+                  },
+                  {
+                    "id": "tf1",
+                    "component": "TextField",
+                    "label": "WACC",
+                    "value": { "@path": "/wacc" }
+                  },
+                  {
+                    "id": "cp1",
+                    "component": "ChoicePicker",
+                    "label": "Scenario",
+                    "options": [
+                      { "label": "Base", "value": "base" },
+                      { "label": "Bull", "value": "bull" }
+                    ],
+                    "value": { "@path": "/scenario" }
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "policy.undeclared_unknown_component_field_fails_closed",
+      "kind": "validation_batch",
+      "description": "An undeclared unknown property on a standard catalog component fails closed with schema_invalid.",
+      "authority_tier": 1,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/json/agent_to_renderer.json:L64-85; conformance/core/validator_v1_0.yaml:L339-369",
+      "ruling": "A2UI v1.0 Component schema enforces unevaluatedProperties: false; undeclared fields always fail closed.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_unknown_prop",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Text",
+                    "text": "Hello",
+                    "undeclaredField": "must_fail"
+                  }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "schema_invalid" }
+        }
+      ]
+    },
+    {
+      "id": "policy.unknown_component_type_fails_closed",
+      "kind": "validation_batch",
+      "description": "A component naming a type not declared in its resolved catalog fails closed with unknown_component.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 conformance/core/validator_v1_0.yaml:L308-338",
+      "ruling": "With allowUnknownElements: false (strict default), unknown component types fail closed.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_unknown_type",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "ArbitraryScriptWidget", "code": "alert(1)" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "unknown_component" }
+        }
+      ]
+    },
+    {
+      "id": "policy.one_shot_submit_lock_and_update_reopen_excelrs",
+      "kind": "policy_submit_session",
+      "description": "Under excelrs_strict (one_shot_submit_lock: true), submitting a Form or dismissing a Confirm locks that component until updateComponents replaces its ID; stale revisions are rejected.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L1147-1255",
+      "ruling": "One-shot submit/dismiss locking and selective reopen on component replacement are Tier 5 AdmissionPolicy behaviors.",
+      "catalogs": ["standard"],
+      "policy": { "profile": "excelrs_strict" },
+      "steps": [
+        {
+          "op": "present",
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_lock",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["form1", "confirm1"] },
+                  {
+                    "id": "form1",
+                    "component": "Form",
+                    "children": ["rate"],
+                    "submitLabel": "Apply",
+                    "action": { "event": { "name": "apply_rate" } }
+                  },
+                  {
+                    "id": "rate",
+                    "component": "TextField",
+                    "label": "Rate",
+                    "value": { "@path": "/rate" }
+                  },
+                  {
+                    "id": "confirm1",
+                    "component": "Confirm",
+                    "message": "Clear sheet?",
+                    "confirmLabel": "Clear",
+                    "action": { "event": { "name": "clear_sheet" } }
+                  }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true, "rev": 1 }
+        },
+        {
+          "op": "submit",
+          "surface_id": "s_lock",
+          "rev": 1,
+          "component_id": "form1",
+          "values": { "/rate": "0.08" },
+          "expect": { "ok": true }
+        },
+        {
+          "op": "submit",
+          "surface_id": "s_lock",
+          "rev": 1,
+          "component_id": "form1",
+          "values": { "/rate": "0.09" },
+          "expect": { "ok": false, "error_kind": "policy_one_shot_locked" }
+        },
+        {
+          "op": "dismiss",
+          "surface_id": "s_lock",
+          "rev": 1,
+          "component_id": "confirm1",
+          "expect": { "ok": true }
+        },
+        {
+          "op": "submit",
+          "surface_id": "s_lock",
+          "rev": 1,
+          "component_id": "confirm1",
+          "values": {},
+          "expect": { "ok": false, "error_kind": "policy_one_shot_locked" }
+        },
+        {
+          "op": "present",
+          "messages": [
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_lock",
+                "components": [
+                  {
+                    "id": "form1",
+                    "component": "Form",
+                    "children": ["rate"],
+                    "submitLabel": "Re-apply",
+                    "action": { "event": { "name": "apply_rate" } }
+                  }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true, "rev": 2 }
+        },
+        {
+          "op": "submit",
+          "surface_id": "s_lock",
+          "rev": 1,
+          "component_id": "form1",
+          "values": { "/rate": "0.10" },
+          "expect": { "ok": false, "error_kind": "policy_stale_revision" }
+        },
+        {
+          "op": "submit",
+          "surface_id": "s_lock",
+          "rev": 2,
+          "component_id": "form1",
+          "values": { "/rate": "0.10" },
+          "expect": { "ok": true }
+        },
+        {
+          "op": "submit",
+          "surface_id": "s_lock",
+          "rev": 2,
+          "component_id": "confirm1",
+          "values": {},
+          "expect": { "ok": false, "error_kind": "policy_one_shot_locked" }
+        }
+      ]
+    },
+    {
+      "id": "policy.default_a2ui_allows_repeated_form_submit",
+      "kind": "policy_submit_session",
+      "description": "Under default_a2ui (one_shot_submit_lock: false), repeated Form submissions on the same revision succeed.",
+      "authority_tier": 1,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/docs/a2ui_protocol.md:L1003-1029; docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3",
+      "ruling": "Core A2UI v1.0 actions are repeatable; one-shot locking is opt-in via AdmissionPolicy.",
+      "catalogs": ["standard"],
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "op": "present",
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_repeat",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Form",
+                    "children": ["q"],
+                    "submitLabel": "Search",
+                    "action": { "event": { "name": "search" } }
+                  },
+                  {
+                    "id": "q",
+                    "component": "TextField",
+                    "label": "Query",
+                    "value": { "@path": "/query" }
+                  }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true, "rev": 1 }
+        },
+        {
+          "op": "submit",
+          "surface_id": "s_repeat",
+          "rev": 1,
+          "component_id": "root",
+          "values": { "/query": "first" },
+          "expect": { "ok": true }
+        },
+        {
+          "op": "submit",
+          "surface_id": "s_repeat",
+          "rev": 1,
+          "component_id": "root",
+          "values": { "/query": "second" },
+          "expect": { "ok": true }
+        }
+      ]
+    }
+  ]
+}

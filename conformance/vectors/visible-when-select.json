@@ -1,0 +1,376 @@
+{
+  "schema_version": "gen-ui.conformance-vectors/v1",
+  "suite": "visible-when-select",
+  "description": "Cross-language vectors for gen-ui visibleWhen / select semantics: isVisible, visibleIds, collectFilters, selectionOf, enumerateSelections, prototype-key safety, and schemas/visible-when.json validation.",
+  "authority_order": [
+    "A2UI v1.0 Spec & Schema (a2ui@5086aa3)",
+    "Upstream Core Blueprint & Conformance (a2ui@5086aa3)",
+    "gen-ui Extension Contract (schemas/com_aimpact_genui.json, schemas/visible-when.json)",
+    "Domain Catalog Contract (catalogs/standard/catalog.json)",
+    "App AdmissionPolicy"
+  ],
+  "vectors": [
+    {
+      "id": "select.is_visible_absent_rule_shows",
+      "kind": "visible_when_select",
+      "description": "A component with no visibleWhen rule is always visible, even under an empty selection.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L34-38; schemas/visible-when.json",
+      "ruling": "Absent visibleWhen evaluates to true regardless of active filter selections.",
+      "operation": "is_visible",
+      "visible_when": null,
+      "selection": {},
+      "expect_bool": true
+    },
+    {
+      "id": "select.is_visible_matching_selection_shows",
+      "kind": "visible_when_select",
+      "description": "A visibleWhen rule whose filter's selected value is in `in` evaluates to true.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L34-38; schemas/visible-when.json",
+      "ruling": "A component shows when selection[visibleWhen.filter] is an element of visibleWhen.in.",
+      "operation": "is_visible",
+      "visible_when": { "filter": "period", "in": ["quarter", "half"] },
+      "selection": { "period": "quarter" },
+      "expect_bool": true
+    },
+    {
+      "id": "select.is_visible_non_matching_selection_hides",
+      "kind": "visible_when_select",
+      "description": "A visibleWhen rule whose filter's selected value is not in `in` evaluates to false.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L34-38",
+      "ruling": "A component hides when selection[visibleWhen.filter] is not listed in visibleWhen.in.",
+      "operation": "is_visible",
+      "visible_when": { "filter": "period", "in": ["quarter"] },
+      "selection": { "period": "year" },
+      "expect_bool": false
+    },
+    {
+      "id": "select.is_visible_missing_filter_hides",
+      "kind": "visible_when_select",
+      "description": "A visibleWhen rule referencing a filter absent from selection evaluates to false.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L30-38",
+      "ruling": "A missing filter never reveals a conditional branch.",
+      "operation": "is_visible",
+      "visible_when": { "filter": "period", "in": ["quarter"] },
+      "selection": { "region": "all" },
+      "expect_bool": false
+    },
+    {
+      "id": "select.is_visible_proto_key_treated_as_literal",
+      "kind": "visible_when_select",
+      "description": "A literal '__proto__' filter id matches an own selection entry without prototype confusion.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L36,L95-101; tests/catalogs/standard/select.test.ts:L78-87",
+      "ruling": "Filter ids are literal map keys; prototype-named keys match only own entries.",
+      "operation": "is_visible",
+      "visible_when": { "filter": "__proto__", "in": ["annual"] },
+      "selection": { "__proto__": "annual" },
+      "expect_bool": true
+    },
+    {
+      "id": "select.is_visible_inherited_constructor_key_does_not_match",
+      "kind": "visible_when_select",
+      "description": "An unpopulated 'constructor' filter id does not match Object.prototype.constructor.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L36; tests/catalogs/standard/select.test.ts:L86",
+      "ruling": "Own-property lookup ensures prototype member names absent from selection evaluate to false.",
+      "operation": "is_visible",
+      "visible_when": { "filter": "constructor", "in": ["annual"] },
+      "selection": { "period": "annual" },
+      "expect_bool": false
+    },
+    {
+      "id": "select.visible_ids_hidden_parent_hides_matching_descendants",
+      "kind": "visible_when_select",
+      "description": "When a container is hidden by visibleWhen, its descendants remain hidden even if their own visibleWhen rules match selection.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L45-63; tests/catalogs/standard/select.test.ts:L37-52",
+      "ruling": "Visibility is conjunctive along the path from root: a hidden parent prunes its entire subtree.",
+      "operation": "visible_ids",
+      "root_id": "root",
+      "selection": { "period": "year" },
+      "components": [
+        { "id": "root", "component": "Column", "children": ["period", "quarterly"] },
+        {
+          "id": "period",
+          "component": "FilterBar",
+          "filterId": "period",
+          "label": "Period",
+          "defaultValue": "year",
+          "options": [
+            { "label": "Quarter", "value": "quarter" },
+            { "label": "Year", "value": "year" }
+          ]
+        },
+        {
+          "id": "quarterly",
+          "component": "Card",
+          "child": "inner",
+          "visibleWhen": { "filter": "period", "in": ["quarter"] }
+        },
+        { "id": "inner", "component": "Column", "children": ["note"] },
+        {
+          "id": "note",
+          "component": "Text",
+          "text": "Visible in quarter or year if parent shown",
+          "visibleWhen": { "filter": "period", "in": ["quarter", "year"] }
+        }
+      ],
+      "expect_ids": ["period", "root"]
+    },
+    {
+      "id": "select.visible_ids_shown_parent_reveals_matching_descendants",
+      "kind": "visible_when_select",
+      "description": "When the parent container's visibleWhen holds, matching descendants become visible.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L45-63; tests/catalogs/standard/select.test.ts:L48-51",
+      "ruling": "All reachable descendants whose own visibleWhen rules hold are included in visibleIds.",
+      "operation": "visible_ids",
+      "root_id": "root",
+      "selection": { "period": "quarter" },
+      "components": [
+        { "id": "root", "component": "Column", "children": ["period", "quarterly"] },
+        {
+          "id": "period",
+          "component": "FilterBar",
+          "filterId": "period",
+          "label": "Period",
+          "defaultValue": "year",
+          "options": [
+            { "label": "Quarter", "value": "quarter" },
+            { "label": "Year", "value": "year" }
+          ]
+        },
+        {
+          "id": "quarterly",
+          "component": "Card",
+          "child": "inner",
+          "visibleWhen": { "filter": "period", "in": ["quarter"] }
+        },
+        { "id": "inner", "component": "Column", "children": ["note"] },
+        {
+          "id": "note",
+          "component": "Text",
+          "text": "Visible in quarter or year",
+          "visibleWhen": { "filter": "period", "in": ["quarter", "year"] }
+        }
+      ],
+      "expect_ids": ["inner", "note", "period", "quarterly", "root"]
+    },
+    {
+      "id": "select.visible_ids_traverses_tabs_children",
+      "kind": "visible_when_select",
+      "description": "visibleIds traverses structured Tabs.tabs[].child slots and filters each tab panel by visibleWhen.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L45-63; catalogs/standard/catalog.json:L117-153",
+      "ruling": "Child traversal for visibility covers single child, children lists, templates, and Tabs.tabs[].child.",
+      "operation": "visible_ids",
+      "root_id": "root",
+      "selection": { "mode": "summary" },
+      "components": [
+        {
+          "id": "root",
+          "component": "Tabs",
+          "tabs": [
+            { "title": "Summary", "child": "p_sum" },
+            { "title": "Detail", "child": "p_det" }
+          ]
+        },
+        {
+          "id": "p_sum",
+          "component": "Text",
+          "text": "Summary body",
+          "visibleWhen": { "filter": "mode", "in": ["summary"] }
+        },
+        {
+          "id": "p_det",
+          "component": "Text",
+          "text": "Detail body",
+          "visibleWhen": { "filter": "mode", "in": ["detail"] }
+        }
+      ],
+      "expect_ids": ["p_sum", "root"]
+    },
+    {
+      "id": "select.collect_filters_preserves_order",
+      "kind": "visible_when_select",
+      "description": "collectFilters extracts every FilterBar in component order with its filterId, defaultValue, and option values.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L66-82",
+      "ruling": "collectFilters preserves declaration order and option value order for every FilterBar on the surface.",
+      "operation": "collect_filters",
+      "components": [
+        { "id": "root", "component": "Column", "children": ["f_period", "f_region", "body"] },
+        {
+          "id": "f_period",
+          "component": "FilterBar",
+          "filterId": "period",
+          "label": "Period",
+          "defaultValue": "year",
+          "options": [
+            { "label": "Quarter", "value": "quarter" },
+            { "label": "Year", "value": "year" }
+          ]
+        },
+        {
+          "id": "f_region",
+          "component": "FilterBar",
+          "filterId": "region",
+          "label": "Region",
+          "defaultValue": "all",
+          "options": [
+            { "label": "All", "value": "all" },
+            { "label": "APAC", "value": "apac" }
+          ]
+        },
+        { "id": "body", "component": "Text", "text": "Body" }
+      ],
+      "expect_filters": [
+        { "filter_id": "period", "default_value": "year", "values": ["quarter", "year"] },
+        { "filter_id": "region", "default_value": "all", "values": ["all", "apac"] }
+      ]
+    },
+    {
+      "id": "select.selection_of_keeps_valid_stored_and_falls_back_to_default",
+      "kind": "visible_when_select",
+      "description": "selectionOf looks up stored values by component id, keeps valid option values, and falls back to defaultValue for stale, missing, or non-string entries.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L88-102",
+      "ruling": "A FilterBar resolves to stored[componentId] iff it is a string present in options[].value; otherwise it resolves to defaultValue.",
+      "operation": "selection_of",
+      "components": [
+        { "id": "root", "component": "Column", "children": ["bar_period", "bar_region", "bar_tier"] },
+        {
+          "id": "bar_period",
+          "component": "FilterBar",
+          "filterId": "period",
+          "label": "Period",
+          "defaultValue": "year",
+          "options": [
+            { "label": "Quarter", "value": "quarter" },
+            { "label": "Year", "value": "year" }
+          ]
+        },
+        {
+          "id": "bar_region",
+          "component": "FilterBar",
+          "filterId": "region",
+          "label": "Region",
+          "defaultValue": "all",
+          "options": [
+            { "label": "All", "value": "all" }
+          ]
+        },
+        {
+          "id": "bar_tier",
+          "component": "FilterBar",
+          "filterId": "tier",
+          "label": "Tier",
+          "defaultValue": "core",
+          "options": [
+            { "label": "Core", "value": "core" },
+            { "label": "Pro", "value": "pro" }
+          ]
+        }
+      ],
+      "stored": {
+        "bar_period": "quarter",
+        "bar_region": "emea",
+        "bar_tier": 42
+      },
+      "expect_selection": {
+        "period": "quarter",
+        "region": "all",
+        "tier": "core"
+      }
+    },
+    {
+      "id": "select.enumerate_selections_cartesian_product",
+      "kind": "visible_when_select",
+      "description": "enumerateSelections produces the Cartesian product of all FilterBar option values in filter and option order.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L105-115",
+      "ruling": "All filter combinations are enumerated deterministically for surface-wide invariant checks.",
+      "operation": "enumerate_selections",
+      "components": [
+        {
+          "id": "p",
+          "component": "FilterBar",
+          "filterId": "period",
+          "label": "Period",
+          "defaultValue": "year",
+          "options": [
+            { "label": "Q", "value": "quarter" },
+            { "label": "Y", "value": "year" }
+          ]
+        },
+        {
+          "id": "r",
+          "component": "FilterBar",
+          "filterId": "region",
+          "label": "Region",
+          "defaultValue": "all",
+          "options": [
+            { "label": "All", "value": "all" },
+            { "label": "US", "value": "us" }
+          ]
+        }
+      ],
+      "expect_selections": [
+        { "period": "quarter", "region": "all" },
+        { "period": "quarter", "region": "us" },
+        { "period": "year", "region": "all" },
+        { "period": "year", "region": "us" }
+      ]
+    },
+    {
+      "id": "select.enumerate_selections_empty_filters_yields_single_empty_map",
+      "kind": "visible_when_select",
+      "description": "enumerateSelections over a surface without FilterBars yields exactly one empty selection [{}].",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/core/select/index.ts:L105-115",
+      "ruling": "A surface without filters still has one default empty selection state.",
+      "operation": "enumerate_selections",
+      "components": [
+        { "id": "root", "component": "Text", "text": "No filters" }
+      ],
+      "expect_selections": [{}]
+    },
+    {
+      "id": "select.visible_when_schema_valid_rule_accepted",
+      "kind": "visible_when_select",
+      "description": "A well-formed visibleWhen object satisfies schemas/visible-when.json.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui schemas/visible-when.json:L1-14",
+      "ruling": "schemas/visible-when.json requires non-empty string filter and non-empty string array in with additionalProperties: false.",
+      "operation": "validate_schema",
+      "visible_when": { "filter": "period", "in": ["quarter", "year"] },
+      "expect": { "ok": true }
+    },
+    {
+      "id": "select.visible_when_schema_empty_in_array_rejected",
+      "kind": "visible_when_select",
+      "description": "A visibleWhen object with an empty `in` array fails schemas/visible-when.json (minItems: 1).",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui schemas/visible-when.json:L6-10",
+      "ruling": "Empty `in` arrays are schema_invalid.",
+      "operation": "validate_schema",
+      "visible_when": { "filter": "period", "in": [] },
+      "expect": { "ok": false, "error_kind": "schema_invalid" }
+    },
+    {
+      "id": "select.visible_when_schema_extra_key_rejected",
+      "kind": "visible_when_select",
+      "description": "A visibleWhen object carrying an undeclared extra property fails schemas/visible-when.json (additionalProperties: false).",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui schemas/visible-when.json:L13",
+      "ruling": "Unknown fields on visibleWhen fail closed.",
+      "operation": "validate_schema",
+      "visible_when": { "filter": "period", "in": ["year"], "negate": true },
+      "expect": { "ok": false, "error_kind": "schema_invalid" }
+    }
+  ]
+}

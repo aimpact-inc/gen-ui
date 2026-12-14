@@ -1,6 +1,25 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { test } from "node:test";
-import { collectFilters, enumerateSelections, isVisible, selectionOf, visibleIds, type SelectComponent } from "../../../src/core/select/index.ts";
+import { fileURLToPath } from "node:url";
+import {
+  collectFilters,
+  enumerateSelections,
+  filterValueOf,
+  isVisible,
+  selectionOf,
+  visibleIds,
+  type SelectComponent,
+  type VisibleWhen,
+} from "../../../src/core/select/index.ts";
+import { validateValueAgainstSchema, type JsonSchema } from "../../../src/host/index.ts";
+import { ReaderStateStore } from "../../../src/reader-state/index.ts";
+import type {
+  ReaderStateVector,
+  VectorSuiteDoc,
+  VisibleWhenSelectVector,
+} from "../../host/admission/semantic-vectors.ts";
 
 const components: SelectComponent[] = [
   { id: "root", component: "Column", children: ["period", "region", "q", "y"] },
@@ -85,3 +104,114 @@ test("a literal __proto__ filter id selects and shows its branch like any other 
   assert.equal(isVisible({ filter: "__proto__", in: ["annual"] }, selection), true);
   assert.equal(isVisible({ filter: "constructor", in: ["annual"] }, selection), false);
 });
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const visibleWhenSchema = JSON.parse(
+  readFileSync(resolve(REPO_ROOT, "schemas/visible-when.json"), "utf8"),
+) as JsonSchema;
+
+function childIdsOf(component: SelectComponent): readonly string[] {
+  const out: string[] = [];
+  if (typeof component.child === "string") out.push(component.child);
+  if (Array.isArray(component.children)) {
+    for (const id of component.children) if (typeof id === "string") out.push(id);
+  }
+  if (Array.isArray(component.tabs)) {
+    for (const tab of component.tabs as readonly { child?: unknown }[]) {
+      if (tab && typeof tab.child === "string") out.push(tab.child);
+    }
+  }
+  return out;
+}
+
+const selectVectorSuite = JSON.parse(
+  readFileSync(resolve(REPO_ROOT, "conformance/vectors/visible-when-select.json"), "utf8"),
+) as VectorSuiteDoc;
+
+for (const rawVec of selectVectorSuite.vectors) {
+  const vec = rawVec as VisibleWhenSelectVector;
+  test(`conformance vector: ${vec.id}`, () => {
+    if (vec.operation === "is_visible") {
+      assert.equal(
+        isVisible((vec.visible_when ?? undefined) as VisibleWhen | undefined, vec.selection ?? {}),
+        vec.expect_bool,
+      );
+    } else if (vec.operation === "visible_ids") {
+      assert.deepEqual(
+        [...visibleIds(vec.components ?? [], vec.selection ?? {}, childIdsOf, vec.root_id ?? "root")].sort(),
+        vec.expect_ids,
+      );
+    } else if (vec.operation === "collect_filters") {
+      assert.deepEqual(
+        collectFilters(vec.components ?? []).map((f) => ({
+          filter_id: f.filterId,
+          default_value: f.defaultValue,
+          values: f.values,
+        })),
+        vec.expect_filters,
+      );
+    } else if (vec.operation === "selection_of") {
+      const stored = vec.stored ?? {};
+      const sel = selectionOf(vec.components ?? [], (id) =>
+        Object.hasOwn(stored, id) ? stored[id] : undefined,
+      );
+      assert.deepEqual(Object.fromEntries(Object.entries(sel)), vec.expect_selection);
+    } else if (vec.operation === "enumerate_selections") {
+      assert.deepEqual(enumerateSelections(collectFilters(vec.components ?? [])), vec.expect_selections);
+    } else if (vec.operation === "validate_schema") {
+      const errs = validateValueAgainstSchema(vec.visible_when, visibleWhenSchema);
+      assert.equal(errs.length === 0, vec.expect?.ok);
+    } else {
+      assert.fail(`Unhandled visible_when_select operation: ${String(vec.operation)}`);
+    }
+  });
+}
+
+const readerStateVectorSuite = JSON.parse(
+  readFileSync(resolve(REPO_ROOT, "conformance/vectors/reader-state.json"), "utf8"),
+) as VectorSuiteDoc;
+
+for (const rawVec of readerStateVectorSuite.vectors) {
+  const vec = rawVec as ReaderStateVector;
+  test(`conformance vector: ${vec.id}`, () => {
+    const store = new ReaderStateStore();
+    for (const step of vec.steps) {
+      if (step.op === "set_component") {
+        store.set(step.bot_id, step.item_key, step.component_id, step.value);
+      } else if (step.op === "get_component") {
+        const val = store.get(step.bot_id, step.item_key, step.component_id);
+        if (step.expect_absent) assert.equal(val, undefined);
+        else assert.deepEqual(val, step.expect_value);
+      } else if (step.op === "revalidate_rev") {
+        const byId = new Map<string, Record<string, unknown>>();
+        for (const comp of step.components) {
+          if (typeof comp.id === "string") byId.set(comp.id, comp);
+        }
+        store.revalidate(step.bot_id, step.item_key, (componentId, value) => {
+          const comp = byId.get(componentId);
+          if (!comp) return undefined;
+          if (comp.component === "Tabs") {
+            return typeof value === "number" &&
+              Number.isInteger(value) &&
+              value >= 0 &&
+              Array.isArray(comp.tabs) &&
+              value < comp.tabs.length
+              ? value
+              : undefined;
+          }
+          if (comp.component === "FilterBar") {
+            return filterValueOf(comp as unknown as SelectComponent, value) === value ? value : undefined;
+          }
+          if (comp.component === "Confirm") return value;
+          return undefined;
+        });
+      } else if (step.op === "set_ui_draft") {
+        store.setUiDraft(step.bot_id, step.item_key, step.rev, step.ui);
+      } else if (step.op === "get_ui_draft") {
+        const draft = store.uiDraft(step.bot_id, step.item_key, step.rev);
+        if (step.expect_absent) assert.equal(draft, undefined);
+        else assert.deepEqual(draft, step.expect_value);
+      }
+    }
+  });
+}
