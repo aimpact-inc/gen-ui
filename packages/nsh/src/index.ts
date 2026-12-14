@@ -36,6 +36,7 @@ export type {
   ItemProjection,
   LeafAccessibility,
   LeafRenderProps,
+  PolicyProfileName,
   ReadResult,
   StandardStrings,
   SurfaceActionEvent,

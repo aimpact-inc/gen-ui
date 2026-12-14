@@ -396,6 +396,9 @@ impl SurfaceEnv {
     }
 
     fn dispatch_resolved_action(&self, component_id: &str, name: &str, context: Value) {
+        if self.is_component_locked(component_id) {
+            return;
+        }
         let policy = self.registry.policy();
         let mut locked_ok = true;
         self.submit_locks.update(|locks| {

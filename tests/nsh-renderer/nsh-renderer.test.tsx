@@ -104,6 +104,13 @@ describe("gen-ui-nsh TSX wrapper, ReaderStateStore, sync select, CodeSample leaf
     expect(actPost.sourceComponentId).toBe("code_sample");
     expect(actPost.context.language).toBe("ts");
 
+    // Once `projection.acceptedActions` accepts `code_sample`, further leaf dispatches are blocked.
+    await app.host.send("accept_code_sample");
+    await app.press("id:a2ui-item1-code_sample-emit");
+    await app.host.send("tokens");
+    await app.waitUntil(() => app.host.posts().some((p) => p.name === "tokens"));
+    expect(app.host.posts().filter((p) => p.name === "action")).toHaveLength(1);
+
     // Mutate FilterBar, Tabs, and `/ui/note` draft.
     await app.press("id:a2ui-item1-flt-option-quarterly");
     await app.waitFor("text:Quarterly revenue rose 3%.");

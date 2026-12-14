@@ -503,6 +503,7 @@ fn external_reader_state_survives_unmount_remount_and_revalidates_across_rev() {
 #[derive(Clone, Default)]
 struct DomainHarness {
     registry: CatalogRegistryHandle,
+    actions: Arc<Mutex<Vec<SurfaceActionEvent>>>,
     retries: Arc<Mutex<Vec<SurfaceRetryEvent>>>,
     diagnostics: Arc<Mutex<Vec<SurfaceDiagnosticEvent>>>,
 }
@@ -523,7 +524,13 @@ impl Component for DomainApp {
             "dom.r1",
             json!([
                 { "id": "root", "component": "Column", "children": ["ok_tile", "broken_viz", "failed_blk", "degraded_blk", "mystery"] },
-                { "id": "ok_tile", "component": "KpiBanner", "@catalogId": "example.org/fin-rust/v1", "headline": { "@path": "/bindings/headline" } },
+                {
+                    "id": "ok_tile",
+                    "component": "KpiBanner",
+                    "@catalogId": "example.org/fin-rust/v1",
+                    "headline": { "@path": "/bindings/headline" },
+                    "action": { "event": { "name": "ack_kpi", "context": {} } }
+                },
                 { "id": "broken_viz", "component": "BrokenViz", "@catalogId": "example.org/fin-rust/v1", "rows": { "@path": "/bindings/rows" } },
                 { "id": "failed_blk", "component": "Text", "text": "Hidden when failed" },
                 { "id": "degraded_blk", "component": "Text", "text": "Partial data" },
@@ -536,6 +543,7 @@ impl Component for DomainApp {
             }),
         );
 
+        let actions_out = Arc::clone(&harness.actions);
         let retries_out = Arc::clone(&harness.retries);
         let diags_out = Arc::clone(&harness.diagnostics);
 
@@ -543,6 +551,13 @@ impl Component for DomainApp {
             .bot_id(SharedString::new_static("bot"))
             .item_key(SharedString::new_static("dom"))
             .surface(Some(surface))
+            .projection(Some(SurfaceProjection {
+                rev: 1,
+                accepted_actions: vec![AcceptedAction {
+                    source_component_id: SharedString::new_static("ok_tile"),
+                    name: SharedString::new_static("ack_kpi"),
+                }],
+            }))
             .catalog_registry_id(Some(harness.registry.id()))
             .render_fallback(|fb: &ComponentFallbackProps| {
                 let rows_count = fb
@@ -556,6 +571,9 @@ impl Component for DomainApp {
                         "DataView fallback ({rows_count} rows): {}",
                         fb.error
                     ))))
+            })
+            .on_action(move |ev: &SurfaceActionEvent| {
+                actions_out.lock().expect("actions").push(ev.clone());
             })
             .on_retry(move |ev: &SurfaceRetryEvent| {
                 retries_out.lock().expect("retries").push(ev.clone());
@@ -577,7 +595,8 @@ fn native_rust_domain_catalog_fallback_block_retry_and_unknown_component() {
                 "type": "object",
                 "properties": {
                     "component": { "const": "KpiBanner" },
-                    "headline": { "type": "string" }
+                    "headline": { "type": "string" },
+                    "action": { "type": "object" }
                 },
                 "required": ["component", "headline"]
             },
@@ -600,6 +619,8 @@ fn native_rust_domain_catalog_fallback_block_retry_and_unknown_component() {
                 .get("headline")
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            // Attempt to dispatch an action for a component already accepted in `projection.accepted_actions`.
+            (ctx.dispatch_action)("action");
             view()
                 .test_id(ctx.test_id)
                 .child(text(SharedString::from(format!("NATIVE: {headline}"))))
@@ -618,14 +639,19 @@ fn native_rust_domain_catalog_fallback_block_retry_and_unknown_component() {
 
     let harness = DomainHarness {
         registry,
+        actions: Arc::new(Mutex::new(Vec::new())),
         retries: Arc::new(Mutex::new(Vec::new())),
         diagnostics: Arc::new(Mutex::new(Vec::new())),
     };
     let mut app = start_with_context::<DomainApp, _>(harness.clone());
 
-    // Native domain component renders with resolved `@path`.
+    // Native domain component renders with resolved `@path` and ignores duplicate accepted action.
     app.wait_for("text:NATIVE: FY26 ARR $42M")
         .expect("native domain component shown");
+    assert!(
+        harness.actions.lock().expect("actions").is_empty(),
+        "already-accepted component must not emit duplicate actions"
+    );
 
     // Panicking component falls back cleanly via component-level fallback slot with resolved props.
     app.wait_for("id:dataview-fallback-broken_viz")

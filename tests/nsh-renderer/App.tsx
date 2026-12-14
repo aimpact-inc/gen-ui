@@ -58,7 +58,9 @@ const registry = new HybridCatalogRegistry();
 // Verify v1 leaf-only boundary fails closed if a TSX container declares child slots.
 let containerRejected = false;
 try {
-  registry.registerLeafCatalog({
+  registry.setPolicyProfile("default_a2ui");
+
+registry.registerLeafCatalog({
     definition: {
       protocolVersion: "1.0",
       catalogId: "example.org/invalid-tsx-container/v1",
@@ -78,6 +80,8 @@ try {
 } catch (error) {
   containerRejected = String(error).includes("leaf components only");
 }
+
+registry.setPolicyProfile("default_a2ui");
 
 registry.registerLeafCatalog({
   definition: DEV_UI_DEFINITION,
@@ -110,6 +114,8 @@ registry.registerLeafCatalog({
     },
   },
 });
+
+registry.setPolicyProfile("default_a2ui");
 
 registry.registerLeafCatalog({
   definition: VIZ_DEFINITION,
@@ -231,6 +237,12 @@ const selectSummary = signal("SELECT:pending");
 
 host.on("unmount", () => mounted.set(false));
 host.on("remount", () => mounted.set(true));
+host.on("accept_code_sample", () => {
+  projection.set({
+    rev: 1,
+    acceptedActions: [{ sourceComponentId: "code_sample", name: "copy_code" }],
+  });
+});
 host.on("set_rev2", () => {
   rev.set(2);
   projection.set({ rev: 2, acceptedActions: [] });

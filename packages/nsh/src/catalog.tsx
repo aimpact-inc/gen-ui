@@ -2,6 +2,7 @@ import { ErrorBoundary, View, type JSX } from "nsh";
 import { GenUiBridge, NativeCatalogRegistry } from "nsh-gen-ui/native";
 import type {
   LeafRenderProps,
+  PolicyProfileName,
   TsxLeafCatalogImplementation,
   TsxLeafComponentContext,
   TsxLeafRenderer,
@@ -38,8 +39,8 @@ export class HybridCatalogRegistry {
     return this;
   }
 
-  /** Configures a named `AdmissionPolicy` profile (`"a2ui_default"` or `"excelrs"`). */
-  setPolicyProfile(profile: "a2ui_default" | "excelrs"): this {
+  /** Configures a named `AdmissionPolicy` profile (`"default_a2ui"`, `"excelrs_strict"`, or `"host_bound_genui"`). */
+  setPolicyProfile(profile: PolicyProfileName): this {
     this.#native.setPolicyProfile(profile);
     return this;
   }

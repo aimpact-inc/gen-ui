@@ -493,7 +493,7 @@ impl NativeCatalogRegistry {
             })
     }
 
-    /// Sets a named `AdmissionPolicy` profile (`"a2ui_default"` or `"excelrs"`).
+    /// Sets a named `AdmissionPolicy` profile (`"default_a2ui"`, `"excelrs_strict"`, or `"host_bound_genui"`).
     pub fn set_policy_profile(&mut self, profile: SharedString) -> Result<(), String> {
         let policy = AdmissionPolicy::from_profile_name(&profile)
             .ok_or_else(|| format!("Unknown AdmissionPolicy profile '{profile}'"))?;
@@ -581,5 +581,20 @@ mod tests {
             .register_tsx_leaf_catalog(&bad_container, &["Box".to_owned()])
             .expect_err("TSX container with child slot must be rejected");
         assert!(err[0].message.contains("leaf components only"));
+    }
+
+    #[test]
+    fn set_policy_profile_accepts_canonical_names_and_rejects_unknown() {
+        let mut reg = NativeCatalogRegistry::new();
+        for canonical in ["default_a2ui", "excelrs_strict", "host_bound_genui"] {
+            reg.set_policy_profile(SharedString::from(canonical))
+                .unwrap_or_else(|e| panic!("canonical profile '{canonical}' must succeed: {e}"));
+        }
+        for unknown in ["a2ui_default", "excelrs", "unknown_profile"] {
+            let err = reg
+                .set_policy_profile(SharedString::from(unknown))
+                .expect_err(&format!("non-canonical profile '{unknown}' must fail closed"));
+            assert!(err.contains("Unknown AdmissionPolicy profile"));
+        }
     }
 }

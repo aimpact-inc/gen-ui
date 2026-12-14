@@ -208,6 +208,9 @@ export interface TsxLeafComponentContext {
 /** A TSX leaf component renderer (v1 hybrid boundary: leaf components only). */
 export type TsxLeafRenderer = (ctx: TsxLeafComponentContext) => JSX.Element;
 
+/** Canonical `AdmissionPolicy` profile names accepted by `gen-ui-core`. */
+export type PolicyProfileName = "default_a2ui" | "excelrs_strict" | "host_bound_genui";
+
 /** A third-party TSX leaf catalog (for example `nsh-dev-ui`'s `CodeSample`). */
 export interface TsxLeafCatalogImplementation {
   readonly definition: CatalogDefinition;

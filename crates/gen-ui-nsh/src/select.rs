@@ -136,9 +136,10 @@ fn parse_selection(val: &Value) -> Result<FilterSelection, String> {
         .ok_or_else(|| "selection must be a JSON object".to_owned())?;
     let mut map = FilterSelection::new();
     for (k, v) in obj {
-        if let Some(s) = v.as_str() {
-            map.insert(k.clone(), s.to_owned());
-        }
+        let s = v
+            .as_str()
+            .ok_or_else(|| format!("selection value for filter '{k}' must be a string"))?;
+        map.insert(k.clone(), s.to_owned());
     }
     Ok(map)
 }
@@ -201,5 +202,13 @@ mod tests {
         )
         .expect("quarterly select");
         assert_eq!(qtr_ids, vec!["flt", "qtr", "root"]);
+
+        // `is_visible` returns expected booleans for string selections and fails closed on non-string values.
+        let rule = json!({ "filter": "period", "in": ["annual"] });
+        assert!(GenUiSelect::is_visible(Some(rule.clone()), json!({ "period": "annual" })).unwrap());
+        assert!(!GenUiSelect::is_visible(Some(rule.clone()), json!({ "period": "quarterly" })).unwrap());
+        let err = GenUiSelect::is_visible(Some(rule), json!({ "period": 42 }))
+            .expect_err("non-string selection value must fail closed");
+        assert!(err.contains("must be a string"));
     }
 }
