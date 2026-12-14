@@ -5,6 +5,50 @@ All notable changes to `gen-ui` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-15
+
+`gen-ui-host` now admits catalogs and messages through `gen-ui-core`, so the Host and the
+renderer give the same answer for the same input (#66). This is a minor release because it
+changes the Rust API and the catalog defaults of `gen-ui-core`.
+
+### Changed
+
+- **Breaking: stricter catalog registration in `gen-ui-core` and `gen-ui-nsh`.** These rules
+  already applied in `gen-ui-host`:
+  - A catalog without `protocolVersion: "1.0"` is rejected. `0.3.0` assumed `"1.0"`.
+  - A function without `allowedCallers` is `rendererOnly`. `0.3.0` used `rendererOrAgent`, so
+    an agent call to such a function is now rejected.
+  - A function with `requiresUserActivation: true` must be `rendererOnly`.
+  - Unsupported schema keywords, top-level `anyOf` / `oneOf` on a component, child references
+    under combiners, and reserved names in component-local `$defs` are rejected.
+- **Breaking: `gen-ui-host` Rust API.** The `admission::schema` module is removed; its
+  functions are in `gen_ui_host::admission` and `gen_ui_core::schema`. `RegisteredComponent`
+  can no longer be built with a struct literal. `A2uiV1MessageValidator::commit` returns a
+  `Result`.
+- **A stale prepared batch is rejected.** Committing a batch that was prepared before another
+  commit used to replace the newer state. It now fails and keeps the state; in
+  `@aimpact-inc/gen-ui-host`, `commit()` throws.
+- **The Host accepts a component reference, or a `root`, that a later message of the same batch
+  completes.** The topology check runs at the end of the batch.
+- The Host reports one error for a message that cannot be parsed, without also checking its
+  catalog.
+
+### Added
+
+- The schema keywords `dependentRequired`, `prefixItems`, `minContains` and `maxContains` in
+  catalogs.
+- `SurfaceValidator::prepare_batch`, `prepare_batch_value` and `commit_prepared` in
+  `gen-ui-core`.
+
+### Fixed
+
+- A `time` value with non-ASCII text, such as `"12:34:€"`, no longer panics, and a `date` or
+  `time` with a leading `+` is rejected.
+- `multipleOf` and the numeric bounds are exact for large numbers.
+- `uri` accepts RFC 3986 IPvFuture hosts and rejects malformed IPv6 hosts.
+- Host-bound components reject `prefixItems`, and `allOf` behind a `$ref`, where they could
+  carry a second data binding.
+
 ## [0.3.0] - 2026-12-14
 
 All workspace crates (`gen-ui-core`, `gen-ui-host`, `gen-ui-nsh`, `nsh-gen-ui`) and
