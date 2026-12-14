@@ -28,7 +28,7 @@ use gen_ui_host::{
     classify_component_kind, collect_component_text_fields, collect_mounted_component_ids,
     collect_reachable_component_ids, collect_template_reachable_ids, extract_component_child_refs,
     extract_component_children, find_nested_function_call, is_component_allowed_in_presentation,
-    is_exact_data_binding_schema, is_exact_visible_when_schema, is_valid_uax31_identifier,
+    is_exact_data_binding_schema, is_exact_visible_when_schema,
     parse_host_binding_path, parse_model_text, parse_ui_input_path, project_plain_text,
     project_surface_for_renderer, register_catalog, register_v1_catalog, report_number_matches,
     snapshot_digest, text_format_of, validate_citations_and_evidence_numbers,
@@ -300,15 +300,7 @@ pub fn host_register_catalog(raw_json: &str, profile_enabled: bool) -> String {
 #[wasm_bindgen]
 #[must_use]
 pub fn host_is_valid_uax31_identifier(name: &str, allow_leading_at: bool) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let candidate = if allow_leading_at {
-        name.strip_prefix('@').unwrap_or(name)
-    } else {
-        name
-    };
-    !candidate.is_empty() && is_valid_uax31_identifier(candidate)
+    gen_ui_core::identifier::is_valid_uax31_identifier_with_optional_at(name, allow_leading_at)
 }
 
 #[wasm_bindgen]

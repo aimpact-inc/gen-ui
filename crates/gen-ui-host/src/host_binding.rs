@@ -8,26 +8,27 @@ use gen_ui_core::pointer::{
     join_index, join_pointer, unescape_pointer_token,
 };
 use gen_ui_core::policy::ValidationConfig;
-use gen_ui_core::schema::{COMMON_TYPES_ABS_PREFIX, COMMON_TYPES_PREFIX};
+use gen_ui_core::protocol::{COMPONENT_BASE_ENVELOPE_KEYS, COMPONENT_CHECKABLE_ENVELOPE_KEYS};
+use gen_ui_core::schema::{
+    COMMON_TYPES_ABS_PREFIX, COMMON_TYPES_PREFIX, validate_closed_object_schema,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
-use crate::admission::catalog::{RegisterCatalogResult, register_v1_catalog};
-use crate::admission::schema::{
-    SchemaEvalStringMatch, collect_effective_properties, resolve_schema_ref,
-    validate_value_against_schema_with_text,
+use crate::admission::catalog::{
+    RegisterCatalogResult, build_core_catalog_registry, register_v1_catalog,
 };
 use crate::admission::topology::{
     TopologyEntry, collect_template_reachable_ids, validate_surface_topology,
 };
 use crate::admission::validator::{
-    BARE_MIXIN_KEYS, ValidateComponentOptions, component_base_envelope_keys,
-    component_checkable_envelope_keys, validate_v1_component,
+    BARE_MIXIN_KEYS, ValidateComponentOptions, validate_v1_component_with_registry,
 };
 use crate::admission::{
     ComAimpactGenuiDeclaration, ComAimpactGenuiHostBoundDeclaration, ComponentInstance,
-    RegisteredCatalog, RegisteredComponent, TextFormatMap, component_id, component_type,
-    describe_untrusted_value, snapshot_digest, validate_payload_depth_and_paths,
+    RegisteredCatalog, RegisteredComponent, SchemaEvalStringMatch, TextFormatMap,
+    collect_effective_properties, component_id, component_type, describe_untrusted_value,
+    resolve_schema_ref, snapshot_digest, validate_payload_depth_and_paths,
 };
 use crate::error::{AdmissionError, AdmissionErrorCode};
 use crate::text::{ModelTextFormat, ParsedText, parse_model_text};
@@ -246,12 +247,21 @@ fn is_numeric_or_function_ref(r: &str) -> bool {
 
 #[must_use]
 pub fn is_exact_data_binding_schema(schema: &Value, catalog: &Value) -> bool {
-    is_exact_data_binding_schema_rec(schema, catalog, &mut BTreeSet::new())
+    is_exact_data_binding_schema_with_root(schema, catalog, None)
+}
+
+fn is_exact_data_binding_schema_with_root(
+    schema: &Value,
+    catalog: &Value,
+    root_schema: Option<&Value>,
+) -> bool {
+    is_exact_data_binding_schema_rec(schema, catalog, root_schema, &mut BTreeSet::new())
 }
 
 fn is_exact_data_binding_schema_rec(
     schema: &Value,
     catalog: &Value,
+    root_schema: Option<&Value>,
     seen: &mut BTreeSet<usize>,
 ) -> bool {
     let Some(obj) = schema.as_object() else {
@@ -265,8 +275,8 @@ fn is_exact_data_binding_schema_rec(
         if is_data_binding_ref(ref_str) {
             return true;
         }
-        return resolve_schema_ref(ref_str, Some(catalog), None)
-            .is_some_and(|t| is_exact_data_binding_schema_rec(t, catalog, seen));
+        return resolve_schema_ref(ref_str, Some(catalog), root_schema)
+            .is_some_and(|t| is_exact_data_binding_schema_rec(t, catalog, root_schema, seen));
     }
     if obj.contains_key("oneOf") || obj.contains_key("anyOf") || obj.contains_key("allOf") {
         return false;
@@ -291,12 +301,20 @@ fn is_exact_data_binding_schema_rec(
 
 #[must_use]
 pub fn is_exact_visible_when_schema(schema: &Value, catalog: &Value) -> bool {
+    is_exact_visible_when_schema_with_root(schema, catalog, None)
+}
+
+fn is_exact_visible_when_schema_with_root(
+    schema: &Value,
+    catalog: &Value,
+    root_schema: Option<&Value>,
+) -> bool {
     let resolved = match schema
         .as_object()
         .and_then(|o| o.get("$ref"))
         .and_then(Value::as_str)
     {
-        Some(ref_str) => match resolve_schema_ref(ref_str, Some(catalog), None) {
+        Some(ref_str) => match resolve_schema_ref(ref_str, Some(catalog), root_schema) {
             Some(t) => t,
             None => return false,
         },
@@ -337,6 +355,11 @@ pub fn is_exact_visible_when_schema(schema: &Value, catalog: &Value) -> bool {
         return false;
     };
     if in_prop.get("type").and_then(Value::as_str) != Some("array")
+        || in_prop.contains_key("prefixItems")
+        || in_prop.contains_key("$ref")
+        || in_prop.contains_key("oneOf")
+        || in_prop.contains_key("anyOf")
+        || in_prop.contains_key("allOf")
         || in_items.get("type").and_then(Value::as_str) != Some("string")
         || in_items.contains_key("$ref")
         || in_items.contains_key("oneOf")
@@ -357,6 +380,7 @@ pub fn is_exact_visible_when_schema(schema: &Value, catalog: &Value) -> bool {
 fn contains_numeric_or_function_schema(
     schema: &Value,
     catalog: &Value,
+    root_schema: Option<&Value>,
     seen: &mut BTreeSet<usize>,
 ) -> bool {
     let Some(obj) = schema.as_object() else {
@@ -370,8 +394,8 @@ fn contains_numeric_or_function_schema(
         if is_numeric_or_function_ref(ref_str) {
             return true;
         }
-        if let Some(target) = resolve_schema_ref(ref_str, Some(catalog), None)
-            && contains_numeric_or_function_schema(target, catalog, seen)
+        if let Some(target) = resolve_schema_ref(ref_str, Some(catalog), root_schema)
+            && contains_numeric_or_function_schema(target, catalog, root_schema, seen)
         {
             return true;
         }
@@ -403,20 +427,27 @@ fn contains_numeric_or_function_schema(
             return true;
         }
         for child in props.values() {
-            if contains_numeric_or_function_schema(child, catalog, seen) {
+            if contains_numeric_or_function_schema(child, catalog, root_schema, seen) {
+                return true;
+            }
+        }
+    }
+    if let Some(prefix_items) = obj.get("prefixItems").and_then(Value::as_array) {
+        for item in prefix_items {
+            if contains_numeric_or_function_schema(item, catalog, root_schema, seen) {
                 return true;
             }
         }
     }
     if let Some(items) = obj.get("items")
-        && contains_numeric_or_function_schema(items, catalog, seen)
+        && contains_numeric_or_function_schema(items, catalog, root_schema, seen)
     {
         return true;
     }
     for list_key in ["oneOf", "anyOf", "allOf"] {
         if let Some(branches) = obj.get(list_key).and_then(Value::as_array) {
             for b in branches {
-                if contains_numeric_or_function_schema(b, catalog, seen) {
+                if contains_numeric_or_function_schema(b, catalog, root_schema, seen) {
                     return true;
                 }
             }
@@ -429,16 +460,17 @@ fn is_allowed_auxiliary_prop_for_host_bound(
     prop_name: &str,
     schema: &Value,
     catalog: &Value,
+    root_schema: Option<&Value>,
 ) -> bool {
     if prop_name == "visibleWhen" {
-        return is_exact_visible_when_schema(schema, catalog);
+        return is_exact_visible_when_schema_with_root(schema, catalog, root_schema);
     }
     let resolved = match schema
         .as_object()
         .and_then(|o| o.get("$ref"))
         .and_then(Value::as_str)
     {
-        Some(ref_str) => match resolve_schema_ref(ref_str, Some(catalog), None) {
+        Some(ref_str) => match resolve_schema_ref(ref_str, Some(catalog), root_schema) {
             Some(t) => t,
             None => return false,
         },
@@ -459,18 +491,28 @@ fn is_allowed_auxiliary_prop_for_host_bound(
                 true
             }
         }
-        Some("array") => obj
-            .get("items")
-            .and_then(Value::as_object)
-            .is_some_and(|items| {
-                !items.contains_key("$ref")
-                    && items.get("type").and_then(Value::as_str) == Some("string")
-            }),
+        Some("array") => {
+            !obj.contains_key("prefixItems")
+                && obj
+                    .get("items")
+                    .and_then(Value::as_object)
+                    .is_some_and(|items| {
+                        !items.contains_key("$ref")
+                            && !items.contains_key("oneOf")
+                            && !items.contains_key("anyOf")
+                            && !items.contains_key("allOf")
+                            && items.get("type").and_then(Value::as_str) == Some("string")
+                    })
+        }
         _ => false,
     }
 }
 
-fn is_string_text_prop_schema(prop_schema: &Value, catalog: &Value) -> bool {
+fn is_string_text_prop_schema(
+    prop_schema: &Value,
+    catalog: &Value,
+    root_schema: Option<&Value>,
+) -> bool {
     let Some(obj) = prop_schema.as_object() else {
         return false;
     };
@@ -485,15 +527,19 @@ fn is_string_text_prop_schema(prop_schema: &Value, catalog: &Value) -> bool {
         {
             return false;
         }
-        return resolve_schema_ref(ref_str, Some(catalog), None)
-            .is_some_and(|t| is_string_text_prop_schema(t, catalog));
+        return resolve_schema_ref(ref_str, Some(catalog), root_schema)
+            .is_some_and(|t| is_string_text_prop_schema(t, catalog, root_schema));
     }
     obj.get("type").and_then(Value::as_str) == Some("string")
         && !obj.contains_key("enum")
         && !obj.contains_key("const")
 }
 
-fn ref_chain_has_all_of(schema: &Value, catalog: &Value) -> bool {
+fn ref_chain_has_all_of(
+    schema: &Value,
+    catalog: &Value,
+    root_schema: Option<&Value>,
+) -> bool {
     let mut seen = BTreeSet::new();
     let mut current = Some(schema);
     while let Some(node) = current {
@@ -510,7 +556,7 @@ fn ref_chain_has_all_of(schema: &Value, catalog: &Value) -> bool {
         current = obj
             .get("$ref")
             .and_then(Value::as_str)
-            .and_then(|r| resolve_schema_ref(r, Some(catalog), None));
+            .and_then(|r| resolve_schema_ref(r, Some(catalog), root_schema));
     }
     false
 }
@@ -692,6 +738,7 @@ pub fn validate_com_aimpact_genui_declaration(
 fn validate_host_bound_closed_schema(
     schema: &Value,
     catalog: &Value,
+    root_schema: &Value,
     pointer: &str,
     errors: &mut Vec<AdmissionError>,
     is_root: bool,
@@ -735,9 +782,25 @@ fn validate_host_bound_closed_schema(
 
     if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str)
         && !is_data_binding_ref(ref_str)
-        && let Some(target) = resolve_schema_ref(ref_str, Some(catalog), None)
+        && let Some(target) = resolve_schema_ref(ref_str, Some(catalog), Some(root_schema))
     {
-        validate_host_bound_closed_schema(target, catalog, pointer, errors, false, seen);
+        if !target.is_object() {
+            errors.push(AdmissionError::new(
+                AdmissionErrorCode::RegistrationPropType,
+                join_pointer(pointer, "$ref"),
+                "Host-bound component \"$ref\" target must be an object schema (boolean schemas are forbidden)",
+            ));
+        } else {
+            validate_host_bound_closed_schema(
+                target,
+                catalog,
+                root_schema,
+                pointer,
+                errors,
+                false,
+                seen,
+            );
+        }
     }
 
     if let Some(props) = obj.get("properties").and_then(Value::as_object) {
@@ -754,7 +817,15 @@ fn validate_host_bound_closed_schema(
                 ));
                 continue;
             }
-            validate_host_bound_closed_schema(child, catalog, &child_ptr, errors, false, seen);
+            validate_host_bound_closed_schema(
+                child,
+                catalog,
+                root_schema,
+                &child_ptr,
+                errors,
+                false,
+                seen,
+            );
         }
     }
 
@@ -771,7 +842,39 @@ fn validate_host_bound_closed_schema(
                 ));
                 continue;
             }
-            validate_host_bound_closed_schema(slot_val, catalog, &slot_ptr, errors, false, seen);
+            validate_host_bound_closed_schema(
+                slot_val,
+                catalog,
+                root_schema,
+                &slot_ptr,
+                errors,
+                false,
+                seen,
+            );
+        }
+    }
+
+    if let Some(prefix_items) = obj.get("prefixItems").and_then(Value::as_array) {
+        let prefix_ptr = join_pointer(pointer, "prefixItems");
+        for (i, item) in prefix_items.iter().enumerate() {
+            let item_ptr = join_index(&prefix_ptr, i);
+            if !item.is_object() {
+                errors.push(AdmissionError::new(
+                    AdmissionErrorCode::RegistrationPropType,
+                    item_ptr,
+                    "Host-bound component \"prefixItems\" entry must be an object schema (boolean schemas are forbidden)",
+                ));
+                continue;
+            }
+            validate_host_bound_closed_schema(
+                item,
+                catalog,
+                root_schema,
+                &item_ptr,
+                errors,
+                false,
+                seen,
+            );
         }
     }
 
@@ -787,7 +890,15 @@ fn validate_host_bound_closed_schema(
                 ));
                 continue;
             }
-            validate_host_bound_closed_schema(b, catalog, &branch_ptr, errors, false, seen);
+            validate_host_bound_closed_schema(
+                b,
+                catalog,
+                root_schema,
+                &branch_ptr,
+                errors,
+                false,
+                seen,
+            );
         }
     }
 }
@@ -837,7 +948,9 @@ fn validate_component_profile_registration(
                     && !is_child_prop
                     && prop_name != "id"
                     && prop_name != "component"
-                    && conjunction_has(frags, |f| is_string_text_prop_schema(f, catalog))
+                    && conjunction_has(frags, |f| {
+                        is_string_text_prop_schema(f, catalog, Some(&comp.schema))
+                    })
             });
             if !valid {
                 errors.push(AdmissionError::new(
@@ -856,6 +969,7 @@ fn validate_component_profile_registration(
         validate_host_bound_closed_schema(
             &comp.schema,
             catalog,
+            &comp.schema,
             &comp_ptr,
             errors,
             true,
@@ -866,9 +980,16 @@ fn validate_component_profile_registration(
         let data_frags = props.get(&hb.data_prop);
         let data_valid = data_frags.is_some_and(|frags| {
             !frags.iter().any(|f| {
-                ref_chain_has_all_of(f, catalog)
-                    || contains_numeric_or_function_schema(f, catalog, &mut BTreeSet::new())
-            }) && conjunction_has(frags, |f| is_exact_data_binding_schema(f, catalog))
+                ref_chain_has_all_of(f, catalog, Some(&comp.schema))
+                    || contains_numeric_or_function_schema(
+                        f,
+                        catalog,
+                        Some(&comp.schema),
+                        &mut BTreeSet::new(),
+                    )
+            }) && conjunction_has(frags, |f| {
+                is_exact_data_binding_schema_with_root(f, catalog, Some(&comp.schema))
+            })
         });
         if !data_valid {
             errors.push(AdmissionError::new(
@@ -896,7 +1017,10 @@ fn validate_component_profile_registration(
                 continue;
             }
             let prop_ptr = join_pointer(&props_ptr, prop_name);
-            if frags.iter().any(|f| is_exact_data_binding_schema(f, catalog)) {
+            if frags
+                .iter()
+                .any(|f| is_exact_data_binding_schema_with_root(f, catalog, Some(&comp.schema)))
+            {
                 errors.push(AdmissionError::new(
                     AdmissionErrorCode::RegistrationDataProp,
                     prop_ptr,
@@ -907,10 +1031,14 @@ fn validate_component_profile_registration(
                 ));
                 continue;
             }
-            if frags
-                .iter()
-                .any(|f| contains_numeric_or_function_schema(f, catalog, &mut BTreeSet::new()))
-            {
+            if frags.iter().any(|f| {
+                contains_numeric_or_function_schema(
+                    f,
+                    catalog,
+                    Some(&comp.schema),
+                    &mut BTreeSet::new(),
+                )
+            }) {
                 errors.push(AdmissionError::new(
                     AdmissionErrorCode::RegistrationNumericProp,
                     prop_ptr,
@@ -921,9 +1049,16 @@ fn validate_component_profile_registration(
                 ));
                 continue;
             }
-            if frags.iter().any(|f| ref_chain_has_all_of(f, catalog))
+            if frags
+                .iter()
+                .any(|f| ref_chain_has_all_of(f, catalog, Some(&comp.schema)))
                 || !conjunction_has(frags, |f| {
-                    is_allowed_auxiliary_prop_for_host_bound(prop_name, f, catalog)
+                    is_allowed_auxiliary_prop_for_host_bound(
+                        prop_name,
+                        f,
+                        catalog,
+                        Some(&comp.schema),
+                    )
                 })
             {
                 errors.push(AdmissionError::new(
@@ -1560,22 +1695,19 @@ pub fn collect_component_text_fields(
     catalog: &Value,
     comp_ptr: &str,
 ) -> Vec<CheckedTextField> {
-    let closed_schema = json!({
-        "allOf": [def.schema],
-        "unevaluatedProperties": false,
-    });
     let extra_keys = if def.checkable {
-        component_checkable_envelope_keys()
+        COMPONENT_CHECKABLE_ENVELOPE_KEYS
     } else {
-        component_base_envelope_keys()
+        COMPONENT_BASE_ENVELOPE_KEYS
     };
     let comp_val = Value::Object(comp.clone());
-    let (_, matches) = validate_value_against_schema_with_text(
+    let (_, matches) = validate_closed_object_schema(
         &comp_val,
-        &closed_schema,
+        &def.schema,
         Some(catalog),
         comp_ptr,
-        Some(&extra_keys),
+        extra_keys,
+        true,
     );
     filter_model_text_fields(comp, def, comp_ptr, &matches)
 }
@@ -1785,6 +1917,7 @@ pub fn admit_model_submission(
         )]);
     }
 
+    let core_registry = build_core_catalog_registry(options.catalogs);
     let mut components = Vec::new();
     let mut resolved_entries: Vec<ResolvedEntry> = Vec::new();
     let mut topology_map: BTreeMap<String, TopologyEntry> = BTreeMap::new();
@@ -1859,7 +1992,7 @@ pub fn admit_model_submission(
             pointer: &ptr,
             collect_text: profile_enabled,
         };
-        let v1_res = validate_v1_component(raw_comp, &v1_opts);
+        let v1_res = validate_v1_component_with_registry(raw_comp, &v1_opts, &core_registry);
 
         let raw_matches = match &v1_res {
             Ok(ok) => ok.text_matches.as_deref().unwrap_or(&[]),

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::binding::{
     SubmitLockTable, SubmitOutcome, is_legacy_bare_path_binding, parse_data_binding,
@@ -18,9 +18,13 @@ use crate::policy::{AdmissionPolicy, ValidationConfig};
 use crate::protocol::{
     A2uiMessage, BARE_MIXIN_KEYS, COMPONENT_BASE_ENVELOPE_KEYS, COMPONENT_CHECKABLE_ENVELOPE_KEYS,
     ComponentInstance, CreateSurfacePayload, ParseMessageOptions, UpdateComponentsPayload,
-    UpdateDataModelPayload, parse_message_with_options, validate_envelope_metadata,
+    UpdateDataModelPayload, parse_message_batch, parse_message_with_options,
+    validate_envelope_metadata,
 };
-use crate::schema::{builtin_common_defs, validate_value_against_schema};
+use crate::schema::{
+    SchemaEvalStringMatch, builtin_common_defs, describe_untrusted_value,
+    validate_closed_object_schema, validate_value_against_schema,
+};
 use crate::topology::{
     INPUT_COMPONENT_TYPES, TopologyEntry, extract_component_children, validate_surface_topology,
 };
@@ -62,8 +66,39 @@ pub struct StoredComponentEntry {
     pub pointer: String,
 }
 
+/// Staged, validated batch state produced by [`SurfaceValidator::prepare_batch`] or
+/// [`SurfaceValidator::prepare_batch_value`].
+///
+/// Commit via [`SurfaceValidator::commit_prepared`], or drop to roll back all staged mutations.
+#[derive(Debug, Clone)]
+pub struct PreparedBatch {
+    surfaces: BTreeMap<String, SurfaceState>,
+    next_rev: u64,
+}
+
+impl PreparedBatch {
+    /// Returns the monotonic revision number that will be assigned if this batch is committed.
+    #[must_use]
+    pub const fn next_rev(&self) -> u64 {
+        self.next_rev
+    }
+
+    /// Returns whether `surface_id` exists in the staged batch state.
+    #[must_use]
+    pub fn has_surface(&self, surface_id: &str) -> bool {
+        self.surfaces.contains_key(surface_id)
+    }
+
+    /// Returns the staged [`SurfaceState`] for `surface_id`, if active.
+    #[must_use]
+    pub fn surface(&self, surface_id: &str) -> Option<&SurfaceState> {
+        self.surfaces.get(surface_id)
+    }
+}
+
 /// Stateful A2UI v1.0 validator + surface store supporting two-stage validation,
-/// single-message strict validation, atomic rollback, `AdmissionPolicy`, and submit sessions.
+/// single-message strict validation, two-phase prepare/commit rollback, `AdmissionPolicy`,
+/// and submit sessions.
 #[derive(Debug, Clone)]
 pub struct SurfaceValidator {
     catalogs: CatalogRegistry,
@@ -111,6 +146,11 @@ impl SurfaceValidator {
     }
 
     #[must_use]
+    pub const fn default_config(&self) -> ValidationConfig {
+        self.default_config
+    }
+
+    #[must_use]
     pub fn catalogs(&self) -> &CatalogRegistry {
         &self.catalogs
     }
@@ -130,26 +170,33 @@ impl SurfaceValidator {
         self.surfaces.contains_key(surface_id)
     }
 
+    /// Returns the sorted component IDs currently committed on `surface_id` (empty if absent).
+    #[must_use]
+    pub fn surface_component_ids(&self, surface_id: &str) -> Vec<String> {
+        self.surfaces
+            .get(surface_id)
+            .map(|s| s.components.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
     #[must_use]
     pub fn last_rev(&self) -> u64 {
         self.last_rev
     }
 
-    /// Validates and atomically applies a batch of A2UI v1.0 wire messages.
+    /// Validates a batch of A2UI v1.0 wire messages against a cloned surface snapshot without
+    /// mutating `self`.
     ///
-    /// - In [`ValidationMode::TwoStage`]: Phase 1 validates every message in `messages`
-    ///   (allowing deferred refs / missing `root`). If `integrity_boundary` is `true`,
-    ///   Phase 2 runs full topology & `AdmissionPolicy` integrity checks on all touched active surfaces.
-    /// - In [`ValidationMode::SingleMessageStrict`]: Phase 2 runs after every single message.
-    ///
-    /// On any error, no committed state is modified (atomic rollback).
-    /// Returns the new monotonic revision number on success.
-    pub fn process_batch(
-        &mut self,
+    /// Pass `call_config: Some(cfg)` to override this validator's default [`ValidationConfig`]
+    /// for this batch only. Commit the returned [`PreparedBatch`] via [`Self::commit_prepared`],
+    /// or drop it to discard all staged mutations cleanly.
+    pub fn prepare_batch(
+        &self,
         messages: &[Value],
         mode: ValidationMode,
         integrity_boundary: bool,
-    ) -> Result<u64, Vec<CoreError>> {
+        call_config: Option<ValidationConfig>,
+    ) -> Result<PreparedBatch, Vec<CoreError>> {
         if let Some(max_msgs) = self.policy.max_messages
             && messages.len() > max_msgs
         {
@@ -163,6 +210,7 @@ impl SurfaceValidator {
             )]);
         }
 
+        let effective_cfg = call_config.unwrap_or(self.default_config);
         let mut working = self.surfaces.clone();
         let mut errors = Vec::new();
         let mut touched_surfaces: BTreeSet<String> = BTreeSet::new();
@@ -187,6 +235,7 @@ impl SurfaceValidator {
                         payload,
                         &format!("{msg_ptr}/createSurface"),
                         next_rev,
+                        effective_cfg,
                         check_per_msg,
                         &mut working,
                         &mut errors,
@@ -197,6 +246,7 @@ impl SurfaceValidator {
                         payload,
                         &format!("{msg_ptr}/updateComponents"),
                         next_rev,
+                        effective_cfg,
                         check_per_msg,
                         &mut working,
                         &mut errors,
@@ -212,17 +262,14 @@ impl SurfaceValidator {
                     );
                 }
                 A2uiMessage::DeleteSurface(payload) => {
-                    if working.remove(&payload.surface_id).is_none() {
-                        // A2UI v1.0 deleteSurface on unknown surface: check lifecycle.
-                        // Upstream validator allows idempotent deleteSurface unless strict session;
-                        // note: excelrs rejects deleting non-existent surface only if missing.
-                    }
+                    let _ = working.remove(&payload.surface_id);
                 }
                 A2uiMessage::CallRendererFunction(payload) => {
                     self.validate_call_renderer_function(
                         &payload.call_function,
                         &format!("{msg_ptr}/callRendererFunction/callFunction"),
                         payload.surface_id.as_deref(),
+                        effective_cfg,
                         &mut errors,
                     );
                 }
@@ -251,7 +298,7 @@ impl SurfaceValidator {
         if mode == ValidationMode::TwoStage && integrity_boundary {
             for sid in &touched_surfaces {
                 if let Some(surface) = working.get(sid) {
-                    let topo_errs = self.run_surface_topology(surface, self.default_config, true);
+                    let topo_errs = self.run_surface_topology(surface, effective_cfg, true);
                     errors.extend(topo_errs);
                 }
             }
@@ -260,9 +307,50 @@ impl SurfaceValidator {
             }
         }
 
-        self.surfaces = working;
-        self.last_rev = next_rev;
-        Ok(next_rev)
+        Ok(PreparedBatch {
+            surfaces: working,
+            next_rev,
+        })
+    }
+
+    /// Parses a raw JSON batch payload (explicitly rejecting `{ "messages": [...] }` wrappers and
+    /// non-arrays) and validates it via [`Self::prepare_batch`] without mutating `self`.
+    pub fn prepare_batch_value(
+        &self,
+        raw: &Value,
+        mode: ValidationMode,
+        integrity_boundary: bool,
+        call_config: Option<ValidationConfig>,
+    ) -> Result<PreparedBatch, Vec<CoreError>> {
+        let messages = parse_message_batch(raw).map_err(|e| vec![e])?;
+        self.prepare_batch(messages, mode, integrity_boundary, call_config)
+    }
+
+    /// Atomically commits a [`PreparedBatch`] produced by [`Self::prepare_batch`] or
+    /// [`Self::prepare_batch_value`], returning the new monotonic revision number.
+    pub fn commit_prepared(&mut self, prepared: PreparedBatch) -> u64 {
+        self.surfaces = prepared.surfaces;
+        self.last_rev = prepared.next_rev;
+        self.last_rev
+    }
+
+    /// Validates and atomically applies a batch of A2UI v1.0 wire messages.
+    ///
+    /// - In [`ValidationMode::TwoStage`]: Phase 1 validates every message in `messages`
+    ///   (allowing deferred refs / missing `root`). If `integrity_boundary` is `true`,
+    ///   Phase 2 runs full topology & `AdmissionPolicy` integrity checks on all touched active surfaces.
+    /// - In [`ValidationMode::SingleMessageStrict`]: Phase 2 runs after every single message.
+    ///
+    /// On any error, no committed state is modified (atomic rollback).
+    /// Returns the new monotonic revision number on success.
+    pub fn process_batch(
+        &mut self,
+        messages: &[Value],
+        mode: ValidationMode,
+        integrity_boundary: bool,
+    ) -> Result<u64, Vec<CoreError>> {
+        let prepared = self.prepare_batch(messages, mode, integrity_boundary, None)?;
+        Ok(self.commit_prepared(prepared))
     }
 
     /// Runs an explicit Stage-2 integrity boundary check over all currently active surfaces.
@@ -451,11 +539,13 @@ impl SurfaceValidator {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_create_surface(
         &self,
         payload: CreateSurfacePayload,
         op_ptr: &str,
         rev: u64,
+        cfg: ValidationConfig,
         check_strict_now: bool,
         working: &mut BTreeMap<String, SurfaceState>,
         errors: &mut Vec<CoreError>,
@@ -479,7 +569,7 @@ impl SurfaceValidator {
             errors.push(
                 CoreError::catalog(
                     join_pointer(op_ptr, "catalogId"),
-                    format!("Catalog '{cat_id}' is not registered"),
+                    format!("Catalog not found: {cat_id}"),
                 )
                 .with_surface_id(&surface_id),
             );
@@ -488,23 +578,12 @@ impl SurfaceValidator {
 
         let mut data_model = DataModel::new();
         if let Some(dm) = payload.data_model {
-            if !self.policy.allow_data_model_prefill && !dm.is_empty() {
+            if !self.policy.allow_data_model_prefill {
                 errors.push(
                     CoreError::policy(
                         ErrorCode::PrefillForbidden,
                         join_pointer(op_ptr, "dataModel"),
                         "Model-supplied createSurface.dataModel prefill is disallowed by AdmissionPolicy",
-                    )
-                    .with_surface_id(&surface_id),
-                );
-                return;
-            }
-            if !self.policy.allow_data_model_prefill && dm.is_empty() {
-                errors.push(
-                    CoreError::policy(
-                        ErrorCode::PrefillForbidden,
-                        join_pointer(op_ptr, "dataModel"),
-                        "createSurface.dataModel is disallowed when allow_data_model_prefill is false",
                     )
                     .with_surface_id(&surface_id),
                 );
@@ -524,15 +603,15 @@ impl SurfaceValidator {
 
         if let Some(raw_components) = payload.components {
             let pre_errs = errors.len();
-            self.stage_components(&raw_components, &mut surface, errors);
+            self.stage_components(&raw_components, cfg, &mut surface, errors);
             if errors.len() > pre_errs {
                 return;
             }
             let topo_cfg = if check_strict_now {
-                self.default_config
+                cfg
             } else {
                 ValidationConfig {
-                    allow_unknown_elements: self.default_config.allow_unknown_elements,
+                    allow_unknown_elements: cfg.allow_unknown_elements,
                     ..ValidationConfig::deferred()
                 }
             };
@@ -546,11 +625,13 @@ impl SurfaceValidator {
         working.insert(surface_id, surface);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_update_components(
         &self,
         payload: UpdateComponentsPayload,
         op_ptr: &str,
         rev: u64,
+        cfg: ValidationConfig,
         check_strict_now: bool,
         working: &mut BTreeMap<String, SurfaceState>,
         errors: &mut Vec<CoreError>,
@@ -571,7 +652,7 @@ impl SurfaceValidator {
         let mut candidate = existing.clone();
         candidate.rev = rev;
         let pre_errs = errors.len();
-        let replaced_ids = self.stage_components(&payload.components, &mut candidate, errors);
+        let replaced_ids = self.stage_components(&payload.components, cfg, &mut candidate, errors);
         if errors.len() > pre_errs {
             return;
         }
@@ -580,10 +661,10 @@ impl SurfaceValidator {
             .reopen_replaced(replaced_ids.iter().map(String::as_str));
 
         let topo_cfg = if check_strict_now {
-            self.default_config
+            cfg
         } else {
             ValidationConfig {
-                allow_unknown_elements: self.default_config.allow_unknown_elements,
+                allow_unknown_elements: cfg.allow_unknown_elements,
                 ..ValidationConfig::deferred()
             }
         };
@@ -640,6 +721,7 @@ impl SurfaceValidator {
     fn stage_components(
         &self,
         raw_components: &[Value],
+        cfg: ValidationConfig,
         surface: &mut SurfaceState,
         errors: &mut Vec<CoreError>,
     ) -> Vec<String> {
@@ -671,7 +753,7 @@ impl SurfaceValidator {
                 raw_comp,
                 &self.catalogs,
                 surface.default_catalog_id.as_deref(),
-                self.default_config,
+                cfg,
                 &self.policy,
                 Some(&surface.surface_id),
                 &comp_ptr,
@@ -732,6 +814,7 @@ impl SurfaceValidator {
         call: &Map<String, Value>,
         pointer: &str,
         surface_id: Option<&str>,
+        cfg: ValidationConfig,
         errors: &mut Vec<CoreError>,
     ) {
         if !call
@@ -749,39 +832,71 @@ impl SurfaceValidator {
             );
             return;
         }
-        validate_v1_function_call(
-            call,
-            pointer,
-            &self.catalogs,
-            None,
-            self.default_config.allow_unknown_elements,
-            CallerRole::Agent,
+        let opts = ValidateFunctionCallOptions {
+            catalogs: &self.catalogs,
+            surface_default_catalog_id: None,
+            allow_unknown_elements: cfg.allow_unknown_elements,
+            caller_role: CallerRole::Agent,
             surface_id,
-            errors,
-        );
+        };
+        validate_v1_function_call(call, pointer, &opts, errors);
     }
 }
 
-/// Validates one A2UI v1.0 component instance strictly against its catalog and `AdmissionPolicy`.
-#[allow(clippy::too_many_arguments)]
-pub fn validate_v1_component(
+/// Options for [`validate_v1_component_with_options`].
+#[derive(Debug, Clone, Copy)]
+pub struct ValidateComponentOptions<'a> {
+    pub catalogs: &'a CatalogRegistry,
+    pub surface_default_catalog_id: Option<&'a str>,
+    pub config: ValidationConfig,
+    pub policy: &'a AdmissionPolicy,
+    pub surface_id: Option<&'a str>,
+    pub pointer: &'a str,
+    pub collect_text: bool,
+}
+
+/// Successful outcome returned by [`validate_v1_component_with_options`].
+#[derive(Debug, Clone)]
+pub struct ValidatedComponentOutcome {
+    pub component: ComponentInstance,
+    pub catalog_id: String,
+    pub def: Option<RegisteredComponent>,
+    pub text_matches: Option<Vec<SchemaEvalStringMatch>>,
+}
+
+/// Failure outcome returned by [`validate_v1_component_with_options`], preserving captured
+/// `text_matches` when `collect_text` was enabled so Host `checkText` / `text_not_string`
+/// diagnostics can run alongside schema errors.
+#[derive(Debug, Clone)]
+pub struct ComponentValidationFailure {
+    pub errors: Vec<CoreError>,
+    pub text_matches: Option<Vec<SchemaEvalStringMatch>>,
+}
+
+/// Validates one A2UI v1.0 component instance strictly against its catalog and `AdmissionPolicy`,
+/// optionally collecting single-pass text matches via [`ValidateComponentOptions::collect_text`].
+pub fn validate_v1_component_with_options(
     raw: &Value,
-    catalogs: &CatalogRegistry,
-    surface_default_catalog_id: Option<&str>,
-    config: ValidationConfig,
-    policy: &AdmissionPolicy,
-    surface_id: Option<&str>,
-    pointer: &str,
-) -> Result<(ComponentInstance, String), Vec<CoreError>> {
+    options: &ValidateComponentOptions<'_>,
+) -> Result<ValidatedComponentOutcome, ComponentValidationFailure> {
+    let pointer = options.pointer;
+    let surface_id = options.surface_id;
+    let config = options.config;
+    let policy = options.policy;
+    let catalogs = options.catalogs;
+
     let Some(map) = raw.as_object() else {
-        return Err(vec![
-            CoreError::validation(
-                ErrorCode::SchemaInvalid,
-                pointer,
-                "Component must be an object",
-            )
-            .with_opt_surface_id(surface_id),
-        ]);
+        return Err(ComponentValidationFailure {
+            errors: vec![
+                CoreError::validation(
+                    ErrorCode::SchemaInvalid,
+                    pointer,
+                    "Component must be an object",
+                )
+                .with_opt_surface_id(surface_id),
+            ],
+            text_matches: None,
+        });
     };
 
     let mut errors = Vec::new();
@@ -851,19 +966,27 @@ pub fn validate_v1_component(
         match override_val.as_str() {
             Some(s) if !s.is_empty() => Some(s),
             _ => {
+                let id_desc = map
+                    .get("id")
+                    .map_or_else(|| "undefined".to_owned(), describe_untrusted_value);
                 errors.push(
                     CoreError::validation(
                         ErrorCode::SchemaInvalid,
                         join_pointer(pointer, "@catalogId"),
-                        "Component '@catalogId' must be a non-empty string",
+                        format!(
+                            "Component {id_desc} has an invalid '@catalogId' (must be a non-empty string)"
+                        ),
                     )
                     .with_opt_surface_id(surface_id),
                 );
-                return Err(errors);
+                return Err(ComponentValidationFailure {
+                    errors,
+                    text_matches: None,
+                });
             }
         }
     } else {
-        surface_default_catalog_id
+        options.surface_default_catalog_id
     };
 
     let Some(cat_id) = target_catalog_id else {
@@ -874,7 +997,10 @@ pub fn validate_v1_component(
             )
             .with_opt_surface_id(surface_id),
         );
-        return Err(errors);
+        return Err(ComponentValidationFailure {
+            errors,
+            text_matches: None,
+        });
     };
 
     let Some(target_catalog) = catalogs.get(cat_id) else {
@@ -885,18 +1011,27 @@ pub fn validate_v1_component(
             )
             .with_opt_surface_id(surface_id),
         );
-        return Err(errors);
+        return Err(ComponentValidationFailure {
+            errors,
+            text_matches: None,
+        });
     };
 
     if !errors.is_empty() {
-        return Err(errors);
+        return Err(ComponentValidationFailure {
+            errors,
+            text_matches: None,
+        });
     }
 
-    let comp = ComponentInstance::from_object(map, pointer)
-        .map_err(|e| vec![e.with_opt_surface_id(surface_id)])?;
+    let comp = ComponentInstance::from_object(map, pointer).map_err(|e| {
+        ComponentValidationFailure {
+            errors: vec![e.with_opt_surface_id(surface_id)],
+            text_matches: None,
+        }
+    })?;
     let comp_type = comp_type.expect("validated above");
 
-    // Policy component allow/deny & media/URL ban check (after verifying known component or upfront).
     let def = target_catalog.components.get(comp_type);
 
     if let Some(meta) = map.get("@metadata") {
@@ -907,6 +1042,14 @@ pub fn validate_v1_component(
             &mut errors,
         );
     }
+
+    let fn_call_opts = ValidateFunctionCallOptions {
+        catalogs,
+        surface_default_catalog_id: options.surface_default_catalog_id,
+        allow_unknown_elements: config.allow_unknown_elements,
+        caller_role: CallerRole::Renderer,
+        surface_id,
+    };
 
     if let Some(a11y) = map.get("@accessibility") {
         let a11y_schema = &builtin_common_defs()["AccessibilityAttributes"];
@@ -920,16 +1063,7 @@ pub fn validate_v1_component(
         ) {
             errors.push(e.with_opt_surface_id(surface_id));
         }
-        validate_nested_calls_and_paths(
-            a11y,
-            &a11y_ptr,
-            catalogs,
-            surface_default_catalog_id,
-            config.allow_unknown_elements,
-            CallerRole::Renderer,
-            surface_id,
-            &mut errors,
-        );
+        validate_nested_calls_and_paths(a11y, &a11y_ptr, &fn_call_opts, &mut errors);
     }
 
     if let Some(checks) = map.get("@checks") {
@@ -957,16 +1091,7 @@ pub fn validate_v1_component(
             ) {
                 errors.push(e.with_opt_surface_id(surface_id));
             }
-            validate_nested_calls_and_paths(
-                checks,
-                &checks_ptr,
-                catalogs,
-                surface_default_catalog_id,
-                config.allow_unknown_elements,
-                CallerRole::Renderer,
-                surface_id,
-                &mut errors,
-            );
+            validate_nested_calls_and_paths(checks, &checks_ptr, &fn_call_opts, &mut errors);
         }
     }
 
@@ -1006,19 +1131,23 @@ pub fn validate_v1_component(
                 validate_nested_calls_and_paths(
                     v,
                     &join_pointer(pointer, k),
-                    catalogs,
-                    surface_default_catalog_id,
-                    config.allow_unknown_elements,
-                    CallerRole::Renderer,
-                    surface_id,
+                    &fn_call_opts,
                     &mut errors,
                 );
             }
         }
         return if errors.is_empty() {
-            Ok((comp, target_catalog.catalog_id.clone()))
+            Ok(ValidatedComponentOutcome {
+                component: comp,
+                catalog_id: target_catalog.catalog_id.clone(),
+                def: None,
+                text_matches: None,
+            })
         } else {
-            Err(errors)
+            Err(ComponentValidationFailure {
+                errors,
+                text_matches: None,
+            })
         };
     };
 
@@ -1079,23 +1208,23 @@ pub fn validate_v1_component(
         );
     }
 
-    // Closed component schema check (unevaluatedProperties: false + envelope keys).
-    let closed_schema = json!({
-        "allOf": [def.schema],
-        "unevaluatedProperties": false
-    });
+    // Zero-clone closed component schema check (unevaluatedProperties: false + envelope keys)
+    // with optional single-pass text capture.
     let extra_keys = if def.checkable {
         COMPONENT_CHECKABLE_ENVELOPE_KEYS
     } else {
         COMPONENT_BASE_ENVELOPE_KEYS
     };
-    for e in validate_value_against_schema(
+    let (schema_errors, captured_matches) = validate_closed_object_schema(
         raw,
-        &closed_schema,
+        &def.schema,
         Some(&target_catalog.definition),
         pointer,
-        Some(extra_keys),
-    ) {
+        extra_keys,
+        options.collect_text,
+    );
+    let text_matches = options.collect_text.then_some(captured_matches);
+    for e in schema_errors {
         errors.push(e.with_opt_surface_id(surface_id));
     }
 
@@ -1107,11 +1236,7 @@ pub fn validate_v1_component(
         validate_nested_calls_and_paths(
             v,
             &join_pointer(pointer, k),
-            catalogs,
-            surface_default_catalog_id,
-            config.allow_unknown_elements,
-            CallerRole::Renderer,
-            surface_id,
+            &fn_call_opts,
             &mut errors,
         );
     }
@@ -1146,10 +1271,43 @@ pub fn validate_v1_component(
     }
 
     if errors.is_empty() {
-        Ok((comp, target_catalog.catalog_id.clone()))
+        Ok(ValidatedComponentOutcome {
+            component: comp,
+            catalog_id: target_catalog.catalog_id.clone(),
+            def: Some(def.clone()),
+            text_matches,
+        })
     } else {
-        Err(errors)
+        Err(ComponentValidationFailure {
+            errors,
+            text_matches,
+        })
     }
+}
+
+/// Validates one A2UI v1.0 component instance strictly against its catalog and `AdmissionPolicy`.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_v1_component(
+    raw: &Value,
+    catalogs: &CatalogRegistry,
+    surface_default_catalog_id: Option<&str>,
+    config: ValidationConfig,
+    policy: &AdmissionPolicy,
+    surface_id: Option<&str>,
+    pointer: &str,
+) -> Result<(ComponentInstance, String), Vec<CoreError>> {
+    let opts = ValidateComponentOptions {
+        catalogs,
+        surface_default_catalog_id,
+        config,
+        policy,
+        surface_id,
+        pointer,
+        collect_text: false,
+    };
+    validate_v1_component_with_options(raw, &opts)
+        .map(|ok| (ok.component, ok.catalog_id))
+        .map_err(|fail| fail.errors)
 }
 
 fn check_component_data_bindings(
@@ -1279,17 +1437,25 @@ pub fn contains_markdown_link_or_url(text: &str) -> bool {
     false
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate_v1_function_call(
+/// Options for [`validate_v1_function_call`].
+#[derive(Debug, Clone, Copy)]
+pub struct ValidateFunctionCallOptions<'a> {
+    pub catalogs: &'a CatalogRegistry,
+    pub surface_default_catalog_id: Option<&'a str>,
+    pub allow_unknown_elements: bool,
+    pub caller_role: CallerRole,
+    pub surface_id: Option<&'a str>,
+}
+
+/// Validates a v1.0 `FunctionCall` object (`{"@call": ..., catalogId?, args?}`) and any nested
+/// function calls or `@path` data bindings inside its `args`.
+pub fn validate_v1_function_call(
     call: &Map<String, Value>,
     pointer: &str,
-    catalogs: &CatalogRegistry,
-    surface_default_catalog_id: Option<&str>,
-    allow_unknown_elements: bool,
-    caller_role: CallerRole,
-    surface_id: Option<&str>,
+    options: &ValidateFunctionCallOptions<'_>,
     errors: &mut Vec<CoreError>,
 ) {
+    let surface_id = options.surface_id;
     for k in call.keys() {
         if k != "@call" && k != "catalogId" && k != "args" {
             errors.push(
@@ -1369,7 +1535,9 @@ fn validate_v1_function_call(
                 CoreError::validation(
                     ErrorCode::SchemaInvalid,
                     join_pointer(pointer, "@call"),
-                    format!("Unknown system function '{raw_name}' (only '@index' is defined in A2UI v1.0)"),
+                    format!(
+                        "Unknown system function '{raw_name}' (only '@index' is defined in A2UI v1.0)"
+                    ),
                 )
                 .with_opt_surface_id(surface_id),
             );
@@ -1380,7 +1548,9 @@ fn validate_v1_function_call(
                 CoreError::validation(
                     ErrorCode::SchemaInvalid,
                     join_pointer(pointer, "catalogId"),
-                    format!("System function '{raw_name}' belongs to no catalog and must not name a catalogId"),
+                    format!(
+                        "System function '{raw_name}' belongs to no catalog and must not name a catalogId"
+                    ),
                 )
                 .with_opt_surface_id(surface_id),
             );
@@ -1394,11 +1564,7 @@ fn validate_v1_function_call(
             validate_nested_calls_and_paths(
                 args_val,
                 &join_pointer(pointer, "args"),
-                catalogs,
-                surface_default_catalog_id,
-                allow_unknown_elements,
-                caller_role,
-                surface_id,
+                options,
                 errors,
             );
         }
@@ -1417,8 +1583,9 @@ fn validate_v1_function_call(
         return;
     }
 
-    let target_cat_id = if let Some(cid_val) = call.get("catalogId") {
-        let Some(cid) = cid_val.as_str() else {
+    let has_explicit_catalog = call.contains_key("catalogId");
+    let target_cat_id = if has_explicit_catalog {
+        let Some(cid) = call.get("catalogId").and_then(Value::as_str) else {
             errors.push(
                 CoreError::validation(
                     ErrorCode::SchemaInvalid,
@@ -1431,28 +1598,35 @@ fn validate_v1_function_call(
         };
         Some(cid)
     } else {
-        surface_default_catalog_id
+        options.surface_default_catalog_id
     };
 
     let Some(cat_id) = target_cat_id.filter(|s| !s.is_empty()) else {
-        errors.push(
-            CoreError::catalog(
-                if call.contains_key("catalogId") {
-                    join_pointer(pointer, "catalogId")
-                } else {
-                    pointer.to_owned()
-                },
-                format!("Function call '{raw_name}' has no resolvable catalogId"),
+        let ptr = if has_explicit_catalog {
+            join_pointer(pointer, "catalogId")
+        } else {
+            pointer.to_owned()
+        };
+        let msg = if has_explicit_catalog {
+            format!(
+                "Catalog not found: {}",
+                describe_untrusted_value(&Value::String(
+                    target_cat_id.unwrap_or("").to_owned()
+                ))
             )
-            .with_opt_surface_id(surface_id),
-        );
+        } else {
+            format!(
+                "Function call '{raw_name}' names no catalogId and surface has no default catalogId"
+            )
+        };
+        errors.push(CoreError::catalog(ptr, msg).with_opt_surface_id(surface_id));
         return;
     };
 
-    let Some(target_catalog): Option<&RegisteredCatalog> = catalogs.get(cat_id) else {
+    let Some(target_catalog): Option<&RegisteredCatalog> = options.catalogs.get(cat_id) else {
         errors.push(
             CoreError::catalog(
-                if call.contains_key("catalogId") {
+                if has_explicit_catalog {
                     join_pointer(pointer, "catalogId")
                 } else {
                     pointer.to_owned()
@@ -1465,25 +1639,29 @@ fn validate_v1_function_call(
     };
 
     if let Some(fn_def) = target_catalog.functions.get(raw_name) {
-        if caller_role == CallerRole::Renderer
+        if options.caller_role == CallerRole::Renderer
             && fn_def.allowed_callers == AllowedCallers::AgentOnly
         {
             errors.push(
                 CoreError::validation(
                     ErrorCode::SchemaInvalid,
                     pointer,
-                    format!("Function '{raw_name}' cannot be called by renderer (allowedCallers is agentOnly)"),
+                    format!(
+                        "Function '{raw_name}' cannot be called by renderer (allowedCallers is agentOnly)"
+                    ),
                 )
                 .with_opt_surface_id(surface_id),
             );
-        } else if caller_role == CallerRole::Agent
+        } else if options.caller_role == CallerRole::Agent
             && fn_def.allowed_callers == AllowedCallers::RendererOnly
         {
             errors.push(
                 CoreError::validation(
                     ErrorCode::SchemaInvalid,
                     pointer,
-                    format!("Function '{raw_name}' cannot be called by agent (allowedCallers is rendererOnly)"),
+                    format!(
+                        "Function '{raw_name}' cannot be called by agent (allowedCallers is rendererOnly)"
+                    ),
                 )
                 .with_opt_surface_id(surface_id),
             );
@@ -1498,7 +1676,7 @@ fn validate_v1_function_call(
         ) {
             errors.push(e.with_opt_surface_id(surface_id));
         }
-    } else if !allow_unknown_elements {
+    } else if !options.allow_unknown_elements {
         errors.push(
             CoreError::validation(
                 ErrorCode::SchemaInvalid,
@@ -1513,42 +1691,19 @@ fn validate_v1_function_call(
     }
 
     if let Some(args_val) = call.get("args").filter(|v| v.is_object()) {
-        validate_nested_calls_and_paths(
-            args_val,
-            &join_pointer(pointer, "args"),
-            catalogs,
-            surface_default_catalog_id,
-            allow_unknown_elements,
-            caller_role,
-            surface_id,
-            errors,
-        );
+        validate_nested_calls_and_paths(args_val, &join_pointer(pointer, "args"), options, errors);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_nested_calls_and_paths(
     value: &Value,
     pointer: &str,
-    catalogs: &CatalogRegistry,
-    surface_default_catalog_id: Option<&str>,
-    allow_unknown_elements: bool,
-    caller_role: CallerRole,
-    surface_id: Option<&str>,
+    options: &ValidateFunctionCallOptions<'_>,
     errors: &mut Vec<CoreError>,
 ) {
     if let Some(arr) = value.as_array() {
         for (i, item) in arr.iter().enumerate() {
-            validate_nested_calls_and_paths(
-                item,
-                &join_index(pointer, i),
-                catalogs,
-                surface_default_catalog_id,
-                allow_unknown_elements,
-                caller_role,
-                surface_id,
-                errors,
-            );
+            validate_nested_calls_and_paths(item, &join_index(pointer, i), options, errors);
         }
         return;
     }
@@ -1557,16 +1712,7 @@ fn validate_nested_calls_and_paths(
     };
 
     if map.contains_key("@call") {
-        validate_v1_function_call(
-            map,
-            pointer,
-            catalogs,
-            surface_default_catalog_id,
-            allow_unknown_elements,
-            caller_role,
-            surface_id,
-            errors,
-        );
+        validate_v1_function_call(map, pointer, options, errors);
         return;
     }
 
@@ -1579,7 +1725,7 @@ fn validate_nested_calls_and_paths(
                         join_pointer(pointer, "@path"),
                         format!("Invalid path syntax: '{raw_path}'"),
                     )
-                    .with_opt_surface_id(surface_id),
+                    .with_opt_surface_id(options.surface_id),
                 );
             } else if let Some(forbidden) = find_forbidden_data_path_segment(raw_path) {
                 errors.push(
@@ -1588,7 +1734,7 @@ fn validate_nested_calls_and_paths(
                         join_pointer(pointer, "@path"),
                         format!("Forbidden path segment '{forbidden}' in path '{raw_path}'"),
                     )
-                    .with_opt_surface_id(surface_id),
+                    .with_opt_surface_id(options.surface_id),
                 );
             }
         }
@@ -1603,25 +1749,18 @@ fn validate_nested_calls_and_paths(
                     join_pointer(pointer, k),
                     format!("Unknown reserved '@' directive key \"{k}\""),
                 )
-                .with_opt_surface_id(surface_id),
+                .with_opt_surface_id(options.surface_id),
             );
             continue;
         }
-        validate_nested_calls_and_paths(
-            child,
-            &join_pointer(pointer, k),
-            catalogs,
-            surface_default_catalog_id,
-            allow_unknown_elements,
-            caller_role,
-            surface_id,
-            errors,
-        );
+        validate_nested_calls_and_paths(child, &join_pointer(pointer, k), options, errors);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -1678,5 +1817,337 @@ mod tests {
             .expect("permissive validator drops theme with zero errors");
         assert_eq!(rev, 1);
         assert!(permissive.has_surface("s1"));
+    }
+
+    fn test_catalogs() -> CatalogRegistry {
+        let mut catalogs = CatalogRegistry::new();
+        catalogs
+            .register_json(&json!({
+                "catalogId": "example.org/test/v1",
+                "protocolVersion": "1.0",
+                "components": {
+                    "Column": {
+                        "type": "object",
+                        "properties": {
+                            "component": { "const": "Column" },
+                            "children": { "$ref": "common_types.json#/$defs/ChildList" }
+                        },
+                        "required": ["component", "children"]
+                    },
+                    "Text": {
+                        "type": "object",
+                        "properties": {
+                            "component": { "const": "Text" },
+                            "text": { "$ref": "common_types.json#/$defs/DynamicString" }
+                        },
+                        "required": ["component", "text"]
+                    }
+                },
+                "functions": {
+                    "fmt": {
+                        "type": "object",
+                        "returnType": "string",
+                        "properties": {
+                            "@call": { "const": "fmt" },
+                            "args": {
+                                "type": "object",
+                                "properties": { "v": { "type": "string" } },
+                                "required": ["v"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "required": ["@call", "args"]
+                    }
+                }
+            }))
+            .expect("catalog registers");
+        catalogs
+    }
+
+    #[test]
+    fn prepared_batch_rollback_vs_commit_and_wrapper_rejection() {
+        let catalogs = test_catalogs();
+        let mut validator = SurfaceValidator::new(
+            catalogs,
+            ValidationConfig::strict(),
+            AdmissionPolicy::a2ui_default(),
+        );
+
+        let wrapped = json!({
+            "messages": [{
+                "version": "1.0",
+                "createSurface": { "surfaceId": "s1", "catalogId": "example.org/test/v1" }
+            }]
+        });
+        let err = validator
+            .prepare_batch_value(&wrapped, ValidationMode::TwoStage, true, None)
+            .unwrap_err();
+        assert_eq!(err[0].code, ErrorCode::SchemaInvalid);
+        assert!(!validator.has_surface("s1"));
+
+        let flat = json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "s1",
+                "catalogId": "example.org/test/v1",
+                "components": [{ "id": "root", "component": "Text", "text": "Hi" }]
+            }
+        }]);
+        let prepared = validator
+            .prepare_batch_value(&flat, ValidationMode::TwoStage, true, None)
+            .expect("prepare succeeds");
+        assert_eq!(prepared.next_rev(), 1);
+        assert!(prepared.has_surface("s1"));
+        // Before commit (and if dropped): validator state unchanged
+        assert!(!validator.has_surface("s1"));
+        assert_eq!(validator.last_rev(), 0);
+        drop(prepared);
+        assert!(!validator.has_surface("s1"));
+        assert_eq!(validator.last_rev(), 0);
+
+        // Prepare and commit
+        let prepared = validator
+            .prepare_batch_value(&flat, ValidationMode::TwoStage, true, None)
+            .expect("prepare succeeds");
+        let rev = validator.commit_prepared(prepared);
+        assert_eq!(rev, 1);
+        assert!(validator.has_surface("s1"));
+        assert_eq!(validator.surface_component_ids("s1"), vec!["root"]);
+    }
+
+    #[test]
+    fn per_call_validation_config_override_is_scoped_to_call() {
+        let catalogs = test_catalogs();
+        let mut validator = SurfaceValidator::new(
+            catalogs,
+            ValidationConfig::strict(),
+            AdmissionPolicy::a2ui_default(),
+        );
+        let orphan_batch = json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "s_orphan",
+                "catalogId": "example.org/test/v1",
+                "components": [
+                    { "id": "root", "component": "Text", "text": "Root" },
+                    { "id": "loose", "component": "Text", "text": "Orphan" }
+                ]
+            }
+        }]);
+
+        // Strict default rejects orphan
+        assert!(
+            validator
+                .prepare_batch_value(&orphan_batch, ValidationMode::TwoStage, true, None)
+                .is_err()
+        );
+
+        // Per-call override allowing orphans succeeds
+        let allow_orphans = ValidationConfig {
+            allow_orphan_components: true,
+            ..ValidationConfig::strict()
+        };
+        let prepared = validator
+            .prepare_batch_value(
+                &orphan_batch,
+                ValidationMode::TwoStage,
+                true,
+                Some(allow_orphans),
+            )
+            .expect("call_config allows orphan for this call");
+        validator.commit_prepared(prepared);
+        assert_eq!(validator.surface_component_ids("s_orphan"), vec!["loose", "root"]);
+
+        // Subsequent call without override still enforces strict default_config
+        let orphan_batch_2 = json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "s_orphan_2",
+                "catalogId": "example.org/test/v1",
+                "components": [
+                    { "id": "root", "component": "Text", "text": "Root" },
+                    { "id": "loose2", "component": "Text", "text": "Orphan" }
+                ]
+            }
+        }]);
+        assert!(
+            validator
+                .prepare_batch_value(&orphan_batch_2, ValidationMode::TwoStage, true, None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn same_batch_forward_refs_and_out_of_order_root() {
+        let catalogs = test_catalogs();
+        let forward_ref_batch = vec![
+            json!({
+                "version": "1.0",
+                "createSurface": {
+                    "surfaceId": "s_fwd",
+                    "catalogId": "example.org/test/v1",
+                    "components": [{ "id": "root", "component": "Column", "children": ["c1"] }]
+                }
+            }),
+            json!({
+                "version": "1.0",
+                "updateComponents": {
+                    "surfaceId": "s_fwd",
+                    "components": [{ "id": "c1", "component": "Text", "text": "Leaf" }]
+                }
+            }),
+        ];
+        let out_of_order_root_batch = vec![
+            json!({
+                "version": "1.0",
+                "createSurface": {
+                    "surfaceId": "s_ooo",
+                    "catalogId": "example.org/test/v1",
+                    "components": [{ "id": "leaf", "component": "Text", "text": "Leaf" }]
+                }
+            }),
+            json!({
+                "version": "1.0",
+                "updateComponents": {
+                    "surfaceId": "s_ooo",
+                    "components": [{ "id": "root", "component": "Column", "children": ["leaf"] }]
+                }
+            }),
+        ];
+
+        let mut two_stage = SurfaceValidator::new(
+            catalogs.clone(),
+            ValidationConfig::strict(),
+            AdmissionPolicy::a2ui_default(),
+        );
+        two_stage
+            .process_batch(&forward_ref_batch, ValidationMode::TwoStage, true)
+            .expect("TwoStage accepts same-batch forward ref");
+        two_stage
+            .process_batch(&out_of_order_root_batch, ValidationMode::TwoStage, true)
+            .expect("TwoStage accepts out-of-order root");
+
+        let mut strict_msg = SurfaceValidator::new(
+            catalogs,
+            ValidationConfig::strict(),
+            AdmissionPolicy::a2ui_default(),
+        );
+        assert_eq!(
+            strict_msg
+                .process_batch(&forward_ref_batch, ValidationMode::SingleMessageStrict, true)
+                .unwrap_err()[0]
+                .code,
+            ErrorCode::DanglingReference
+        );
+        assert_eq!(
+            strict_msg
+                .process_batch(
+                    &out_of_order_root_batch,
+                    ValidationMode::SingleMessageStrict,
+                    true
+                )
+                .unwrap_err()[0]
+                .code,
+            ErrorCode::MissingRoot
+        );
+    }
+
+    #[test]
+    fn validate_v1_component_with_options_captures_text_on_ok_and_err() {
+        use crate::schema::StringMatchKind;
+
+        let catalogs = test_catalogs();
+        let policy = AdmissionPolicy::a2ui_default();
+        let opts = ValidateComponentOptions {
+            catalogs: &catalogs,
+            surface_default_catalog_id: Some("example.org/test/v1"),
+            config: ValidationConfig::strict(),
+            policy: &policy,
+            surface_id: Some("s1"),
+            pointer: "/components/0",
+            collect_text: true,
+        };
+
+        let ok = validate_v1_component_with_options(
+            &json!({"id": "t1", "component": "Text", "text": "Hello"}),
+            &opts,
+        )
+        .expect("valid component");
+        let matches = ok.text_matches.expect("text_matches populated on Ok");
+        assert!(matches.iter().any(|m| {
+            m.pointer == "/components/0/text" && m.kind == StringMatchKind::String
+        }));
+
+        let fail = validate_v1_component_with_options(
+            &json!({"id": "t1", "component": "Text", "text": 42}),
+            &opts,
+        )
+        .expect_err("invalid DynamicString fails");
+        let fail_matches = fail.text_matches.expect("text_matches preserved on Err");
+        assert!(fail_matches.iter().any(|m| {
+            m.pointer == "/components/0/text" && m.kind == StringMatchKind::NonStringText
+        }));
+    }
+
+    #[test]
+    fn validate_v1_function_call_catalog_id_and_default_caller_diagnostics() {
+        let catalogs = test_catalogs();
+
+        // Explicit empty catalogId -> "Catalog not found: \"\""
+        let mut errs = Vec::new();
+        let empty_cat_call = json!({"@call": "fmt", "catalogId": "", "args": {"v": "x"}});
+        validate_v1_function_call(
+            empty_cat_call.as_object().unwrap(),
+            "/0",
+            &ValidateFunctionCallOptions {
+                catalogs: &catalogs,
+                surface_default_catalog_id: Some("example.org/test/v1"),
+                allow_unknown_elements: false,
+                caller_role: CallerRole::Renderer,
+                surface_id: Some("s1"),
+            },
+            &mut errs,
+        );
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, ErrorCode::CatalogNotInstalled);
+        assert_eq!(errs[0].message, "Catalog not found: \"\"");
+
+        // Omitted catalogId on surface with no default -> "... has no default catalogId"
+        let mut errs = Vec::new();
+        let no_default_call = json!({"@call": "fmt", "args": {"v": "x"}});
+        validate_v1_function_call(
+            no_default_call.as_object().unwrap(),
+            "/0",
+            &ValidateFunctionCallOptions {
+                catalogs: &catalogs,
+                surface_default_catalog_id: None,
+                allow_unknown_elements: false,
+                caller_role: CallerRole::Renderer,
+                surface_id: Some("s1"),
+            },
+            &mut errs,
+        );
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, ErrorCode::CatalogNotInstalled);
+        assert!(errs[0].message.contains("has no default catalogId"));
+
+        // Omitted allowedCallers defaults to RendererOnly -> Agent caller rejected!
+        let mut errs = Vec::new();
+        let agent_call =
+            json!({"@call": "fmt", "catalogId": "example.org/test/v1", "args": {"v": "x"}});
+        validate_v1_function_call(
+            agent_call.as_object().unwrap(),
+            "/0",
+            &ValidateFunctionCallOptions {
+                catalogs: &catalogs,
+                surface_default_catalog_id: None,
+                allow_unknown_elements: false,
+                caller_role: CallerRole::Agent,
+                surface_id: Some("s1"),
+            },
+            &mut errs,
+        );
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].message.contains("rendererOnly"));
     }
 }

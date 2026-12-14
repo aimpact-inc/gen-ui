@@ -10,6 +10,7 @@ use crate::pointer::{
     MAX_GLOBAL_DEPTH, find_forbidden_data_path_segment, is_strict_json_pointer, join_pointer,
     validate_json_depth,
 };
+use crate::schema::describe_untrusted_value;
 
 /// Pinned A2UI protocol version string.
 pub const PROTOCOL_VERSION: &str = "1.0";
@@ -349,6 +350,29 @@ pub fn validate_envelope_metadata(
     }
 }
 
+/// Extracts a flat array of A2UI v1.0 wire messages from a raw JSON payload, explicitly
+/// rejecting wrapped `{ "messages": [...] }` containers and non-array inputs.
+pub fn parse_message_batch(raw: &Value) -> Result<&[Value], CoreError> {
+    if let Some(arr) = raw.as_array() {
+        return Ok(arr.as_slice());
+    }
+    if raw
+        .as_object()
+        .is_some_and(|map| map.contains_key("messages"))
+    {
+        return Err(CoreError::validation(
+            ErrorCode::SchemaInvalid,
+            "",
+            "Wrapped {\"messages\": [...]} envelopes are not supported in strict A2UI v1.0; expected a flat array of A2UI v1.0 messages",
+        ));
+    }
+    Err(CoreError::validation(
+        ErrorCode::SchemaInvalid,
+        "",
+        "Expected a flat array of A2UI v1.0 messages",
+    ))
+}
+
 /// Parses and validates the wire envelope of one A2UI v1.0 message using strict defaults
 /// ([`ParseMessageOptions::strict`], which rejects legacy `createSurface.theme`).
 pub fn parse_message(value: &Value, pointer: &str) -> Result<A2uiMessage, Vec<CoreError>> {
@@ -378,27 +402,42 @@ pub fn parse_message_with_options(
             return Err(vec![CoreError::validation(
                 ErrorCode::SchemaInvalid,
                 join_pointer(pointer, "version"),
-                "Missing required field \"version\"",
+                "Missing required version field",
             )]);
         }
         Some(Value::String(v)) if v == PROTOCOL_VERSION => {}
+        Some(Value::String(v)) => {
+            return Err(vec![CoreError::validation(
+                ErrorCode::SchemaInvalid,
+                join_pointer(pointer, "version"),
+                format!("Unsupported protocol version '{v}' (expected \"1.0\")"),
+            )]);
+        }
         Some(other) => {
             return Err(vec![CoreError::validation(
                 ErrorCode::SchemaInvalid,
                 join_pointer(pointer, "version"),
-                format!("Unsupported protocol version {other} (expected \"1.0\")"),
+                format!(
+                    "Unsupported protocol version {} (expected \"1.0\")",
+                    describe_untrusted_value(other)
+                ),
             )]);
         }
     }
 
     let op_keys: Vec<&String> = map.keys().filter(|k| k.as_str() != "version").collect();
     if op_keys.len() != 1 {
+        let msg = if op_keys.len() > 1 {
+            format!(
+                "Message contains multiple conflicting update actions: must contain exactly one v1.0 operation key, got {op_keys:?}"
+            )
+        } else {
+            "Message envelope must contain exactly one v1.0 operation key, got []".to_owned()
+        };
         return Err(vec![CoreError::validation(
             ErrorCode::SchemaInvalid,
             pointer,
-            format!(
-                "Message envelope must contain exactly one v1.0 operation key, got {op_keys:?}"
-            ),
+            msg,
         )]);
     }
 
@@ -428,7 +467,7 @@ pub fn parse_message_with_options(
         other => Err(vec![CoreError::validation(
             ErrorCode::SchemaInvalid,
             pointer,
-            format!("Unknown A2UI v1.0 operation \"{other}\""),
+            format!("action '{other}' is not supported in protocol version 1.0"),
         )]),
     }
 }
@@ -447,6 +486,33 @@ fn check_allowed_keys(
                 join_pointer(op_ptr, key),
                 format!("Unexpected property \"{key}\" on {op_name}"),
             ));
+        }
+    }
+}
+
+fn parse_required_surface_id(
+    map: &Map<String, Value>,
+    op_name: &str,
+    op_ptr: &str,
+    errors: &mut Vec<CoreError>,
+) -> Option<String> {
+    match map.get("surfaceId") {
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(Value::String(_)) => {
+            errors.push(CoreError::validation(
+                ErrorCode::SchemaInvalid,
+                join_pointer(op_ptr, "surfaceId"),
+                format!("{op_name}.surfaceId must be a non-empty string"),
+            ));
+            None
+        }
+        _ => {
+            errors.push(CoreError::validation(
+                ErrorCode::SchemaInvalid,
+                join_pointer(op_ptr, "surfaceId"),
+                format!("{op_name}.surfaceId must be a string (non-empty)"),
+            ));
+            None
         }
     }
 }
@@ -471,16 +537,9 @@ fn parse_create_surface(
     };
     check_allowed_keys(map, allowed, "createSurface", op_ptr, &mut errors);
 
-    let surface_id = match map.get("surfaceId").and_then(Value::as_str) {
-        Some(s) if !s.is_empty() => s.to_owned(),
-        _ => {
-            errors.push(CoreError::validation(
-                ErrorCode::SchemaInvalid,
-                join_pointer(op_ptr, "surfaceId"),
-                "createSurface.surfaceId must be a non-empty string",
-            ));
-            return Err(errors);
-        }
+    let Some(surface_id) = parse_required_surface_id(map, "createSurface", op_ptr, &mut errors)
+    else {
+        return Err(errors);
     };
 
     let catalog_id = match map.get("catalogId") {
@@ -593,16 +652,10 @@ fn parse_update_components(
         &mut errors,
     );
 
-    let surface_id = match map.get("surfaceId").and_then(Value::as_str) {
-        Some(s) if !s.is_empty() => s.to_owned(),
-        _ => {
-            errors.push(CoreError::validation(
-                ErrorCode::SchemaInvalid,
-                join_pointer(op_ptr, "surfaceId"),
-                "updateComponents.surfaceId must be a non-empty string",
-            ));
-            return Err(errors);
-        }
+    let Some(surface_id) =
+        parse_required_surface_id(map, "updateComponents", op_ptr, &mut errors)
+    else {
+        return Err(errors);
     };
 
     let components = match map.get("components") {
@@ -650,16 +703,9 @@ fn parse_update_data_model(
         &mut errors,
     );
 
-    let surface_id = match map.get("surfaceId").and_then(Value::as_str) {
-        Some(s) if !s.is_empty() => s.to_owned(),
-        _ => {
-            errors.push(CoreError::validation(
-                ErrorCode::SchemaInvalid,
-                join_pointer(op_ptr, "surfaceId"),
-                "updateDataModel.surfaceId must be a non-empty string",
-            ));
-            return Err(errors);
-        }
+    let Some(surface_id) = parse_required_surface_id(map, "updateDataModel", op_ptr, &mut errors)
+    else {
+        return Err(errors);
     };
 
     let value = match map.get("value") {
@@ -706,7 +752,7 @@ fn parse_update_data_model(
                 CoreError::validation(
                     ErrorCode::InvalidPointer,
                     join_pointer(op_ptr, "path"),
-                    format!("Invalid path syntax: {other}"),
+                    format!("Invalid path syntax: {}", describe_untrusted_value(other)),
                 )
                 .with_surface_id(&surface_id),
             );
@@ -745,16 +791,9 @@ fn parse_delete_surface(
         &mut errors,
     );
 
-    let surface_id = match map.get("surfaceId").and_then(Value::as_str) {
-        Some(s) if !s.is_empty() => s.to_owned(),
-        _ => {
-            errors.push(CoreError::validation(
-                ErrorCode::SchemaInvalid,
-                join_pointer(op_ptr, "surfaceId"),
-                "deleteSurface.surfaceId must be a non-empty string",
-            ));
-            return Err(errors);
-        }
+    let Some(surface_id) = parse_required_surface_id(map, "deleteSurface", op_ptr, &mut errors)
+    else {
+        return Err(errors);
     };
 
     if !errors.is_empty() {
@@ -896,5 +935,55 @@ mod tests {
         assert_eq!(err.len(), 1);
         assert_eq!(err[0].code, ErrorCode::SchemaInvalid);
         assert_eq!(err[0].pointer, "/createSurface/bogusField");
+    }
+
+    #[test]
+    fn wire_envelope_diagnostics_and_batch_parser() {
+        let missing_ver = json!({ "createSurface": { "surfaceId": "s1" } });
+        let errs = parse_message(&missing_ver, "/0").unwrap_err();
+        assert!(errs[0].message.contains("Missing required version field"));
+
+        let bad_ver = json!({ "version": "v99.0", "createSurface": { "surfaceId": "s1" } });
+        let errs = parse_message(&bad_ver, "/0").unwrap_err();
+        assert!(
+            errs[0]
+                .message
+                .contains("Unsupported protocol version 'v99.0'")
+        );
+
+        let multi_op = json!({
+            "version": "1.0",
+            "createSurface": { "surfaceId": "s1" },
+            "deleteSurface": { "surfaceId": "s1" }
+        });
+        let errs = parse_message(&multi_op, "/0").unwrap_err();
+        assert!(
+            errs[0]
+                .message
+                .contains("Message contains multiple conflicting update actions")
+        );
+
+        let v08_op = json!({ "version": "1.0", "beginRendering": { "surfaceId": "s1" } });
+        let errs = parse_message(&v08_op, "/0").unwrap_err();
+        assert!(
+            errs[0]
+                .message
+                .contains("action 'beginRendering' is not supported in protocol version 1.0")
+        );
+
+        let non_str_sid = json!({ "version": "1.0", "createSurface": { "surfaceId": 12345 } });
+        let errs = parse_message(&non_str_sid, "/0").unwrap_err();
+        assert!(errs[0].message.contains("surfaceId must be a string"));
+
+        let wrapped = json!({ "messages": [] });
+        let err = parse_message_batch(&wrapped).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SchemaInvalid);
+        assert!(err.message.contains("messages"));
+
+        let non_array = json!("not-an-array");
+        assert!(parse_message_batch(&non_array).is_err());
+
+        let flat = json!([{"version": "1.0"}]);
+        assert_eq!(parse_message_batch(&flat).unwrap().len(), 1);
     }
 }

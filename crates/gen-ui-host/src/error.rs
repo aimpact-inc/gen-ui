@@ -114,6 +114,15 @@ impl AdmissionErrorCode {
             Self::BindingUnavailable => "binding_unavailable",
         }
     }
+
+    /// Projects a `gen-ui-core` [`gen_ui_core::ErrorCode`] onto the closed Host admission code set.
+    #[must_use]
+    pub const fn from_core(code: gen_ui_core::ErrorCode) -> Self {
+        match code {
+            gen_ui_core::ErrorCode::CatalogNotInstalled => Self::CatalogNotInstalled,
+            _ => Self::SchemaInvalid,
+        }
+    }
 }
 
 /// High-level A2UI v1.0 error category emitted by message validation.
@@ -123,6 +132,23 @@ pub enum A2uiErrorCategory {
     RecursionError,
     IntegrityError,
     CatalogError,
+}
+
+impl A2uiErrorCategory {
+    /// Projects a `gen-ui-core` [`gen_ui_core::ErrorCategory`] onto [`A2uiErrorCategory`],
+    /// preserving `ValidationError`, `RecursionError`, `IntegrityError`, and `CatalogError`.
+    #[must_use]
+    pub const fn from_core(category: gen_ui_core::ErrorCategory) -> Self {
+        match category {
+            gen_ui_core::ErrorCategory::ValidationError
+            | gen_ui_core::ErrorCategory::PolicyError
+            | gen_ui_core::ErrorCategory::DataError
+            | gen_ui_core::ErrorCategory::ExpressionError => Self::ValidationError,
+            gen_ui_core::ErrorCategory::RecursionError => Self::RecursionError,
+            gen_ui_core::ErrorCategory::IntegrityError => Self::IntegrityError,
+            gen_ui_core::ErrorCategory::CatalogError => Self::CatalogError,
+        }
+    }
 }
 
 /// Structured admission error carrying a closed code and RFC 6901 JSON Pointer.
@@ -144,6 +170,16 @@ impl AdmissionError {
             code,
             pointer: pointer.into(),
             message: message.into(),
+        }
+    }
+
+    /// Converts a [`gen_ui_core::CoreError`] into a Host [`AdmissionError`].
+    #[must_use]
+    pub fn from_core(err: gen_ui_core::CoreError) -> Self {
+        Self {
+            code: AdmissionErrorCode::from_core(err.code),
+            pointer: err.pointer,
+            message: err.message,
         }
     }
 }
@@ -198,6 +234,19 @@ impl A2uiMessageValidationError {
         message: impl Into<String>,
     ) -> Self {
         Self::new(A2uiErrorCategory::ValidationError, code, pointer, message)
+    }
+
+    /// Converts a [`gen_ui_core::CoreError`] into a Host [`A2uiMessageValidationError`],
+    /// preserving category, pointer, message, and optional `surface_id`.
+    #[must_use]
+    pub fn from_core(err: gen_ui_core::CoreError) -> Self {
+        Self {
+            category: A2uiErrorCategory::from_core(err.category),
+            code: AdmissionErrorCode::from_core(err.code),
+            pointer: err.pointer,
+            message: err.message,
+            surface_id: err.surface_id,
+        }
     }
 
     #[must_use]

@@ -3133,6 +3133,334 @@ export async function runAdmissionSuite(
     }
   });
 
+  await runCase("unified_core_host_parity_draft2020_and_two_stage", () => {
+    const catId = "test/unified-parity/v1";
+    const reg = registerCatalog({
+      catalogId: catId,
+      protocolVersion: "1.0",
+      components: {
+        Box: {
+          type: "object",
+          $defs: {
+            LocalChild: { $ref: "common_types.json#/$defs/Child" },
+            LocalTitle: { type: "string", minLength: 2 },
+          },
+          properties: {
+            component: { const: "Box" },
+            child: { $ref: "#/$defs/LocalChild" },
+            title: { $ref: "#/$defs/LocalTitle" },
+            depObj: {
+              type: "object",
+              properties: { card: { type: "string" }, billing: { type: "string" } },
+              dependentRequired: { card: ["billing"] },
+              additionalProperties: false,
+            },
+            tuple: {
+              type: "array",
+              prefixItems: [{ type: "string" }, { type: "integer" }],
+              items: { type: "boolean" },
+            },
+            zeroToTwo: {
+              type: "array",
+              items: { type: "integer" },
+              contains: { type: "integer", minimum: 10 },
+              minContains: 0,
+              maxContains: 2,
+            },
+            even: { type: "number", multipleOf: 2 },
+            link: { type: "string", format: "uri" },
+            clock: { type: "string", format: "time" },
+            openInner: {
+              allOf: [
+                {
+                  type: "object",
+                  properties: { a: { type: "string" } },
+                  unevaluatedProperties: true,
+                },
+              ],
+              unevaluatedProperties: false,
+            },
+          },
+          required: ["component"],
+        },
+        Leaf: {
+          type: "object",
+          properties: { component: { const: "Leaf" } },
+          required: ["component"],
+        },
+      },
+    });
+    assert(reg.ok, `unified parity catalog must register: ${JSON.stringify(reg)}`);
+    const cats = new Map([[catId, reg.catalog]]);
+
+    // Same-batch forward reference + out-of-order root + Draft 2020-12 keywords.
+    const fwdOk = validateA2uiMessages(
+      [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "s_fwd",
+            catalogId: catId,
+            components: [
+              {
+                id: "root",
+                component: "Box",
+                child: "c1",
+                title: "ok",
+                depObj: { card: "4242", billing: "123 St" },
+                tuple: ["a", 1, true],
+                zeroToTwo: [],
+                even: 2 ** 127,
+                link: "https://[v1.a+b]/",
+                openInner: { a: "x", extra: 1 },
+              },
+            ],
+          },
+        },
+        {
+          version: "1.0",
+          updateComponents: {
+            surfaceId: "s_fwd",
+            components: [{ id: "c1", component: "Leaf" }],
+          },
+        },
+      ],
+      cats,
+    );
+    assert(fwdOk.ok, `same-batch forward ref & Draft 2020-12 valid payload failed: ${JSON.stringify(fwdOk)}`);
+
+    const oooOk = validateA2uiMessages(
+      [
+        {
+          version: "1.0",
+          createSurface: {
+            surfaceId: "s_ooo",
+            catalogId: catId,
+            components: [{ id: "leaf", component: "Leaf" }],
+          },
+        },
+        {
+          version: "1.0",
+          updateComponents: {
+            surfaceId: "s_ooo",
+            components: [{ id: "root", component: "Box", child: "leaf" }],
+          },
+        },
+      ],
+      cats,
+    );
+    assert(oooOk.ok, `same-batch out-of-order root failed: ${JSON.stringify(oooOk)}`);
+
+    // Rejections: dependentRequired, items offset, maxContains, invalid IPv6, UTF-8 time, dangling ref at boundary.
+    const badCases: readonly [string, readonly Record<string, unknown>[]][] = [
+      [
+        "depReq",
+        [
+          {
+            version: "1.0",
+            createSurface: {
+              surfaceId: "s1",
+              catalogId: catId,
+              components: [{ id: "root", component: "Box", depObj: { card: "4242" } }],
+            },
+          },
+        ],
+      ],
+      [
+        "items_offset",
+        [
+          {
+            version: "1.0",
+            createSurface: {
+              surfaceId: "s2",
+              catalogId: catId,
+              components: [{ id: "root", component: "Box", tuple: ["a", 1, "not-bool"] }],
+            },
+          },
+        ],
+      ],
+      [
+        "maxContains",
+        [
+          {
+            version: "1.0",
+            createSurface: {
+              surfaceId: "s3",
+              catalogId: catId,
+              components: [{ id: "root", component: "Box", zeroToTwo: [10, 20, 30] }],
+            },
+          },
+        ],
+      ],
+      [
+        "bad_ipv6_double_colon",
+        [
+          {
+            version: "1.0",
+            createSurface: {
+              surfaceId: "s4",
+              catalogId: catId,
+              components: [{ id: "root", component: "Box", link: "https://[::1::2]/" }],
+            },
+          },
+        ],
+      ],
+      [
+        "utf8_time",
+        [
+          {
+            version: "1.0",
+            createSurface: {
+              surfaceId: "s5",
+              catalogId: catId,
+              components: [{ id: "root", component: "Box", clock: "12:34:€" }],
+            },
+          },
+        ],
+      ],
+      [
+        "dangling_at_boundary",
+        [
+          {
+            version: "1.0",
+            createSurface: {
+              surfaceId: "s6",
+              catalogId: catId,
+              components: [{ id: "root", component: "Box", child: "missing" }],
+            },
+          },
+        ],
+      ],
+    ];
+    for (const [label, msgs] of badCases) {
+      const res = validateA2uiMessages(msgs, cats);
+      assert(!res.ok, `expected rejection for ${label}`);
+      parityLog.push(`unified:${label}=>${res.errors[0]!.code}@${res.errors[0]!.pointer}`);
+    }
+
+    // Direct schema evaluation: exact fractional multipleOf (0.3 % 0.1 == 0, 0.3 % 0.2 != 0).
+    assert(
+      validateValueAgainstSchema(0.3, { type: "number", multipleOf: 0.1 }).length === 0,
+      "0.3 must satisfy multipleOf 0.1",
+    );
+    assert(
+      validateValueAgainstSchema(0.3, { type: "number", multipleOf: 0.2 }).length > 0,
+      "0.3 must fail multipleOf 0.2",
+    );
+
+    // Host-bound registration must reject prefixItems smuggling (DataBinding/object),
+    // visibleWhen.in prefixItems, and component-local $defs allOf aliases.
+    const hbMeta = {
+      extensions: {
+        com_aimpact_genui: {
+          hostBound: true,
+          dataProp: "snapshot",
+          evidence: ["/val"],
+          citable: true,
+        },
+      },
+    };
+    const hbSmuggleBinding = registerCatalog({
+      catalogId: "test/hb-prefix-binding-js/v1",
+      protocolVersion: "1.0",
+      components: {
+        Metric: {
+          type: "object",
+          metadata: hbMeta,
+          properties: {
+            component: { const: "Metric" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            tags: {
+              type: "array",
+              prefixItems: [{ $ref: "common_types.json#/$defs/DataBinding" }],
+              items: { type: "string" },
+            },
+          },
+          required: ["component", "snapshot"],
+          additionalProperties: false,
+        },
+      },
+    });
+    assertHasErrorCode(hbSmuggleBinding, "registration_prop_type", "unified:hb_prefix_binding", parityLog, "/components/Metric/properties/tags");
+
+    const hbSmuggleObj = registerCatalog({
+      catalogId: "test/hb-prefix-obj-js/v1",
+      protocolVersion: "1.0",
+      components: {
+        Metric: {
+          type: "object",
+          metadata: hbMeta,
+          properties: {
+            component: { const: "Metric" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            tags: {
+              type: "array",
+              prefixItems: [{ type: "object", additionalProperties: false }],
+              items: { type: "string" },
+            },
+          },
+          required: ["component", "snapshot"],
+          additionalProperties: false,
+        },
+      },
+    });
+    assertHasErrorCode(hbSmuggleObj, "registration_prop_type", "unified:hb_prefix_obj", parityLog, "/components/Metric/properties/tags");
+
+    const hbVwPrefix = registerCatalog({
+      catalogId: "test/hb-vw-prefix-js/v1",
+      protocolVersion: "1.0",
+      components: {
+        Metric: {
+          type: "object",
+          metadata: hbMeta,
+          properties: {
+            component: { const: "Metric" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            visibleWhen: {
+              type: "object",
+              properties: {
+                filter: { type: "string" },
+                in: {
+                  type: "array",
+                  prefixItems: [{ type: "object", additionalProperties: false }],
+                  items: { type: "string" },
+                  minItems: 1,
+                },
+              },
+              required: ["filter", "in"],
+              additionalProperties: false,
+            },
+          },
+          required: ["component", "snapshot"],
+          additionalProperties: false,
+        },
+      },
+    });
+    assertHasErrorCode(hbVwPrefix, "registration_prop_type", "unified:hb_vw_prefix", parityLog, "/components/Metric/properties/visibleWhen");
+
+    const hbLocalAllOf = registerCatalog({
+      catalogId: "test/hb-local-allof-js/v1",
+      protocolVersion: "1.0",
+      components: {
+        Metric: {
+          type: "object",
+          $defs: { LocalAllOfStr: { allOf: [{ type: "string" }] } },
+          metadata: hbMeta,
+          properties: {
+            component: { const: "Metric" },
+            snapshot: { $ref: "common_types.json#/$defs/DataBinding" },
+            label: { $ref: "#/$defs/LocalAllOfStr" },
+          },
+          required: ["component", "snapshot"],
+          additionalProperties: false,
+        },
+      },
+    });
+    assertHasErrorCode(hbLocalAllOf, "registration_prop_type", "unified:hb_local_allof", parityLog, "/components/Metric/properties/label");
+
+    parityLog.push("unified:parity=>ok");
+  });
+
   const passed = results.filter((r) => r.passed).length;
   const failed = results.length - passed;
   return {

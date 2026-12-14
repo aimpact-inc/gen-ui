@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::catalog::{ComponentChildRefs, RegisteredComponent};
 use crate::error::{CoreError, ErrorCode};
@@ -40,10 +40,42 @@ pub struct TopologyEntry<'a> {
     pub catalog_doc: Option<&'a Value>,
 }
 
-/// Extracts every child component reference declared by `comp` according to `child_refs`.
+impl<'a> TopologyEntry<'a> {
+    /// Projects this entry into a zero-copy [`TopologyNode`].
+    #[must_use]
+    pub fn as_node(&'a self) -> TopologyNode<'a> {
+        TopologyNode {
+            comp: &self.comp.raw,
+            pointer: &self.pointer,
+            child_refs: self.def.map(|d| &d.child_refs),
+            allowed_parents: self.def.and_then(|d| d.allowed_parents.as_deref()),
+            allowed_children: self.def.and_then(|d| d.allowed_children.as_deref()),
+            def: self.def,
+            catalog_doc: self.catalog_doc,
+        }
+    }
+}
+
+/// Zero-copy borrowed view of one component in a surface topology graph.
+///
+/// Enables both `gen-ui-core` (via [`TopologyEntry::as_node`]) and downstream callers storing raw
+/// JSON object maps (e.g. `gen-ui-host`) to share one graph walker with zero cloning.
+#[derive(Debug, Clone, Copy)]
+pub struct TopologyNode<'a> {
+    pub comp: &'a Map<String, Value>,
+    pub pointer: &'a str,
+    pub child_refs: Option<&'a ComponentChildRefs>,
+    pub allowed_parents: Option<&'a [String]>,
+    pub allowed_children: Option<&'a [String]>,
+    pub def: Option<&'a RegisteredComponent>,
+    pub catalog_doc: Option<&'a Value>,
+}
+
+/// Extracts every child component reference declared by a raw component JSON object map
+/// according to `child_refs`.
 #[must_use]
-pub fn extract_component_children(
-    comp: &ComponentInstance,
+pub fn extract_component_children_from_map(
+    comp: &Map<String, Value>,
     child_refs: &ComponentChildRefs,
     comp_pointer: &str,
 ) -> Vec<ExtractedChildRef> {
@@ -147,6 +179,88 @@ pub fn extract_component_children(
     refs
 }
 
+/// Extracts every child component reference declared by `comp` according to `child_refs`.
+#[must_use]
+pub fn extract_component_children(
+    comp: &ComponentInstance,
+    child_refs: &ComponentChildRefs,
+    comp_pointer: &str,
+) -> Vec<ExtractedChildRef> {
+    extract_component_children_from_map(&comp.raw, child_refs, comp_pointer)
+}
+
+/// Collects all component IDs reachable from `start_id` via schema-declared child references,
+/// optionally excluding top-level field names listed in `exclude_fields`.
+#[must_use]
+pub fn collect_reachable_component_ids(
+    entries_by_id: &BTreeMap<String, TopologyNode<'_>>,
+    start_id: &str,
+    exclude_fields: Option<&BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let mut reachable = BTreeSet::new();
+    let mut stack = if entries_by_id.contains_key(start_id) {
+        vec![start_id.to_owned()]
+    } else {
+        Vec::new()
+    };
+    while let Some(id) = stack.pop() {
+        if !reachable.insert(id.clone()) {
+            continue;
+        }
+        let Some(node) = entries_by_id.get(&id) else {
+            continue;
+        };
+        let Some(child_refs) = node.child_refs else {
+            continue;
+        };
+        for r in extract_component_children_from_map(node.comp, child_refs, node.pointer) {
+            if let Some(excl) = exclude_fields {
+                let top_field = r.field_path.split(['[', '.']).next().unwrap_or("");
+                if excl.contains(top_field) {
+                    continue;
+                }
+            }
+            stack.push(r.child_id);
+        }
+    }
+    reachable
+}
+
+/// Collects all component IDs reachable from any `ChildList` template in the surface.
+#[must_use]
+pub fn collect_template_reachable_ids(
+    entries_by_id: &BTreeMap<String, TopologyNode<'_>>,
+) -> BTreeSet<String> {
+    let mut roots = Vec::new();
+    for node in entries_by_id.values() {
+        let Some(child_refs) = node.child_refs else {
+            continue;
+        };
+        for r in extract_component_children_from_map(node.comp, child_refs, node.pointer) {
+            if r.via_template {
+                roots.push(r.child_id);
+            }
+        }
+    }
+    let mut reachable = BTreeSet::new();
+    let mut stack = roots;
+    while let Some(id) = stack.pop() {
+        if !reachable.insert(id.clone()) {
+            continue;
+        }
+        let Some(node) = entries_by_id.get(&id) else {
+            continue;
+        };
+        let Some(child_refs) = node.child_refs else {
+            continue;
+        };
+        for r in extract_component_children_from_map(node.comp, child_refs, node.pointer) {
+            stack.push(r.child_id);
+        }
+    }
+    reachable
+}
+
 /// Computes the UTF-8 byte sum of model-supplied non-enum string property values in one component.
 ///
 /// Matches the cross-language metric contract in `conformance/vectors/README.md`:
@@ -159,10 +273,22 @@ pub fn count_component_text_bytes(
     def: Option<&RegisteredComponent>,
     catalog_doc: Option<&Value>,
 ) -> usize {
+    count_component_text_bytes_from_map(&comp.raw, def, catalog_doc)
+}
+
+/// Computes the UTF-8 byte sum of model-supplied non-enum string property values from a raw
+/// component JSON object map.
+#[must_use]
+pub fn count_component_text_bytes_from_map(
+    comp: &Map<String, Value>,
+    def: Option<&RegisteredComponent>,
+    catalog_doc: Option<&Value>,
+) -> usize {
+    let root_schema = def.map(|d| &d.schema);
     let effective_props = def.map(|d| collect_effective_properties(&d.schema, catalog_doc));
     let mut total = 0usize;
 
-    for (key, val) in &comp.raw {
+    for (key, val) in comp {
         if COMPONENT_CHECKABLE_ENVELOPE_KEYS.contains(&key.as_str())
             || key == "component"
             || key == "visibleWhen"
@@ -184,7 +310,8 @@ pub fn count_component_text_bytes(
             .and_then(|frags| frags.first().copied());
         let nested_skip = def.and_then(|d| d.child_refs.nested_refs.get(key));
 
-        total += count_value_text_bytes(val, prop_schema, catalog_doc, nested_skip, 0);
+        total +=
+            count_value_text_bytes(val, prop_schema, catalog_doc, root_schema, nested_skip, 0);
     }
 
     total
@@ -194,13 +321,14 @@ fn count_value_text_bytes(
     val: &Value,
     schema: Option<&Value>,
     catalog_doc: Option<&Value>,
+    root_schema: Option<&Value>,
     nested_child_skip: Option<&BTreeSet<String>>,
     depth: usize,
 ) -> usize {
     if depth > 40 {
         return 0;
     }
-    let resolved_schema = schema.and_then(|s| resolve_schema_node(s, catalog_doc));
+    let resolved_schema = schema.and_then(|s| resolve_schema_node(s, catalog_doc, root_schema));
     if let Some(s) = resolved_schema {
         if s.get("enum").is_some() || s.get("const").is_some() {
             return 0;
@@ -219,13 +347,19 @@ fn count_value_text_bytes(
     match val {
         Value::String(s) => s.len(),
         Value::Array(arr) => {
+            let prefix_schemas = resolved_schema
+                .and_then(|s| s.get("prefixItems"))
+                .and_then(Value::as_array);
             let item_schema = resolved_schema.and_then(|s| s.get("items"));
             arr.iter()
-                .map(|item| {
+                .enumerate()
+                .map(|(i, item)| {
+                    let elem_schema = prefix_schemas.and_then(|ps| ps.get(i)).or(item_schema);
                     count_value_text_bytes(
                         item,
-                        item_schema,
+                        elem_schema,
                         catalog_doc,
+                        root_schema,
                         nested_child_skip,
                         depth + 1,
                     )
@@ -238,17 +372,25 @@ fn count_value_text_bytes(
             }
             if map.contains_key("@call") {
                 return map.get("args").map_or(0, |a| {
-                    count_value_text_bytes(a, None, catalog_doc, None, depth + 1)
+                    count_value_text_bytes(a, None, catalog_doc, root_schema, None, depth + 1)
                 });
             }
-            let props = resolved_schema.and_then(|s| find_object_properties(s, catalog_doc, map));
+            let props = resolved_schema
+                .and_then(|s| find_object_properties(s, catalog_doc, root_schema, map));
             let mut sum = 0usize;
             for (k, v) in map {
                 if nested_child_skip.is_some_and(|sk| sk.contains(k)) {
                     continue;
                 }
                 let child_schema = props.as_ref().and_then(|p| p.get(k).copied());
-                sum += count_value_text_bytes(v, child_schema, catalog_doc, None, depth + 1);
+                sum += count_value_text_bytes(
+                    v,
+                    child_schema,
+                    catalog_doc,
+                    root_schema,
+                    None,
+                    depth + 1,
+                );
             }
             sum
         }
@@ -256,7 +398,11 @@ fn count_value_text_bytes(
     }
 }
 
-fn resolve_schema_node<'a>(schema: &'a Value, catalog: Option<&'a Value>) -> Option<&'a Value> {
+fn resolve_schema_node<'a>(
+    schema: &'a Value,
+    catalog: Option<&'a Value>,
+    root_schema: Option<&'a Value>,
+) -> Option<&'a Value> {
     let mut cur = schema;
     let mut hops = 0;
     while let Some(r) = cur.get("$ref").and_then(Value::as_str) {
@@ -272,7 +418,7 @@ fn resolve_schema_node<'a>(schema: &'a Value, catalog: Option<&'a Value>) -> Opt
             return Some(cur);
         }
         hops += 1;
-        match resolve_schema_ref(r, catalog, None) {
+        match resolve_schema_ref(r, catalog, root_schema) {
             Some(next) => cur = next,
             None => return Some(cur),
         }
@@ -283,7 +429,8 @@ fn resolve_schema_node<'a>(schema: &'a Value, catalog: Option<&'a Value>) -> Opt
 fn find_object_properties<'a>(
     schema: &'a Value,
     catalog: Option<&'a Value>,
-    value: &serde_json::Map<String, Value>,
+    root_schema: Option<&'a Value>,
+    value: &Map<String, Value>,
 ) -> Option<BTreeMap<String, &'a Value>> {
     let mut out = BTreeMap::new();
     if let Some(props) = schema.get("properties").and_then(Value::as_object) {
@@ -294,7 +441,7 @@ fn find_object_properties<'a>(
     for combiner in ["oneOf", "anyOf", "allOf"] {
         if let Some(branches) = schema.get(combiner).and_then(Value::as_array) {
             for b in branches {
-                let resolved = resolve_schema_node(b, catalog).unwrap_or(b);
+                let resolved = resolve_schema_node(b, catalog, root_schema).unwrap_or(b);
                 if let Some(props) = resolved.get("properties").and_then(Value::as_object) {
                     let branch_matches = value.keys().any(|k| props.contains_key(k));
                     if combiner == "allOf" || branch_matches {
@@ -313,6 +460,30 @@ fn find_object_properties<'a>(
 #[must_use]
 pub fn validate_surface_topology(
     entries_by_id: &BTreeMap<String, TopologyEntry<'_>>,
+    config: ValidationConfig,
+    policy: &AdmissionPolicy,
+    surface_id: Option<&str>,
+    root_pointer: &str,
+    enforce_policy_bounds: bool,
+) -> Vec<CoreError> {
+    let nodes: BTreeMap<String, TopologyNode<'_>> = entries_by_id
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_node()))
+        .collect();
+    validate_surface_topology_nodes(
+        &nodes,
+        config,
+        policy,
+        surface_id,
+        root_pointer,
+        enforce_policy_bounds,
+    )
+}
+
+/// Zero-copy topology validator accepting borrowed [`TopologyNode`] views.
+#[must_use]
+pub fn validate_surface_topology_nodes(
+    entries_by_id: &BTreeMap<String, TopologyNode<'_>>,
     config: ValidationConfig,
     policy: &AdmissionPolicy,
     surface_id: Option<&str>,
@@ -344,7 +515,9 @@ pub fn validate_surface_topology(
         if let Some(max_bytes) = policy.max_text_bytes {
             let total_bytes: usize = entries_by_id
                 .values()
-                .map(|entry| count_component_text_bytes(entry.comp, entry.def, entry.catalog_doc))
+                .map(|node| {
+                    count_component_text_bytes_from_map(node.comp, node.def, node.catalog_doc)
+                })
                 .sum();
             if total_bytes > max_bytes {
                 errors.push(
@@ -376,32 +549,38 @@ pub fn validate_surface_topology(
     let mut children_map: BTreeMap<&str, Vec<ExtractedChildRef>> = BTreeMap::new();
     let mut parent_seen: BTreeMap<String, &str> = BTreeMap::new();
 
-    for (id, entry) in entries_by_id {
-        let refs = entry
-            .def
-            .map(|d| extract_component_children(entry.comp, &d.child_refs, &entry.pointer))
+    for (id, node) in entries_by_id {
+        let refs = node
+            .child_refs
+            .map(|cr| extract_component_children_from_map(node.comp, cr, node.pointer))
             .unwrap_or_default();
 
+        let comp_name = node
+            .comp
+            .get("component")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
         if id == "root"
-            && let Some(allowed_parents) = entry.def.and_then(|d| d.allowed_parents.as_ref())
+            && let Some(allowed_parents) = node.allowed_parents
             && !allowed_parents.iter().any(|p| p == "Surface")
         {
             errors.push(
                 CoreError::validation(
                     ErrorCode::UnallowedParent,
-                    &entry.pointer,
+                    node.pointer,
                     format!(
-                        "Component \"{}\" (root) is not allowed inside parent \"Surface\"",
-                        entry.comp.component
+                        "Component \"{comp_name}\" (root) is not allowed inside parent \"Surface\""
                     ),
                 )
                 .with_opt_surface_id(surface_id),
             );
         }
 
-        let mut seen_in_this_parent: BTreeSet<&str> = BTreeSet::new();
+        let mut seen_in_this_parent: BTreeSet<String> = BTreeSet::new();
+        let mut non_self_refs: Vec<ExtractedChildRef> = Vec::with_capacity(refs.len());
 
-        for child_ref in &refs {
+        for child_ref in refs {
             if child_ref.child_id == *id {
                 errors.push(
                     CoreError::validation(
@@ -411,11 +590,13 @@ pub fn validate_surface_topology(
                     )
                     .with_opt_surface_id(surface_id),
                 );
+                // Do not insert self-reference edges into `children_map` so cycle DFS does not
+                // emit a duplicate `CircularReference` after `SelfReference`.
                 continue;
             }
 
             if enforce_policy_bounds && !policy.allow_shared_children {
-                if !seen_in_this_parent.insert(child_ref.child_id.as_str()) {
+                if !seen_in_this_parent.insert(child_ref.child_id.clone()) {
                     errors.push(
                         CoreError::policy(
                             ErrorCode::DuplicateChildInParent,
@@ -445,56 +626,60 @@ pub fn validate_surface_topology(
                 }
             }
 
-            let Some(target) = entries_by_id.get(&child_ref.child_id) else {
-                if !config.allow_dangling_references {
+            if let Some(target) = entries_by_id.get(&child_ref.child_id) {
+                let target_type = target
+                    .comp
+                    .get("component")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if let Some(allowed_children) = node.allowed_children
+                    && !allowed_children.iter().any(|c| c == target_type)
+                {
                     errors.push(
                         CoreError::validation(
-                            ErrorCode::DanglingReference,
+                            ErrorCode::UnallowedChild,
                             &child_ref.pointer,
                             format!(
-                                "Dangling reference: component '{id}' references non-existent component '{}' in field '{}'",
-                                child_ref.child_id, child_ref.field_path
+                                "Component '{comp_name}' ({id}) does not allow child component '{target_type}' ({})",
+                                child_ref.child_id
                             ),
                         )
                         .with_opt_surface_id(surface_id),
                     );
                 }
-                continue;
-            };
+                if let Some(allowed_parents) = target.allowed_parents
+                    && !allowed_parents.iter().any(|p| p == comp_name)
+                {
+                    errors.push(
+                        CoreError::validation(
+                            ErrorCode::UnallowedParent,
+                            &child_ref.pointer,
+                            format!(
+                                "Component '{target_type}' ({}) is not allowed inside parent '{comp_name}' ({id})",
+                                child_ref.child_id
+                            ),
+                        )
+                        .with_opt_surface_id(surface_id),
+                    );
+                }
+            } else if !config.allow_dangling_references {
+                errors.push(
+                    CoreError::validation(
+                        ErrorCode::DanglingReference,
+                        &child_ref.pointer,
+                        format!(
+                            "Dangling reference: component '{id}' references non-existent component '{}' in field '{}'",
+                            child_ref.child_id, child_ref.field_path
+                        ),
+                    )
+                    .with_opt_surface_id(surface_id),
+                );
+            }
 
-            if let Some(allowed_children) = entry.def.and_then(|d| d.allowed_children.as_ref())
-                && !allowed_children.iter().any(|c| c == &target.comp.component)
-            {
-                errors.push(
-                    CoreError::validation(
-                        ErrorCode::UnallowedChild,
-                        &child_ref.pointer,
-                        format!(
-                            "Component '{}' ({id}) does not allow child component '{}' ({})",
-                            entry.comp.component, target.comp.component, child_ref.child_id
-                        ),
-                    )
-                    .with_opt_surface_id(surface_id),
-                );
-            }
-            if let Some(allowed_parents) = target.def.and_then(|d| d.allowed_parents.as_ref())
-                && !allowed_parents.iter().any(|p| p == &entry.comp.component)
-            {
-                errors.push(
-                    CoreError::validation(
-                        ErrorCode::UnallowedParent,
-                        &child_ref.pointer,
-                        format!(
-                            "Component '{}' ({}) is not allowed inside parent '{}' ({id})",
-                            target.comp.component, child_ref.child_id, entry.comp.component
-                        ),
-                    )
-                    .with_opt_surface_id(surface_id),
-                );
-            }
+            non_self_refs.push(child_ref);
         }
 
-        children_map.insert(id.as_str(), refs);
+        children_map.insert(id.as_str(), non_self_refs);
     }
 
     // Iterative cycle detection across all components (also catches cycles during deferred Phase 1).
@@ -537,7 +722,7 @@ pub fn validate_surface_topology(
                             ErrorCode::CircularReference,
                             &child_ref.pointer,
                             format!(
-                                "Circular component reference detected: '{current}' -> '{child_id}'"
+                                "Circular component reference detected: '{current}' -> '{child_id}' (Circular reference detected)"
                             ),
                         )
                         .with_opt_surface_id(surface_id),
@@ -566,10 +751,10 @@ pub fn validate_surface_topology(
         while let Some((id, edge_depth)) = depth_stack.pop() {
             reachable.insert(id);
             if edge_depth > MAX_GLOBAL_DEPTH {
-                let entry = &entries_by_id[id];
+                let node = &entries_by_id[id];
                 errors.push(
                     CoreError::recursion(
-                        &entry.pointer,
+                        node.pointer,
                         format!(
                             "Global recursion limit exceeded: component depth > {MAX_GLOBAL_DEPTH}"
                         ),
@@ -582,11 +767,11 @@ pub fn validate_surface_topology(
                 && let Some(policy_max_levels) = policy.max_depth
                 && edge_depth + 1 > policy_max_levels
             {
-                let entry = &entries_by_id[id];
+                let node = &entries_by_id[id];
                 errors.push(
                     CoreError::policy(
                         ErrorCode::PolicyMaxDepthExceeded,
-                        &entry.pointer,
+                        node.pointer,
                         format!(
                             "Component '{id}' is nested at level {}; AdmissionPolicy max_depth is {policy_max_levels}",
                             edge_depth + 1
@@ -615,12 +800,12 @@ pub fn validate_surface_topology(
         }
 
         if !config.allow_orphan_components {
-            for (id, entry) in entries_by_id {
+            for (id, node) in entries_by_id {
                 if !reachable.contains(id.as_str()) {
                     errors.push(
                         CoreError::validation(
                             ErrorCode::OrphanComponent,
-                            &entry.pointer,
+                            node.pointer,
                             format!("Component '{id}' is not reachable from 'root'"),
                         )
                         .with_opt_surface_id(surface_id),
@@ -648,7 +833,7 @@ pub fn validate_surface_topology(
 }
 
 fn check_form_constraints(
-    entries_by_id: &BTreeMap<String, TopologyEntry<'_>>,
+    entries_by_id: &BTreeMap<String, TopologyNode<'_>>,
     children_map: &BTreeMap<&str, Vec<ExtractedChildRef>>,
     policy: &AdmissionPolicy,
     surface_id: Option<&str>,
@@ -662,10 +847,14 @@ fn check_form_constraints(
         if !visited_states.insert((id, in_form)) {
             continue;
         }
-        let Some(entry) = entries_by_id.get(id) else {
+        let Some(node) = entries_by_id.get(id) else {
             continue;
         };
-        let comp_type = entry.comp.component.as_str();
+        let comp_type = node
+            .comp
+            .get("component")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let is_input = INPUT_COMPONENT_TYPES.contains(&comp_type);
         let is_form = comp_type == "Form";
 
@@ -674,14 +863,14 @@ fn check_form_constraints(
                 errors.push(
                     CoreError::policy(
                         ErrorCode::InputOutsideForm,
-                        &entry.pointer,
+                        node.pointer,
                         format!("Input component '{comp_type}' ('{id}') must be inside a Form"),
                     )
                     .with_opt_surface_id(surface_id),
                 );
             }
             if policy.require_unique_input_paths
-                && let Some(path) = entry
+                && let Some(path) = node
                     .comp
                     .get("value")
                     .and_then(|v| v.get("@path"))
@@ -691,7 +880,7 @@ fn check_form_constraints(
                 errors.push(
                     CoreError::policy(
                         ErrorCode::DuplicateInputPath,
-                        join_pointer(&entry.pointer, "value/@path"),
+                        join_pointer(node.pointer, "value/@path"),
                         format!("Input value path '{path}' appears more than once in surface"),
                     )
                     .with_opt_surface_id(surface_id),
@@ -703,7 +892,7 @@ fn check_form_constraints(
             errors.push(
                 CoreError::policy(
                     ErrorCode::NestedFormForbidden,
-                    &entry.pointer,
+                    node.pointer,
                     format!("Form '{id}' cannot be nested inside another Form"),
                 )
                 .with_opt_surface_id(surface_id),
@@ -718,5 +907,218 @@ fn check_form_constraints(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::catalog::register_v1_catalog;
+
+    fn sample_catalog() -> crate::catalog::RegisteredCatalog {
+        register_v1_catalog(&json!({
+            "catalogId": "example.org/topo/v1",
+            "protocolVersion": "1.0",
+            "components": {
+                "Box": {
+                    "type": "object",
+                    "properties": {
+                        "component": { "const": "Box" },
+                        "child": { "$ref": "common_types.json#/$defs/Child" },
+                        "children": { "$ref": "common_types.json#/$defs/ChildList" },
+                        "sidebar": { "$ref": "common_types.json#/$defs/Child" }
+                    },
+                    "required": ["component"]
+                },
+                "Tuple": {
+                    "type": "object",
+                    "properties": {
+                        "component": { "const": "Tuple" },
+                        "cells": {
+                            "type": "array",
+                            "prefixItems": [
+                                { "type": "string", "enum": ["tagA", "tagB"] },
+                                { "type": "string" }
+                            ],
+                            "items": { "type": "string" }
+                        }
+                    },
+                    "required": ["component"]
+                }
+            }
+        }))
+        .expect("catalog registers")
+    }
+
+    #[test]
+    fn self_reference_emits_only_self_reference_without_duplicate_cycle() {
+        let cat = sample_catalog();
+        let def = &cat.components["Box"];
+        let root_val = json!({"id": "root", "component": "Box", "child": "root"});
+        let root_map = root_val.as_object().unwrap();
+
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "root".to_owned(),
+            TopologyNode {
+                comp: root_map,
+                pointer: "/components/0",
+                child_refs: Some(&def.child_refs),
+                allowed_parents: None,
+                allowed_children: None,
+                def: Some(def),
+                catalog_doc: Some(&cat.definition),
+            },
+        );
+
+        let errs = validate_surface_topology_nodes(
+            &nodes,
+            ValidationConfig::strict(),
+            &AdmissionPolicy::a2ui_default(),
+            Some("s1"),
+            "/components",
+            true,
+        );
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, ErrorCode::SelfReference);
+    }
+
+    #[test]
+    fn circular_reference_includes_upstream_diagnostic_substring() {
+        let cat = sample_catalog();
+        let def = &cat.components["Box"];
+        let a_val = json!({"id": "root", "component": "Box", "child": "b"});
+        let b_val = json!({"id": "b", "component": "Box", "child": "root"});
+
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "root".to_owned(),
+            TopologyNode {
+                comp: a_val.as_object().unwrap(),
+                pointer: "/components/0",
+                child_refs: Some(&def.child_refs),
+                allowed_parents: None,
+                allowed_children: None,
+                def: Some(def),
+                catalog_doc: Some(&cat.definition),
+            },
+        );
+        nodes.insert(
+            "b".to_owned(),
+            TopologyNode {
+                comp: b_val.as_object().unwrap(),
+                pointer: "/components/1",
+                child_refs: Some(&def.child_refs),
+                allowed_parents: None,
+                allowed_children: None,
+                def: Some(def),
+                catalog_doc: Some(&cat.definition),
+            },
+        );
+
+        let errs = validate_surface_topology_nodes(
+            &nodes,
+            ValidationConfig::strict(),
+            &AdmissionPolicy::a2ui_default(),
+            Some("s1"),
+            "/components",
+            true,
+        );
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, ErrorCode::CircularReference);
+        assert!(errs[0].message.contains("(Circular reference detected)"));
+    }
+
+    #[test]
+    fn reachable_and_template_reachable_helpers() {
+        let cat = sample_catalog();
+        let def = &cat.components["Box"];
+        let root_val = json!({
+            "id": "root",
+            "component": "Box",
+            "children": {"componentId": "tpl_item", "path": "/items"},
+            "sidebar": "side"
+        });
+        let tpl_val = json!({"id": "tpl_item", "component": "Box", "child": "tpl_leaf"});
+        let leaf_val = json!({"id": "tpl_leaf", "component": "Box"});
+        let side_val = json!({"id": "side", "component": "Box"});
+
+        fn make_node<'a>(
+            val: &'a Value,
+            ptr: &'a str,
+            def: &'a RegisteredComponent,
+            cat_doc: &'a Value,
+        ) -> TopologyNode<'a> {
+            TopologyNode {
+                comp: val.as_object().unwrap(),
+                pointer: ptr,
+                child_refs: Some(&def.child_refs),
+                allowed_parents: None,
+                allowed_children: None,
+                def: Some(def),
+                catalog_doc: Some(cat_doc),
+            }
+        }
+
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "root".to_owned(),
+            make_node(&root_val, "/components/0", def, &cat.definition),
+        );
+        nodes.insert(
+            "tpl_item".to_owned(),
+            make_node(&tpl_val, "/components/1", def, &cat.definition),
+        );
+        nodes.insert(
+            "tpl_leaf".to_owned(),
+            make_node(&leaf_val, "/components/2", def, &cat.definition),
+        );
+        nodes.insert(
+            "side".to_owned(),
+            make_node(&side_val, "/components/3", def, &cat.definition),
+        );
+
+        let all = collect_reachable_component_ids(&nodes, "root", None);
+        assert_eq!(
+            all,
+            ["root", "side", "tpl_item", "tpl_leaf"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        );
+
+        let excl: BTreeSet<String> = ["sidebar".to_owned()].into_iter().collect();
+        let no_side = collect_reachable_component_ids(&nodes, "root", Some(&excl));
+        assert!(!no_side.contains("side"));
+        assert!(no_side.contains("tpl_leaf"));
+
+        let tpl_only = collect_template_reachable_ids(&nodes);
+        assert_eq!(
+            tpl_only,
+            ["tpl_item", "tpl_leaf"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        );
+    }
+
+    #[test]
+    fn count_text_bytes_walks_prefix_items() {
+        let cat = sample_catalog();
+        let def = &cat.components["Tuple"];
+        let comp = ComponentInstance::from_object(
+            json!({"id": "t1", "component": "Tuple", "cells": ["tagA", "hello", "world"]})
+                .as_object()
+                .unwrap(),
+            "/components/0",
+        )
+        .unwrap();
+        // index 0 ("tagA") is an enum -> 0 bytes; index 1 ("hello") = 5; index 2 ("world") = 5.
+        assert_eq!(
+            count_component_text_bytes(&comp, Some(def), Some(&cat.definition)),
+            10
+        );
     }
 }

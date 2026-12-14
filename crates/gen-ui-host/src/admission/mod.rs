@@ -1,24 +1,21 @@
-//! Strict A2UI v1.0 catalog registration, schema-with-text evaluation, topology, and message validation.
+//! Thin Host admission facade delegating strict A2UI v1.0 catalog compilation, schema evaluation,
+//! topology validation, and two-stage message validation directly to `gen-ui-core`.
 
 pub mod catalog;
-pub mod schema;
 pub mod topology;
 pub mod validator;
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use gen_ui_core::pointer::{
-    MAX_GLOBAL_DEPTH, find_forbidden_data_path_segment, is_relaxed_data_path, join_index,
-    join_pointer,
-};
+use gen_ui_core::pointer::MAX_GLOBAL_DEPTH;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::error::{A2uiErrorCategory, AdmissionErrorCode};
+use crate::error::{A2uiErrorCategory, A2uiMessageValidationError, AdmissionError, AdmissionErrorCode};
 
 pub use catalog::{RegisterCatalogResult, register_v1_catalog};
-pub use gen_ui_core::catalog::{AllowedCallers, ComponentChildRefs};
+pub use gen_ui_core::catalog::{AllowedCallers, ComponentChildRefs, RegisteredFunction};
 pub use gen_ui_core::identifier::is_valid_uax31_identifier;
 pub use gen_ui_core::pointer::{
     FORBIDDEN_DATA_PATH_SEGMENTS, escape_pointer_token, is_strict_json_pointer, local_def_name,
@@ -26,13 +23,9 @@ pub use gen_ui_core::pointer::{
 };
 pub use gen_ui_core::policy::ValidationConfig;
 pub use gen_ui_core::schema::{
-    COMMON_TYPES_ABS_PREFIX, COMMON_TYPES_PREFIX, builtin_common_defs, is_valid_format,
-    json_deep_equal, resolve_common_type_ref,
-};
-pub use schema::{
-    SUPPORTED_FORMATS, SchemaEvalStringMatch, StringMatchKind, collect_effective_properties,
-    resolve_schema_ref, validate_common_type, validate_supported_schema_subset,
-    validate_value_against_schema, validate_value_against_schema_with_text,
+    COMMON_TYPES_ABS_PREFIX, COMMON_TYPES_PREFIX, SUPPORTED_FORMATS, SchemaEvalStringMatch,
+    StringMatchKind, builtin_common_defs, describe_untrusted_value, is_valid_format,
+    json_deep_equal, resolve_common_type_ref, resolve_schema_ref,
 };
 pub use topology::{
     ExtractedChildRef, TopologyEntry, collect_reachable_component_ids,
@@ -81,17 +74,10 @@ pub struct RegisteredComponent {
     pub child_refs: ComponentChildRefs,
     pub allowed_parents: Option<Vec<String>>,
     pub allowed_children: Option<Vec<String>>,
-}
-
-/// Compiled function definition inside a [`RegisteredCatalog`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct RegisteredFunction {
-    pub catalog_id: String,
-    pub name: String,
-    pub schema: Value,
-    pub return_type: String,
-    pub allowed_callers: AllowedCallers,
-    pub requires_user_activation: bool,
+    pub(crate) data_binding_props: BTreeSet<String>,
+    pub(crate) uri_props: BTreeSet<String>,
+    pub(crate) markdown_props: BTreeSet<String>,
+    pub(crate) host_bound_data_prop: Option<String>,
 }
 
 /// Validated A2UI v1.0 catalog for Host admission and message validation.
@@ -136,22 +122,9 @@ pub fn cmp_utf16(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
-/// Formats an untrusted JSON value for diagnostics matching TS `describeUntrustedValue`.
-#[must_use]
-pub fn describe_untrusted_value(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_owned(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => format_js_number(n),
-        Value::String(s) => serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\"")),
-        Value::Array(_) => "<array>".to_owned(),
-        Value::Object(_) => "<object>".to_owned(),
-    }
-}
-
 /// Formats a `serde_json::Number` matching ECMAScript `JSON.stringify` (`-0.0` -> `"0"`,
 /// integer-valued floats without `.0`).
-pub(crate) fn format_js_number(n: &serde_json::Number) -> String {
+fn format_js_number(n: &serde_json::Number) -> String {
     if let Some(i) = n.as_i64() {
         return i.to_string();
     }
@@ -163,10 +136,7 @@ pub(crate) fn format_js_number(n: &serde_json::Number) -> String {
             return "0".to_owned();
         }
         if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e21 {
-            // Exact integer representation up to 1e20 (within i128 range).
-            if f >= (i128::MIN as f64) && f <= (i128::MAX as f64) {
-                return format!("{}", f as i128);
-            }
+            return format!("{}", f as i128);
         }
         return serde_json::to_string(n).unwrap_or_else(|_| f.to_string());
     }
@@ -246,7 +216,7 @@ pub struct DepthOrPathViolation {
 }
 
 /// Checks global JSON nesting depth (`<= MAX_GLOBAL_DEPTH` = 50) and optionally validates
-/// `@path` escape sequences and forbidden segments.
+/// `@path` escape sequences and forbidden segments via `gen_ui_core::pointer`.
 #[must_use]
 pub fn validate_payload_depth_and_paths(
     value: &Value,
@@ -254,61 +224,117 @@ pub fn validate_payload_depth_and_paths(
     base_pointer: &str,
     check_binding_paths: bool,
 ) -> Option<DepthOrPathViolation> {
-    if start_depth > MAX_GLOBAL_DEPTH {
-        return Some(DepthOrPathViolation {
-            code: AdmissionErrorCode::SchemaInvalid,
-            category: A2uiErrorCategory::RecursionError,
-            pointer: base_pointer.to_owned(),
-            message: format!("Global recursion limit exceeded: Depth > {MAX_GLOBAL_DEPTH}"),
-        });
-    }
-    match value {
-        Value::Array(arr) => {
-            for (i, item) in arr.iter().enumerate() {
-                if let Some(hit) = validate_payload_depth_and_paths(
-                    item,
-                    start_depth + 1,
-                    &join_index(base_pointer, i),
-                    check_binding_paths,
-                ) {
-                    return Some(hit);
-                }
-            }
-            None
+    gen_ui_core::pointer::validate_json_depth_and_paths(
+        value,
+        start_depth,
+        MAX_GLOBAL_DEPTH,
+        base_pointer,
+        check_binding_paths,
+    )
+    .err()
+    .map(|err| {
+        let mapped = A2uiMessageValidationError::from_core(err);
+        DepthOrPathViolation {
+            code: mapped.code,
+            category: mapped.category,
+            pointer: mapped.pointer,
+            message: mapped.message,
         }
-        Value::Object(map) => {
-            if check_binding_paths
-                && let Some(Value::String(raw)) = map.get("@path")
-            {
-                if !is_relaxed_data_path(raw) {
-                    return Some(DepthOrPathViolation {
-                        code: AdmissionErrorCode::SchemaInvalid,
-                        category: A2uiErrorCategory::ValidationError,
-                        pointer: join_pointer(base_pointer, "@path"),
-                        message: format!("Invalid path syntax: '{raw}'"),
-                    });
-                }
-                if let Some(forbidden) = find_forbidden_data_path_segment(raw) {
-                    return Some(DepthOrPathViolation {
-                        code: AdmissionErrorCode::SchemaInvalid,
-                        category: A2uiErrorCategory::ValidationError,
-                        pointer: join_pointer(base_pointer, "@path"),
-                        message: format!("Forbidden path segment '{forbidden}' in path '{raw}'"),
-                    });
-                }
-            }
-            for (k, child) in map {
-                if let Some(hit) = validate_payload_depth_and_paths(
-                    child,
-                    start_depth + 1,
-                    &join_pointer(base_pointer, k),
-                    check_binding_paths,
-                ) {
-                    return Some(hit);
-                }
-            }
-            None
-        }
-        _ => None,
-    }
+    })
+}
+
+/// Validates at catalog registration time that `raw_schema` uses only the supported zero-codegen
+/// JSON Schema Draft 2020-12 subset, delegating directly to `gen_ui_core::schema`.
+pub fn validate_supported_schema_subset(
+    raw_schema: &Value,
+    catalog: &Value,
+    pointer: &str,
+    errors: &mut Vec<AdmissionError>,
+    depth: usize,
+    root_schema: Option<&Value>,
+) {
+    let mut core_errors = Vec::new();
+    gen_ui_core::schema::validate_supported_schema_subset(
+        raw_schema,
+        catalog,
+        pointer,
+        &mut core_errors,
+        depth,
+        root_schema,
+    );
+    errors.extend(core_errors.into_iter().map(AdmissionError::from_core));
+}
+
+/// Validates a JSON value against a schema using `gen_ui_core::schema`.
+#[must_use]
+pub fn validate_value_against_schema(
+    value: &Value,
+    schema: &Value,
+    catalog: Option<&Value>,
+    pointer: &str,
+    extra_allowed_keys: Option<&BTreeSet<String>>,
+) -> Vec<AdmissionError> {
+    let extra_vec: Option<Vec<&str>> =
+        extra_allowed_keys.map(|set| set.iter().map(String::as_str).collect());
+    gen_ui_core::schema::validate_value_against_schema(
+        value,
+        schema,
+        catalog,
+        pointer,
+        extra_vec.as_deref(),
+    )
+    .into_iter()
+    .map(AdmissionError::from_core)
+    .collect()
+}
+
+/// Evaluates `value` against `schema` in a single pass via `gen_ui_core::schema`, returning both
+/// validation errors and captured string / non-string-text matches from winning branches.
+#[must_use]
+pub fn validate_value_against_schema_with_text(
+    value: &Value,
+    schema: &Value,
+    catalog: Option<&Value>,
+    pointer: &str,
+    extra_allowed_keys: Option<&BTreeSet<String>>,
+) -> (Vec<AdmissionError>, Vec<SchemaEvalStringMatch>) {
+    let extra_vec: Option<Vec<&str>> =
+        extra_allowed_keys.map(|set| set.iter().map(String::as_str).collect());
+    let (errs, matches) = gen_ui_core::schema::validate_value_against_schema_with_text(
+        value,
+        schema,
+        catalog,
+        pointer,
+        extra_vec.as_deref(),
+    );
+    (
+        errs.into_iter().map(AdmissionError::from_core).collect(),
+        matches,
+    )
+}
+
+/// Evaluates `value` directly against an A2UI v1.0 `common_types.json` `$defs` definition via
+/// `gen_ui_core::schema::validate_common_type_with_catalog`.
+#[must_use]
+pub fn validate_common_type(
+    definition_name: &str,
+    value: &Value,
+    catalog: Option<&Value>,
+    pointer: &str,
+) -> Vec<AdmissionError> {
+    gen_ui_core::schema::validate_common_type_with_catalog(value, definition_name, catalog, pointer)
+        .into_iter()
+        .map(AdmissionError::from_core)
+        .collect()
+}
+
+/// Collects property schema fragments and required keys across `$ref`, `allOf`, and own
+/// `properties`, delegating directly to `gen_ui_core::schema::collect_effective_properties_and_required`.
+#[must_use]
+pub fn collect_effective_properties<'a>(
+    schema: &'a Value,
+    catalog: Option<&'a Value>,
+) -> (BTreeMap<String, Vec<&'a Value>>, BTreeSet<String>) {
+    let eff = gen_ui_core::schema::collect_effective_properties_and_required(schema, catalog);
+    (eff.properties, eff.required)
 }
