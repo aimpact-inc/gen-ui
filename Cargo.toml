@@ -12,3 +12,15 @@ categories = ["gui"]
 include = ["/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE", "/NOTICE", "/nsh.json", "/src/**/*", "/testkit/**/*", "/catalogs/standard/**/*"]
 
 [workspace]
+resolver = "3"
+members = [
+    "crates/gen-ui-core",
+    "crates/gen-ui-wasm",
+]
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
