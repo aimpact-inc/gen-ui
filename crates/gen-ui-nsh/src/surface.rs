@@ -329,7 +329,11 @@ struct InputFocus {
 impl InputFocus {
     fn begin_build(&mut self) -> u64 {
         self.builds += 1;
-        self.restore = self.focused.take().map(|(_, id)| id);
+        // An unclaimed restore stays: `Tabs` builds its panel late, so a rebuild for `projection`
+        // can be replaced by the one for `surface` before the input exists.
+        if let Some((_, id)) = self.focused.take() {
+            self.restore = Some(id);
+        }
         self.builds
     }
 }
