@@ -61,12 +61,13 @@ pub struct NativeRenderContext<'a> {
     pub accessibility: &'a LeafAccessibility,
     /// Localized strings supplied to the surface.
     pub strings: &'a StandardStrings,
-    /// Optional host-supplied design-recipe style overrides.
-    pub design: &'a DesignRecipe,
-    /// Optional card class override from `<GenUiSurface cardClass={...} />`.
-    pub card_class_override: Option<&'a SharedString>,
-    /// Optional card style override from `<GenUiSurface cardStyle={...} />`.
-    pub card_style_override: Option<&'a Style>,
+    /// Live `<GenUiSurface designRecipe={...} />`. Read it inside a style closure to restyle in
+    /// place; a read in the renderer body re-renders this component alone when it changes.
+    pub design_recipe: Prop<Option<DesignRecipe>>,
+    /// Live `<GenUiSurface cardClass={...} />` (same reactivity as `design_recipe`).
+    pub card_class: Prop<Option<SharedString>>,
+    /// Live `<GenUiSurface cardStyle={...} />` (same reactivity as `design_recipe`).
+    pub card_style: Prop<Style>,
     /// Component schema from the registered catalog (for `textFormat` etc.).
     pub schema: Option<&'a Value>,
     /// Render a single child component ID (recursive native container helper).

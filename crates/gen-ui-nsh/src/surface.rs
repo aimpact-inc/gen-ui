@@ -309,6 +309,29 @@ struct SurfaceEnv {
     emit_open_link: Rc<dyn Fn(SurfaceOpenLinkEvent)>,
     reported_unknowns: Rc<RefCell<BTreeSet<String>>>,
     reported_cycles: Rc<RefCell<BTreeSet<String>>>,
+    input_focus: Rc<RefCell<InputFocus>>,
+    /// Identifies this build of the component tree in `InputFocus::focused`.
+    build_id: u64,
+}
+
+/// Which text input holds the keyboard focus, kept outside the component tree because a new
+/// `surface` or `rev` rebuilds every element.
+#[derive(Default)]
+struct InputFocus {
+    builds: u64,
+    /// `(build_id, input test id)`. The build tells a late blur of a replaced input from a
+    /// blur of the input that took its place.
+    focused: Option<(u64, String)>,
+    /// Input of the replaced tree whose successor takes the focus when it is built.
+    restore: Option<String>,
+}
+
+impl InputFocus {
+    fn begin_build(&mut self) -> u64 {
+        self.builds += 1;
+        self.restore = self.focused.take().map(|(_, id)| id);
+        self.builds
+    }
 }
 
 impl SurfaceEnv {
@@ -547,6 +570,33 @@ pub(crate) struct NodeRenderCtx {
 }
 
 impl NodeRenderCtx {
+    /// Whether this input replaces the one that held the focus before the tree was rebuilt.
+    pub(crate) fn take_restored_focus(&self) -> bool {
+        let mut focus = self.env.input_focus.borrow_mut();
+        let restored = focus.restore.as_deref() == Some(self.test_id.as_str());
+        if restored {
+            focus.restore = None;
+        }
+        restored
+    }
+
+    pub(crate) fn input_focused(&self) {
+        let mut focus = self.env.input_focus.borrow_mut();
+        focus.focused = Some((self.env.build_id, self.test_id.clone()));
+        focus.restore = None;
+    }
+
+    pub(crate) fn input_blurred(&self) {
+        let mut focus = self.env.input_focus.borrow_mut();
+        if focus
+            .focused
+            .as_ref()
+            .is_some_and(|(build, id)| *build == self.env.build_id && *id == self.test_id)
+        {
+            focus.focused = None;
+        }
+    }
+
     pub(crate) fn design_recipe_prop(&self) -> Prop<Option<DesignRecipe>> {
         self.env.design_recipe
     }
@@ -628,6 +678,19 @@ impl NodeRenderCtx {
             return;
         };
         let Some(event) = action.get("event").and_then(Value::as_object) else {
+            self.emit_diagnostic(SurfaceDiagnosticEvent {
+                kind: DiagnosticKind::A2uiError,
+                surface_id: Some(SharedString::from(self.surface_id.clone())),
+                component_id: Some(SharedString::from(self.component_id.clone())),
+                code: Some(SharedString::new_static("UNSUPPORTED_ACTION")),
+                message: Some(SharedString::new_static(
+                    "Only `event` actions are supported; this action was not sent",
+                )),
+                path: None,
+                prop: Some(SharedString::from(action_prop.to_owned())),
+                offset: None,
+                component_type: Some(SharedString::from(self.component_type.clone())),
+            });
             return;
         };
         let Some(name) = event.get("name").and_then(Value::as_str) else {
@@ -1163,24 +1226,6 @@ fn render_visible_component(
                             } else {
                                 template_index.map(TemplateIndex::get_untracked)
                             };
-                            let design = if is_dynamic {
-                                env_n.design_recipe.get()
-                            } else {
-                                env_n.design_recipe.get_untracked()
-                            }
-                            .unwrap_or_default();
-                            let card_class_override = if is_dynamic {
-                                env_n.card_class.get()
-                            } else {
-                                env_n.card_class.get_untracked()
-                            };
-                            let card_style_val = if is_dynamic {
-                                env_n.card_style.get()
-                            } else {
-                                env_n.card_style.get_untracked()
-                            };
-                            let card_style_override =
-                                (card_style_val != Style::default()).then_some(card_style_val);
                             let resolved_props =
                                 resolve_component_props(&raw_n, &model, &dp_n, idx);
                             let a11y = resolve_accessibility(&raw_n, &model, &dp_n, idx);
@@ -1237,9 +1282,9 @@ fn render_visible_component(
                                 raw: &raw_n,
                                 accessibility: &a11y,
                                 strings: &env_n.strings,
-                                design: &design,
-                                card_class_override: card_class_override.as_ref(),
-                                card_style_override: card_style_override.as_ref(),
+                                design_recipe: env_n.design_recipe,
+                                card_class: env_n.card_class,
+                                card_style: env_n.card_style,
                                 schema: schema_n.as_ref(),
                                 render_child: &render_child_fn,
                                 render_child_list: &render_child_list_fn,
@@ -1253,11 +1298,9 @@ fn render_visible_component(
                             };
                             renderer_fn(&native_cx)
                         };
-                        if is_dynamic {
-                            dynamic(render_once)
-                        } else {
-                            render_once()
-                        }
+                        // Always its own reactive scope: a static component still re-renders when its
+                        // renderer reads a live style prop, and one that reads none never does.
+                        dynamic(render_once)
                     }
                     ComponentImplKind::TsxLeaf => {
                         let Some(ref leaf_renderer) = env_el.render_leaf else {
@@ -1514,6 +1557,7 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             .map_or(1, |proj| proj.rev.max(1))
     });
 
+    let input_focus = Rc::new(RefCell::new(InputFocus::default()));
     let body = dynamic(move || {
         let bot_id = props.bot_id.get().to_string();
         let item_key = props.item_key.get().to_string();
@@ -1611,6 +1655,8 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             emit_open_link: Rc::clone(&emit_open_link),
             reported_unknowns: Rc::new(RefCell::new(BTreeSet::new())),
             reported_cycles: Rc::new(RefCell::new(BTreeSet::new())),
+            input_focus: Rc::clone(&input_focus),
+            build_id: input_focus.borrow_mut().begin_build(),
         });
 
         // Register active bridge callbacks for TSX leaf components.

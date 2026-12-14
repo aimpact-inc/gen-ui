@@ -268,7 +268,7 @@ export const VALIDATION_CONFORMANCE_HARNESS = "gen-ui-host-validation";
 /**
  * Executes upstream A2UI v1.0 conformance validation fixtures (`common_types.yaml`,
  * `validator_v1_0.yaml`, and strict v1.0 cases of `message_processor_v1_0.yaml`)
- * against `src/host/admission/` across Node, Bun, and workerd.
+ * against `crates/gen-ui-host/src/admission/` across Node, Bun, and workerd.
  */
 export function runUpstreamConformanceSuite(
   runtime: string,

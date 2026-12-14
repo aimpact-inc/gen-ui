@@ -1007,10 +1007,15 @@ fn render_text_field(cx: &NodeRenderCtx) -> AnyElement {
     let radius = control_radius(cx);
     let design_cls = cx.design_recipe_prop();
     let design_st = cx.design_recipe_prop();
+    let cx_focus = cx.clone();
+    let cx_blur = cx.clone();
 
     let mut field = input()
         .test_id(&format!("{}-input", cx.test_id))
         .role(AccessibilityRole::Textbox)
+        .auto_focus(cx.take_restored_focus())
+        .on_focus(move || cx_focus.input_focused())
+        .on_blur(move || cx_blur.input_blurred())
         .multiline(multiline)
         .readonly(move || locked_ro())
         .value(move || {

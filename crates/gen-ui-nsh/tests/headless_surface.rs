@@ -73,7 +73,7 @@ impl Component for FullCatalogApp {
                     "flt", "nar_ann", "nar_qtr", "txt", "cal", "tbl", "kv",
                     "mt", "mt_missing", "badge", "st_failed", "st_ready",
                     "prog", "lnk_ok", "mode_form", "form", "confirm", "upg",
-                    "img", "vid", "aud", "tabs", "card", "row", "lst"
+                    "img", "vid", "aud", "tabs", "card", "row", "lst", "fn_confirm"
                 ]
             },
             {
@@ -189,7 +189,14 @@ impl Component for FullCatalogApp {
             { "id": "row_a", "component": "Badge", "label": "Left" },
             { "id": "row_b", "component": "Badge", "label": "Right" },
             { "id": "lst", "component": "List", "children": ["lst_a"] },
-            { "id": "lst_a", "component": "Text", "text": "List item" }
+            { "id": "lst_a", "component": "Text", "text": "List item" },
+            {
+                "id": "fn_confirm",
+                "component": "Confirm",
+                "message": "Open the source?",
+                "confirmLabel": "Open",
+                "action": { "functionCall": { "@call": "openUrl", "url": "https://example.org/allowed" } }
+            }
         ]);
 
         let surface = create_surface(
@@ -325,6 +332,17 @@ fn rust_only_renders_all_standard_and_dg2_components() {
     app.press("id:accept-feedback").expect("accept feedback");
     assert!(!app.screen().enabled("id:a2ui-cat-form-submit").unwrap());
     assert!(app.screen().enabled("id:a2ui-cat-mode_form-submit").unwrap());
+
+    // A `functionCall` action is not executed, and says so instead of failing silently.
+    app.press("id:a2ui-cat-fn_confirm-confirm")
+        .expect("confirm function call");
+    assert_eq!(harness.actions.lock().expect("actions").len(), 2);
+    {
+        let diags = harness.diagnostics.lock().expect("diags");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code.as_deref(), Some("UNSUPPORTED_ACTION"));
+        assert_eq!(diags[0].component_id.as_deref(), Some("fn_confirm"));
+    }
 
     // Confirm cancel folds away via ReaderStateStore.
     app.press("id:a2ui-cat-confirm-cancel")
@@ -709,8 +727,9 @@ impl Component for ReactiveStyleApp {
         let surface = create_surface(
             "style.r1",
             json!([
-                { "id": "root", "component": "Column", "children": ["probe", "card", "flt", "choice", "note"] },
+                { "id": "root", "component": "Column", "children": ["probe", "recipe", "card", "flt", "choice", "note"] },
                 { "id": "probe", "component": "MountProbe", "@catalogId": "example.org/probe/v1" },
+                { "id": "recipe", "component": "RecipeProbe", "@catalogId": "example.org/probe/v1" },
                 { "id": "card", "component": "Card", "title": "Live card", "child": "card_txt" },
                 { "id": "card_txt", "component": "Text", "text": "Inside live card" },
                 {
@@ -819,6 +838,11 @@ fn reactive_style_updates_preserve_focus_without_remount_and_primitives_work() {
                 "type": "object",
                 "properties": { "component": { "const": "MountProbe" } },
                 "required": ["component"]
+            },
+            "RecipeProbe": {
+                "type": "object",
+                "properties": { "component": { "const": "RecipeProbe" } },
+                "required": ["component"]
             }
         }
     });
@@ -831,6 +855,13 @@ fn reactive_style_updates_preserve_focus_without_remount_and_primitives_work() {
                 .test_id(ctx.test_id)
                 .child(text("Probe mounted"))
                 .into_element()
+        }),
+    );
+    renderers.insert(
+        "RecipeProbe".to_owned(),
+        Arc::new(|ctx| {
+            let radius = ctx.design_recipe.get().and_then(|r| r.radius);
+            text(SharedString::from(format!("recipe radius {radius:?}"))).into_element()
         }),
     );
     registry
@@ -877,8 +908,12 @@ fn reactive_style_updates_preserve_focus_without_remount_and_primitives_work() {
         .unwrap()
         .and_then(|s| s.background_color);
 
-    // Press toggle-style? Wait: pressing another button steals focus, so check focus via signal or press_key before & verify mount count stays 1!
+    assert!(app.shows("recipe radius None"));
     app.press("id:toggle-style").expect("toggle live style");
+    assert!(
+        app.shows("recipe radius Some(10.0)"),
+        "a native component without dynamic props must follow the live recipe"
+    );
     let bg_after = app
         .screen()
         .view_style("id:a2ui-live-card")

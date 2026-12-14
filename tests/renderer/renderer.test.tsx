@@ -37,7 +37,7 @@ describe("A2UI v1.0 Rust-backed NSH renderer: revisions, ReaderStateStore, hybri
     await app.waitFor("text:A:recreated");
   });
 
-  test("inside a real NSH List, live style/projection updates keep TextField focus and rev swaps keep layout and active tab", async () => {
+  test("inside a real NSH List, live style/projection updates keep TextField focus and rev swaps keep layout, active tab and focus", async () => {
     const app = await open("./App.tsx", DESKTOP);
     await app.waitFor("id:row-card");
     await app.waitFor("text:125.5M");
@@ -64,6 +64,9 @@ describe("A2UI v1.0 Rust-backed NSH renderer: revisions, ReaderStateStore, hybri
     expect(app.layout("id:next-row")!.y).toBe(nextBefore.y);
     expect(app.accessibility("id:a2ui-listcard1-root-tab-1")?.selected).toBe(true);
     expect(app.shows("text:LIST_REV:2")).toBe(true);
+    // The reader keeps typing in the same field; the draft itself restarts from the Host's `/ui`.
+    await app.keyboard.press("z");
+    expect(app.value("id:a2ui-listcard1-note_in-input")).toBe("z");
 
     // Switching back to KPI tab shows updated rev 2 snapshot (142.8M).
     await app.press("id:a2ui-listcard1-root-tab-0");

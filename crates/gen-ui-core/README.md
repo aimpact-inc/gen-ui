@@ -1,6 +1,6 @@
 # gen-ui-core
 
-UI-free [A2UI v1.0](https://a2ui.org/) single-authority Rust core engine.
+UI-free [A2UI v1.0](https://a2ui.org/) Rust core engine.
 
 `gen-ui-core` implements the protocol, catalog registry, JSON Schema subset validation, topology & admission policies, Data Model, expressions, `visibleWhen` filter visibility, `ReaderStateStore`, and strict `plain` / `markdown-subset` model-text parsing shared across native Rust consumers (`gen-ui-host`, `gen-ui-nsh`, and downstream hosts) and `wasm32-unknown-unknown` (`gen-ui-wasm`).
 

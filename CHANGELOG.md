@@ -8,18 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.3.0] - 2026-12-14
 
 All workspace crates (`gen-ui-core`, `gen-ui-host`, `gen-ui-nsh`, `nsh-gen-ui`) and
-`@aimpact-inc/gen-ui-host` on npm release at `0.3.0` on a single Rust authority
+`@aimpact-inc/gen-ui-host` on npm release at `0.3.0` on Rust
 (`docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md`, Phases P0–P6).
 
 ### Changed
 
-- **Breaking: single-Rust-authority core (`gen-ui-core`).** A2UI v1.0 wire parsing,
+- **Breaking: Rust core (`gen-ui-core`).** A2UI v1.0 wire parsing,
   catalog registration (with eager `$ref` validation), Draft 2020-12 schema-subset
   validation, two-stage and single-message topology checks, `AdmissionPolicy` profiles
   (`default_a2ui`, `excelrs_strict`, `host_bound_genui`), RFC 6901 Data Model and `@path`
   bindings, expressions, `visibleWhen` visibility, external `ReaderStateStore`, and
   unified `plain` / `markdown-subset` model-text parsing (`gen_ui_core::text`) now live
-  once in UI-free Rust (`#![forbid(unsafe_code)]`, zero UI/DOM/JS/`nsh-*` dependencies,
+  in UI-free Rust (`#![forbid(unsafe_code)]`, zero UI/DOM/JS/`nsh-*` dependencies,
   native + `wasm32-unknown-unknown`).
 - **Breaking: WASM-backed `@aimpact-inc/gen-ui-host`.** Replaces the TypeScript Host
   engine with `gen-ui-host` + internal `gen-ui-wasm` (`wasm-bindgen` + `wasm-opt`),
@@ -47,7 +47,11 @@ All workspace crates (`gen-ui-core`, `gen-ui-host`, `gen-ui-nsh`, `nsh-gen-ui`) 
     `__proto__`-safe null-prototype selection maps.
 - **Reactive host-owned styling (`cardClass`, `cardStyle`, `designRecipe`):** live theme
   and `nsh-design` recipe updates on `<GenUiSurface>` update styles in place without
-  remounting surfaces or dropping `TextField` focus.
+  remounting surfaces or dropping `TextField` focus. Native Rust components read the live
+  values from `NativeRenderContext` (`design_recipe`, `card_class`, `card_style`).
+- **A new revision resets the reader's `/ui` drafts in a mounted surface too** (ADR-0001 D4).
+  `0.2.0` kept half-typed text when a mounted surface advanced its `rev`; now the field keeps
+  the keyboard focus and its text restarts from the Host's `/ui`.
 
 ### Added
 
@@ -57,7 +61,7 @@ All workspace crates (`gen-ui-core`, `gen-ui-host`, `gen-ui-nsh`, `nsh-gen-ui`) 
   `apply_accessibility`, keyed `each` template repeaters, `DiagnosticKind::CyclicReference`,
   and `TextField` `AccessibilityRole::Textbox` + reactive `@accessibility`).
 - **Unified `gen-ui-core::text` and expanded `@aimpact-inc/gen-ui-host` exports:**
-  single-authority `plain` / `markdown-subset` parser with strict `textFormat` validation,
+  shared `plain` / `markdown-subset` parser with strict `textFormat` validation,
   citation injection, and iterative `Drop` for WASM stack safety; `@aimpact-inc/gen-ui-host`
   now also exposes `parseModelText`, `projectPlainText`, `textFormatOf`,
   `GENUI_EXTENSION_KEY`, `visibleWhen` helpers (`isVisible`, `visibleIds`,
@@ -83,6 +87,16 @@ All workspace crates (`gen-ui-core`, `gen-ui-host`, `gen-ui-nsh`, `nsh-gen-ui`) 
 - Retired all legacy TypeScript core, host, renderer, registry, reader-state, and
   standard catalog implementations, along with the retired spike host helpers, unused
   testkit registration shim, and legacy TypeScript divergence registry.
+
+- `<GenUiSurface>` no longer runs `action.functionCall`, evaluates `@checks`, or answers agent
+  function calls. A `functionCall` action emits an `UNSUPPORTED_ACTION` diagnostic.
+
+### Known limits
+
+- `gen-ui-host` still has its own schema, topology and message validators next to those in
+  `gen-ui-core`, and the two can disagree on unusual catalogs and values (#66).
+- The 29 conformance cases run on the harness's own `ConformanceSurface`, not on
+  `<GenUiSurface>`.
 
 ## [0.2.0] - 2026-12-13
 
