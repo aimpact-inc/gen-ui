@@ -531,3 +531,61 @@ jobs:
         run: cargo check --target wasm32-unknown-unknown -p gen-ui-core -p gen-ui-wasm
       - name: Run P1 WASM gate on Node, Bun, and real workerd
         run: node tests/p1-wasm-gate/run-wasm-gate.mjs
+
+  rust-nsh-renderer-gate:
+    name: Rust NSH Renderer Gate (gen-ui-nsh, packages/nsh, nsh v0.9.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - name: Install Linux libclang for NSH QuickJS test runner
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
+      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+        run: |
+          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          mkdir -p "$NSH_DIR"
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
+          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
+          NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
+          test -x "$NSH_BIN"
+          "$NSH_BIN" --version
+          echo "NSH_BIN=$NSH_BIN" >> "$GITHUB_ENV"
+          echo "$(dirname "$NSH_BIN")" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            tests/nsh-renderer/target
+          key: rust-p2-nsh-v0.9.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'tests/nsh-renderer/nsh.json') }}
+          restore-keys: rust-p2-nsh-v0.9.0-
+      - name: Audit gen-ui-nsh dependency tree (nsh-base minimal, zero editor/term/QuickJS/nsh-design)
+        run: |
+          TREE="$(cargo tree -p gen-ui-nsh --edges normal)"
+          echo "$TREE"
+          if echo "$TREE" | grep -E '(^|[^[:alnum:]_-])(ropey|syntect|two-face|vte|imara-diff|ratex|rquickjs|quickjs|nsh-js|nsh-design|fin-ui|dev-ui)'; then
+            echo "::error::Forbidden dependency entered gen-ui-nsh normal dependency tree"
+            exit 1
+          fi
+      - name: Run cargo clippy on gen-ui-nsh
+        run: cargo clippy -p gen-ui-nsh --all-targets -- -D warnings
+      - name: Run gen-ui-nsh pure-Rust unit, headless nsh-testing, and A2UI conformance tests
+        run: cargo test -p gen-ui-nsh
+      - name: Verify gen-ui-nsh wasm32-unknown-unknown compilation
+        run: cargo check --target wasm32-unknown-unknown -p gen-ui-nsh
+      - name: Type check packages/nsh and native bindings (nsh check)
+        working-directory: tests/nsh-renderer
+        run: nsh check
+      - name: Run hybrid Rust + TSX renderer integration tests (nsh test)
+        working-directory: tests/nsh-renderer
+        run: nsh test
