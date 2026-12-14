@@ -1,0 +1,1027 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/aimpact-inc/gen-ui/catalogs/standard/v1/catalog.json",
+  "protocolVersion": "1.0",
+  "title": "gen-ui standard catalog",
+  "description": "Layout, narrative, model-filled data display, input, filtering and the UpgradeRequired placeholder. Image, Video, AudioPlayer and TextField are optional: an app's catalog policy decides whether to install them.",
+  "catalogId": "aimpact-inc/gen-ui/standard/v1",
+  "components": {
+    "Column": {
+      "type": "object",
+      "description": "Lays out children vertically.",
+      "properties": {
+        "component": {
+          "const": "Column"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        },
+        "justify": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "spaceBetween",
+            "spaceAround",
+            "spaceEvenly",
+            "stretch"
+          ],
+          "default": "start"
+        },
+        "align": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "stretch"
+          ],
+          "default": "stretch"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Row": {
+      "type": "object",
+      "description": "Lays out children horizontally.",
+      "properties": {
+        "component": {
+          "const": "Row"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        },
+        "justify": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "spaceBetween",
+            "spaceAround",
+            "spaceEvenly",
+            "stretch"
+          ],
+          "default": "start"
+        },
+        "align": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "stretch"
+          ],
+          "default": "stretch"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Card": {
+      "type": "object",
+      "description": "A bordered container with an optional title and one child.",
+      "properties": {
+        "component": {
+          "const": "Card"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain card title."
+        },
+        "child": {
+          "$ref": "common_types.json#/$defs/Child"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "child"
+      ]
+    },
+    "Tabs": {
+      "type": "object",
+      "description": "Shows one child at a time, chosen by the reader from a row of tabs.",
+      "properties": {
+        "component": {
+          "const": "Tabs"
+        },
+        "tabs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "child": {
+                "$ref": "common_types.json#/$defs/Child"
+              }
+            },
+            "required": [
+              "title",
+              "child"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "tabs"
+      ]
+    },
+    "List": {
+      "type": "object",
+      "description": "A list of children, vertical or horizontal.",
+      "properties": {
+        "component": {
+          "const": "List"
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "vertical",
+            "horizontal"
+          ],
+          "default": "vertical"
+        },
+        "align": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "stretch"
+          ],
+          "default": "stretch"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Text": {
+      "type": "object",
+      "description": "Model-written text. `text` accepts the markdown subset of docs/authoring.md.",
+      "metadata": {
+        "extensions": {
+          "com_aimpact_genui": {
+            "textFormat": {
+              "text": "markdown-subset"
+            }
+          }
+        }
+      },
+      "properties": {
+        "component": {
+          "const": "Text"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Body text in the markdown subset."
+        },
+        "variant": {
+          "type": "string",
+          "enum": [
+            "body",
+            "caption"
+          ],
+          "default": "body"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "Narrative": {
+      "type": "object",
+      "description": "AI interpretation: model-written prose drawn with the ai-narrative tokens, apart from verified data.",
+      "metadata": {
+        "extensions": {
+          "com_aimpact_genui": {
+            "textFormat": {
+              "text": "markdown-subset"
+            }
+          }
+        }
+      },
+      "properties": {
+        "component": {
+          "const": "Narrative"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain heading of the narrative."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Body text in the markdown subset."
+        },
+        "citations": {
+          "type": "array",
+          "description": "Ids of the Host-bound blocks this text cites as evidence.",
+          "items": {
+            "$ref": "common_types.json#/$defs/ComponentId"
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "Callout": {
+      "type": "object",
+      "description": "A short highlighted model-written note with a tone.",
+      "metadata": {
+        "extensions": {
+          "com_aimpact_genui": {
+            "textFormat": {
+              "text": "markdown-subset"
+            }
+          }
+        }
+      },
+      "properties": {
+        "component": {
+          "const": "Callout"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain heading of the callout."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Body text in the markdown subset."
+        },
+        "tone": {
+          "type": "string",
+          "enum": [
+            "neutral",
+            "positive",
+            "warning",
+            "negative"
+          ],
+          "default": "neutral"
+        },
+        "citations": {
+          "type": "array",
+          "description": "Ids of the Host-bound blocks this text cites as evidence.",
+          "items": {
+            "$ref": "common_types.json#/$defs/ComponentId"
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "Table": {
+      "type": "object",
+      "description": "Model-filled table. Card presentation only; its cells are model text, never verified data.",
+      "properties": {
+        "component": {
+          "const": "Table"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain table title."
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "align": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "end"
+                ],
+                "default": "start"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 200,
+          "description": "One array of cells per row, in column order.",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "valueText": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Model-written value as text. Leave it out for a missing value."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "columns",
+        "rows"
+      ]
+    },
+    "KeyValue": {
+      "type": "object",
+      "description": "Model-filled label and value pairs. Card presentation only.",
+      "properties": {
+        "component": {
+          "const": "KeyValue"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain title."
+        },
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 40,
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "valueText": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Model-written value as text. Leave it out for a missing value."
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "entries"
+      ]
+    },
+    "MetricTile": {
+      "type": "object",
+      "description": "One model-filled headline figure. Card presentation only; drawn as model text.",
+      "properties": {
+        "component": {
+          "const": "MetricTile"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain label of the figure."
+        },
+        "valueText": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Model-written value as text. Leave it out for a missing value."
+        },
+        "caption": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain secondary line."
+        },
+        "tone": {
+          "type": "string",
+          "enum": [
+            "neutral",
+            "positive",
+            "warning",
+            "negative"
+          ],
+          "default": "neutral"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "label"
+      ]
+    },
+    "Badge": {
+      "type": "object",
+      "description": "A short label with a tone.",
+      "properties": {
+        "component": {
+          "const": "Badge"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain badge text."
+        },
+        "tone": {
+          "type": "string",
+          "enum": [
+            "neutral",
+            "positive",
+            "warning",
+            "negative"
+          ],
+          "default": "neutral"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "label"
+      ]
+    },
+    "Status": {
+      "type": "object",
+      "description": "A block state indicator.",
+      "properties": {
+        "component": {
+          "const": "Status"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "partial",
+            "empty",
+            "degraded",
+            "failed"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain status text; the state name is used when absent."
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "state"
+      ]
+    },
+    "Progress": {
+      "type": "object",
+      "description": "A progress bar.",
+      "properties": {
+        "component": {
+          "const": "Progress"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain label."
+        },
+        "fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "fraction"
+      ]
+    },
+    "Link": {
+      "type": "object",
+      "description": "A link the reader opens; the app's allow-list decides whether an external URL opens.",
+      "properties": {
+        "component": {
+          "const": "Link"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain link text."
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "url"
+      ]
+    },
+    "ChoicePicker": {
+      "type": "object",
+      "description": "Preset choices the reader picks from.",
+      "properties": {
+        "component": {
+          "const": "ChoicePicker"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain label."
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "label",
+              "value"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "value": {
+          "$ref": "common_types.json#/$defs/DataBinding",
+          "description": "Reader input; the data-model path this input writes."
+        },
+        "selectionMode": {
+          "type": "string",
+          "enum": [
+            "single",
+            "multiple"
+          ],
+          "default": "single"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "options",
+        "value"
+      ]
+    },
+    "Form": {
+      "type": "object",
+      "description": "Groups input children and submits them with one action.",
+      "properties": {
+        "component": {
+          "const": "Form"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain form title."
+        },
+        "children": {
+          "$ref": "common_types.json#/$defs/ChildList"
+        },
+        "submitLabel": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain submit button text."
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "children",
+        "submitLabel",
+        "action"
+      ]
+    },
+    "Confirm": {
+      "type": "object",
+      "description": "Asks the reader to confirm before the action is sent.",
+      "properties": {
+        "component": {
+          "const": "Confirm"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain title."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain question shown to the reader."
+        },
+        "confirmLabel": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain confirm button text."
+        },
+        "cancelLabel": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain cancel button text."
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "message",
+        "confirmLabel",
+        "action"
+      ]
+    },
+    "FilterBar": {
+      "type": "object",
+      "description": "A reader filter. Components with a matching visibleWhen show only for the selected values. A FilterBar always shows, so the reader can always change the selection.",
+      "properties": {
+        "component": {
+          "const": "FilterBar"
+        },
+        "filterId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain filter label."
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "label",
+              "value"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "defaultValue": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "component",
+        "filterId",
+        "label",
+        "options",
+        "defaultValue"
+      ]
+    },
+    "UpgradeRequired": {
+      "type": "object",
+      "description": "Placeholder the Host substitutes for a block whose catalog this renderer does not support. Its text comes from gen-ui, not the model.",
+      "properties": {
+        "component": {
+          "const": "UpgradeRequired"
+        },
+        "missingCatalogId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "missingComponent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component"
+      ]
+    },
+    "Image": {
+      "type": "object",
+      "description": "Optional (A2UI basic media). An image from a URL.",
+      "properties": {
+        "component": {
+          "const": "Image"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "altText": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain description for screen readers."
+        },
+        "fit": {
+          "type": "string",
+          "enum": [
+            "contain",
+            "cover"
+          ],
+          "default": "contain"
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "url",
+        "altText"
+      ]
+    },
+    "Video": {
+      "type": "object",
+      "description": "Optional (A2UI basic media). A video player.",
+      "properties": {
+        "component": {
+          "const": "Video"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain title."
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "url"
+      ]
+    },
+    "AudioPlayer": {
+      "type": "object",
+      "description": "Optional (A2UI basic media). An audio player.",
+      "properties": {
+        "component": {
+          "const": "AudioPlayer"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain title."
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "url"
+      ]
+    },
+    "TextField": {
+      "type": "object",
+      "description": "Optional (A2UI basic free-text input). A text input.",
+      "properties": {
+        "component": {
+          "const": "TextField"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain label."
+        },
+        "value": {
+          "$ref": "common_types.json#/$defs/DataBinding",
+          "description": "Reader input; the data-model path this input writes."
+        },
+        "placeholder": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Plain placeholder."
+        },
+        "multiline": {
+          "type": "boolean",
+          "default": false
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/VisibleWhen"
+        }
+      },
+      "required": [
+        "component",
+        "label",
+        "value"
+      ]
+    }
+  },
+  "functions": {},
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        {
+          "$ref": "#/components/Column"
+        },
+        {
+          "$ref": "#/components/Row"
+        },
+        {
+          "$ref": "#/components/Card"
+        },
+        {
+          "$ref": "#/components/Tabs"
+        },
+        {
+          "$ref": "#/components/List"
+        },
+        {
+          "$ref": "#/components/Text"
+        },
+        {
+          "$ref": "#/components/Narrative"
+        },
+        {
+          "$ref": "#/components/Callout"
+        },
+        {
+          "$ref": "#/components/Table"
+        },
+        {
+          "$ref": "#/components/KeyValue"
+        },
+        {
+          "$ref": "#/components/MetricTile"
+        },
+        {
+          "$ref": "#/components/Badge"
+        },
+        {
+          "$ref": "#/components/Status"
+        },
+        {
+          "$ref": "#/components/Progress"
+        },
+        {
+          "$ref": "#/components/Link"
+        },
+        {
+          "$ref": "#/components/ChoicePicker"
+        },
+        {
+          "$ref": "#/components/Form"
+        },
+        {
+          "$ref": "#/components/Confirm"
+        },
+        {
+          "$ref": "#/components/FilterBar"
+        },
+        {
+          "$ref": "#/components/UpgradeRequired"
+        },
+        {
+          "$ref": "#/components/Image"
+        },
+        {
+          "$ref": "#/components/Video"
+        },
+        {
+          "$ref": "#/components/AudioPlayer"
+        },
+        {
+          "$ref": "#/components/TextField"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "component"
+      }
+    },
+    "anyFunction": {
+      "not": {}
+    },
+    "VisibleWhen": {
+      "type": "object",
+      "description": "Shows the component only while the FilterBar whose filterId equals `filter` has one of the values in `in`. Copy this schema byte-for-byte into a catalog's $defs.VisibleWhen.",
+      "properties": {
+        "filter": {
+          "type": "string",
+          "minLength": 1
+        },
+        "in": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "filter",
+        "in"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

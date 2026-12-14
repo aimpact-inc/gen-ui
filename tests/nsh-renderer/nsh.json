@@ -1,0 +1,38 @@
+{
+  "name": "gen-ui native nsh renderer tests",
+  "id": "io.aimpact.genui.nshrenderertests",
+  "rust": "../../crates/gen-ui-nsh",
+  "capabilities": {
+    "host": true
+  },
+  "theme": {
+    "cssVars": {
+      "light": {
+        "background": "#faf9f5",
+        "foreground": "#21201c",
+        "muted": "#efede6",
+        "muted-foreground": "#5f5d57",
+        "primary": "#b5532f",
+        "primary-foreground": "#ffffff",
+        "border": "#e3e0d7",
+        "destructive": "#c4281c",
+        "ai-narrative": "#f3effa",
+        "ai-narrative-foreground": "#3b2f63",
+        "ai-narrative-rule": "#8c7ac2"
+      },
+      "dark": {
+        "background": "#1b1a17",
+        "foreground": "#ecebe6",
+        "muted": "#2c2b27",
+        "muted-foreground": "#a6a39a",
+        "primary": "#e07a52",
+        "primary-foreground": "#1b1a17",
+        "border": "#3c3a34",
+        "destructive": "#f0645a",
+        "ai-narrative": "#26213a",
+        "ai-narrative-foreground": "#d9d0f5",
+        "ai-narrative-rule": "#7a68b8"
+      }
+    }
+  }
+}

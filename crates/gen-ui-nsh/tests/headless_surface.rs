@@ -1,0 +1,685 @@
+#![forbid(unsafe_code)]
+//! Pure-Rust headless NSH 0.9 integration tests for `gen-ui-nsh` (Zero QuickJS).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use gen_ui_nsh::{
+    AcceptedAction, CatalogRegistryHandle, ComponentFallbackProps, DesignRecipe, DiagnosticKind,
+    NativeComponentRenderer, ReaderStateHandle, StandardStrings, SurfaceActionEvent,
+    SurfaceDiagnosticEvent, SurfaceOpenLinkEvent, SurfaceProjection, SurfaceRetryEvent,
+    compute_visible_ids, data_as_of, gen_ui_surface,
+};
+use nsh_base::button;
+use nsh_core::element::EngineContext;
+use nsh_core::prelude::*;
+use nsh_engine::EngineConfig;
+use nsh_testing::{Headless, windowed_root};
+use serde_json::{Value, json};
+
+fn create_surface(surface_id: &str, components: Value, data_model: Value) -> Value {
+    json!({
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": surface_id,
+            "catalogId": "aimpact-inc/gen-ui/standard/v1",
+            "components": components,
+            "dataModel": data_model,
+        }
+    })
+}
+
+fn start_with_context<C, T>(ctx_val: T) -> Headless
+where
+    C: Component<Props = ()>,
+    T: Send + Sync + 'static,
+{
+    let config = EngineConfig {
+        viewport: Size::new(Points(1000.0), Points(2400.0)),
+        context: EngineContext::default().with(ctx_val),
+        ..EngineConfig::new(windowed_root::<C>())
+    };
+    Headless::start(config).expect("headless engine starts")
+}
+
+// --- Test 1: All standard + D-G2 components, interactive inputs, forms, Confirm, FilterBar, Link ---
+
+#[derive(Clone, Default)]
+struct FullCatalogHarness {
+    actions: Arc<Mutex<Vec<SurfaceActionEvent>>>,
+    links: Arc<Mutex<Vec<SurfaceOpenLinkEvent>>>,
+    diagnostics: Arc<Mutex<Vec<SurfaceDiagnosticEvent>>>,
+    store: ReaderStateHandle,
+}
+
+struct FullCatalogApp;
+
+impl Component for FullCatalogApp {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _cx: Scope<NoEvent>) -> impl IntoElement {
+        let harness = engine_context::<FullCatalogHarness>()
+            .expect("FullCatalogHarness in EngineContext")
+            .as_ref()
+            .clone();
+        let accepted = signal(Vec::<AcceptedAction>::new());
+
+        let components = json!([
+            {
+                "id": "root",
+                "component": "Column",
+                "children": [
+                    "flt", "nar_ann", "nar_qtr", "txt", "cal", "tbl", "kv",
+                    "mt", "mt_missing", "badge", "st_failed", "st_ready",
+                    "prog", "lnk_ok", "mode_form", "form", "confirm", "upg",
+                    "img", "vid", "aud", "tabs", "card", "row", "lst"
+                ]
+            },
+            {
+                "id": "flt",
+                "component": "FilterBar",
+                "filterId": "period",
+                "label": "Period",
+                "defaultValue": "annual",
+                "options": [
+                    { "label": "Annual", "value": "annual" },
+                    { "label": "Quarterly", "value": "quarterly" }
+                ]
+            },
+            {
+                "id": "nar_ann",
+                "component": "Narrative",
+                "title": "Outlook",
+                "text": "Annual revenue rose **12%**.",
+                "citations": ["mt"],
+                "visibleWhen": { "filter": "period", "in": ["annual"] }
+            },
+            {
+                "id": "nar_qtr",
+                "component": "Narrative",
+                "text": "Quarterly revenue rose 3%.",
+                "visibleWhen": { "filter": "period", "in": ["quarterly"] }
+            },
+            { "id": "txt", "component": "Text", "text": "Margin was `41.5%`." },
+            { "id": "cal", "component": "Callout", "tone": "warning", "text": "Costs grew *9%*." },
+            {
+                "id": "tbl",
+                "component": "Table",
+                "title": "Segments",
+                "columns": [{ "label": "Segment" }, { "label": "Revenue", "align": "end" }],
+                "rows": [[{ "valueText": "Cloud" }, { "valueText": "88.2" }], [{ "valueText": "Devices" }, {}]]
+            },
+            {
+                "id": "kv",
+                "component": "KeyValue",
+                "title": "Facts",
+                "entries": [{ "label": "Employees", "valueText": "1200" }, { "label": "Offices" }]
+            },
+            { "id": "mt", "component": "MetricTile", "label": "Revenue", "valueText": "125.5", "caption": "FY2026", "tone": "positive" },
+            { "id": "mt_missing", "component": "MetricTile", "label": "Net cash" },
+            { "id": "badge", "component": "Badge", "label": "Top 10", "tone": "neutral" },
+            { "id": "st_failed", "component": "Status", "state": "failed" },
+            { "id": "st_ready", "component": "Status", "state": "ready", "label": "Loaded" },
+            { "id": "prog", "component": "Progress", "label": "Coverage 40%", "fraction": 0.4 },
+            { "id": "lnk_ok", "component": "Link", "label": "Allowed source", "url": "https://example.org/allowed" },
+            {
+                "id": "mode_form",
+                "component": "Form",
+                "children": ["choice"],
+                "submitLabel": "Set mode",
+                "action": { "event": { "name": "set_mode", "context": { "mode": { "@path": "/ui/mode" } } } }
+            },
+            {
+                "id": "choice",
+                "component": "ChoicePicker",
+                "label": "Mode",
+                "options": [{ "label": "Brief", "value": "brief" }, { "label": "Full", "value": "full" }],
+                "value": { "@path": "/ui/mode" }
+            },
+            {
+                "id": "form",
+                "component": "Form",
+                "title": "Feedback",
+                "children": ["fields"],
+                "submitLabel": "Send",
+                "action": {
+                    "event": {
+                        "name": "send_feedback",
+                        "context": {
+                            "frequency": { "@path": "/ui/frequency" },
+                            "note": { "@path": "/ui/note" }
+                        }
+                    }
+                }
+            },
+            { "id": "fields", "component": "Column", "children": ["frequency", "note"] },
+            {
+                "id": "frequency",
+                "component": "ChoicePicker",
+                "label": "Frequency",
+                "options": [{ "label": "Weekly", "value": "weekly" }, { "label": "Monthly", "value": "monthly" }],
+                "value": { "@path": "/ui/frequency" }
+            },
+            {
+                "id": "note",
+                "component": "TextField",
+                "label": "Note",
+                "value": { "@path": "/ui/note" },
+                "placeholder": "Write a note"
+            },
+            {
+                "id": "confirm",
+                "component": "Confirm",
+                "message": "Run the refresh?",
+                "confirmLabel": "Run",
+                "cancelLabel": "Dismiss",
+                "action": { "event": { "name": "refresh" } }
+            },
+            { "id": "upg", "component": "UpgradeRequired", "missingCatalogId": "example.org/other/v2" },
+            { "id": "img", "component": "Image", "url": "https://example.org/pic.png", "altText": "Summary visual" },
+            { "id": "vid", "component": "Video", "url": "https://example.org/clip.mp4", "title": "Clip" },
+            { "id": "aud", "component": "AudioPlayer", "url": "https://example.org/note.mp3", "title": "Briefing" },
+            { "id": "tabs", "component": "Tabs", "tabs": [{ "title": "First", "child": "tab_a" }, { "title": "Second", "child": "tab_b" }] },
+            { "id": "tab_a", "component": "Text", "text": "First tab body" },
+            { "id": "tab_b", "component": "Text", "text": "Second tab body" },
+            { "id": "card", "component": "Card", "title": "Card 7", "child": "card_body" },
+            { "id": "card_body", "component": "Text", "text": "Inside the card" },
+            { "id": "row", "component": "Row", "children": ["row_a", "row_b"], "justify": "spaceBetween" },
+            { "id": "row_a", "component": "Badge", "label": "Left" },
+            { "id": "row_b", "component": "Badge", "label": "Right" },
+            { "id": "lst", "component": "List", "children": ["lst_a"] },
+            { "id": "lst_a", "component": "Text", "text": "List item" }
+        ]);
+
+        let surface = create_surface(
+            "cat.r1",
+            components,
+            json!({ "bindings": {}, "status": {}, "ui": { "mode": "brief", "frequency": "weekly", "note": "" } }),
+        );
+
+        let actions_out = Arc::clone(&harness.actions);
+        let links_out = Arc::clone(&harness.links);
+        let diags_out = Arc::clone(&harness.diagnostics);
+        let store_id = harness.store.id();
+
+        view()
+            .flex_col()
+            .w_full()
+            .child(
+                button()
+                    .test_id("accept-feedback")
+                    .on_press(move || {
+                        accepted.set(vec![AcceptedAction {
+                            source_component_id: SharedString::new_static("form"),
+                            name: SharedString::new_static("send_feedback"),
+                        }]);
+                    })
+                    .child(text("Accept feedback")),
+            )
+            .child(
+                data_as_of()
+                    .test_id("as-of-line")
+                    .snapshot(Some(json!({ "asOf": "2026-12-14" })))
+                    .as_of(SharedString::new_static("/asOf")),
+            )
+            .child(
+                gen_ui_surface()
+                    .bot_id(SharedString::new_static("bot1"))
+                    .item_key(SharedString::new_static("cat"))
+                    .surface(Some(surface))
+                    .projection(move || {
+                        Some(SurfaceProjection {
+                            rev: 1,
+                            accepted_actions: accepted.get(),
+                        })
+                    })
+                    .reader_state_id(Some(store_id))
+                    .strings(Some(StandardStrings::default()))
+                    .design_recipe(Some(DesignRecipe {
+                        radius: Some(6.0),
+                        ..DesignRecipe::default()
+                    }))
+                    .on_action(move |ev: &SurfaceActionEvent| {
+                        actions_out.lock().expect("actions").push(ev.clone());
+                    })
+                    .on_open_link(move |ev: &SurfaceOpenLinkEvent| {
+                        links_out.lock().expect("links").push(ev.clone());
+                    })
+                    .on_diagnostic(move |ev: &SurfaceDiagnosticEvent| {
+                        diags_out.lock().expect("diags").push(ev.clone());
+                    }),
+            )
+    }
+}
+
+#[test]
+fn rust_only_renders_all_standard_and_dg2_components() {
+    let harness = FullCatalogHarness::default();
+    let mut app = start_with_context::<FullCatalogApp, _>(harness.clone());
+
+    app.wait_for("text:List item").expect("surface rendered");
+    let has_text = |app: &Headless, needle: &str| {
+        app.screen().texts().iter().any(|t| t.contains(needle))
+    };
+    assert!(app.shows("Data as of 2026-12-14"));
+    assert!(app.shows("Inside the card"));
+    assert!(has_text(&app, "Annual revenue rose 12%."));
+    assert!(has_text(&app, "[1]"));
+    assert!(!has_text(&app, "Quarterly revenue rose 3%."));
+    assert!(app.shows("First tab body"));
+    assert!(!app.shows("Second tab body"));
+    assert!(app.shows("example.org/other/v2"));
+    assert!(harness.diagnostics.lock().expect("diags").is_empty());
+
+    // FilterBar switches visibleWhen reactively.
+    app.press("id:a2ui-cat-flt-option-quarterly")
+        .expect("press quarterly");
+    app.wait_for("text:Quarterly revenue rose 3%.")
+        .expect("quarterly shown");
+    assert!(!has_text(&app, "Annual revenue rose 12%."));
+
+    // Tabs switch and persist to external ReaderStateHandle.
+    app.press("id:a2ui-cat-tabs-tab-1").expect("press second tab");
+    app.wait_for("text:Second tab body").expect("second tab shown");
+    assert_eq!(harness.store.get("bot1", "cat", "tabs"), Some(json!(1)));
+
+    // Link emits on_open_link instead of calling open_url directly.
+    app.press("id:a2ui-cat-lnk_ok-link").expect("press link");
+    assert!(app.screen().opened_urls().is_empty());
+    {
+        let links = harness.links.lock().expect("links");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].url.as_str(), "https://example.org/allowed");
+    }
+
+    // ChoicePicker + TextField update @path bindings and submit Form with resolved context.
+    app.press("id:a2ui-cat-frequency-option-monthly")
+        .expect("pick monthly");
+    app.type_text("id:a2ui-cat-note-input", "looks great")
+        .expect("type note");
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:a2ui-cat-note-input")
+            .expect("input text"),
+        Some("looks great")
+    );
+    app.press("id:a2ui-cat-form-submit").expect("submit form");
+    app.press("id:a2ui-cat-confirm-confirm")
+        .expect("confirm action");
+
+    {
+        let actions = harness.actions.lock().expect("actions");
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].name.as_str(), "send_feedback");
+        assert_eq!(actions[0].source_component_id.as_str(), "form");
+        assert_eq!(
+            actions[0].context,
+            json!({ "frequency": "monthly", "note": "looks great" })
+        );
+        assert_eq!(actions[1].name.as_str(), "refresh");
+        assert_eq!(actions[1].source_component_id.as_str(), "confirm");
+    }
+
+    // Host acceptance locks ONLY `form`'s inputs, leaving `mode_form`'s submit button enabled.
+    app.press("id:accept-feedback").expect("accept feedback");
+    assert!(!app.screen().enabled("id:a2ui-cat-form-submit").unwrap());
+    assert!(app.screen().enabled("id:a2ui-cat-mode_form-submit").unwrap());
+
+    // Confirm cancel folds away via ReaderStateStore.
+    app.press("id:a2ui-cat-confirm-cancel")
+        .expect("cancel confirm");
+    assert!(!app.shows("Run the refresh?"));
+}
+
+// --- Test 2: External ReaderStateStore survival across unmount/remount & rev revalidation ---
+
+struct LifecycleApp;
+
+impl Component for LifecycleApp {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _cx: Scope<NoEvent>) -> impl IntoElement {
+        let store = engine_context::<ReaderStateHandle>()
+            .expect("ReaderStateHandle in EngineContext")
+            .as_ref()
+            .clone();
+        let mounted = signal(true);
+        let rev = signal(1u64);
+        let store_id = store.id();
+
+        let rev1_surface = create_surface(
+            "item1.r1",
+            json!([
+                { "id": "root", "component": "Column", "children": ["flt", "tabs", "note", "ann", "qtr"] },
+                {
+                    "id": "flt",
+                    "component": "FilterBar",
+                    "filterId": "period",
+                    "label": "Period",
+                    "defaultValue": "annual",
+                    "options": [
+                        { "label": "Annual", "value": "annual" },
+                        { "label": "Quarterly", "value": "quarterly" }
+                    ]
+                },
+                { "id": "tabs", "component": "Tabs", "tabs": [{ "title": "Tab0", "child": "t0" }, { "title": "Tab1", "child": "t1" }] },
+                { "id": "t0", "component": "Text", "text": "Panel Zero" },
+                { "id": "t1", "component": "Text", "text": "Panel One" },
+                { "id": "note", "component": "TextField", "label": "Draft", "value": { "@path": "/ui/draft" } },
+                { "id": "ann", "component": "Text", "text": "Annual Branch", "visibleWhen": { "filter": "period", "in": ["annual"] } },
+                { "id": "qtr", "component": "Text", "text": "Quarterly Branch", "visibleWhen": { "filter": "period", "in": ["quarterly"] } }
+            ]),
+            json!({ "ui": { "draft": "initial" } }),
+        );
+
+        let rev2_surface = create_surface(
+            "item1.r2",
+            json!([
+                { "id": "root", "component": "Column", "children": ["flt", "tabs", "note", "ann"] },
+                {
+                    "id": "flt",
+                    "component": "FilterBar",
+                    "filterId": "period",
+                    "label": "Period",
+                    "defaultValue": "annual",
+                    "options": [{ "label": "Annual", "value": "annual" }]
+                },
+                { "id": "tabs", "component": "Tabs", "tabs": [{ "title": "Tab0", "child": "t0" }] },
+                { "id": "t0", "component": "Text", "text": "Panel Zero Rev2" },
+                { "id": "note", "component": "TextField", "label": "Draft", "value": { "@path": "/ui/draft" } },
+                { "id": "ann", "component": "Text", "text": "Annual Branch Rev2", "visibleWhen": { "filter": "period", "in": ["annual"] } }
+            ]),
+            json!({ "ui": { "draft": "fresh-r2" } }),
+        );
+
+        view()
+            .flex_col()
+            .w_full()
+            .child(
+                button()
+                    .test_id("toggle-mount")
+                    .on_press(move || mounted.update(|m| *m = !*m))
+                    .child(text("Toggle")),
+            )
+            .child(
+                button()
+                    .test_id("bump-rev2")
+                    .on_press(move || rev.set(2))
+                    .child(text("Rev2")),
+            )
+            .child(when(
+                move || mounted.get(),
+                move || {
+                    let s1 = rev1_surface.clone();
+                    let s2 = rev2_surface.clone();
+                    let sid = store_id.clone();
+                    gen_ui_surface()
+                        .bot_id(SharedString::new_static("bot"))
+                        .item_key(SharedString::new_static("item1"))
+                        .reader_state_id(Some(sid))
+                        .surface(move || Some(if rev.get() == 1 { s1.clone() } else { s2.clone() }))
+                        .projection(move || {
+                            Some(SurfaceProjection {
+                                rev: rev.get(),
+                                accepted_actions: Vec::new(),
+                            })
+                        })
+                },
+            ))
+    }
+}
+
+#[test]
+fn external_reader_state_survives_unmount_remount_and_revalidates_across_rev() {
+    let store = ReaderStateHandle::new();
+    let mut app = start_with_context::<LifecycleApp, _>(store.clone());
+
+    app.wait_for("text:Panel Zero").expect("mounted rev 1");
+    app.press("id:a2ui-item1-flt-option-quarterly")
+        .expect("select quarterly");
+    app.press("id:a2ui-item1-tabs-tab-1")
+        .expect("select tab 1");
+    app.clear("id:a2ui-item1-note-input").expect("clear input");
+    app.type_text("id:a2ui-item1-note-input", "edited-in-r1")
+        .expect("type draft");
+
+    app.wait_for("text:Quarterly Branch").expect("qtr visible");
+    app.wait_for("text:Panel One").expect("tab 1 visible");
+
+    // Unmount and remount at the same rev (1): tab, filter, and `/ui` draft survive.
+    app.press("id:toggle-mount").expect("unmount");
+    assert!(!app.shows("Panel One"));
+    app.press("id:toggle-mount").expect("remount");
+    app.wait_for("text:Panel One").expect("tab 1 survived");
+    assert!(app.shows("Quarterly Branch"));
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:a2ui-item1-note-input")
+            .expect("draft text"),
+        Some("edited-in-r1")
+    );
+
+    // Sync select helper agrees with mounted filter state.
+    let visible = compute_visible_ids(
+        Some(store.id().as_str()),
+        "bot",
+        "item1",
+        &[
+            json!({ "id": "root", "component": "Column", "children": ["flt", "ann", "qtr"] }),
+            json!({
+                "id": "flt",
+                "component": "FilterBar",
+                "filterId": "period",
+                "label": "Period",
+                "defaultValue": "annual",
+                "options": [{ "label": "Annual", "value": "annual" }, { "label": "Quarterly", "value": "quarterly" }]
+            }),
+            json!({ "id": "ann", "component": "Text", "text": "A", "visibleWhen": { "filter": "period", "in": ["annual"] } }),
+            json!({ "id": "qtr", "component": "Text", "text": "Q", "visibleWhen": { "filter": "period", "in": ["quarterly"] } }),
+        ],
+        "root",
+    );
+    assert_eq!(visible, vec!["flt", "qtr", "root"]);
+
+    // Advance to rev 2: invalid tab/filter reset and rev-1 `/ui` draft resets to rev-2 `/ui`.
+    app.press("id:bump-rev2").expect("bump rev 2");
+    app.wait_for("text:Panel Zero Rev2")
+        .expect("revalidated to tab 0");
+    assert!(app.shows("Annual Branch Rev2"));
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:a2ui-item1-note-input")
+            .expect("rev 2 fresh draft"),
+        Some("fresh-r2")
+    );
+    assert_eq!(store.get("bot", "item1", "tabs"), None);
+    assert_eq!(store.get("bot", "item1", "flt"), None);
+}
+
+// --- Test 3: Native Rust domain catalog, component panic fallback, Host block retry, unknown component ---
+
+#[derive(Clone, Default)]
+struct DomainHarness {
+    registry: CatalogRegistryHandle,
+    actions: Arc<Mutex<Vec<SurfaceActionEvent>>>,
+    retries: Arc<Mutex<Vec<SurfaceRetryEvent>>>,
+    diagnostics: Arc<Mutex<Vec<SurfaceDiagnosticEvent>>>,
+}
+
+struct DomainApp;
+
+impl Component for DomainApp {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _cx: Scope<NoEvent>) -> impl IntoElement {
+        let harness = engine_context::<DomainHarness>()
+            .expect("DomainHarness in EngineContext")
+            .as_ref()
+            .clone();
+
+        let surface = create_surface(
+            "dom.r1",
+            json!([
+                { "id": "root", "component": "Column", "children": ["ok_tile", "broken_viz", "failed_blk", "degraded_blk", "mystery"] },
+                {
+                    "id": "ok_tile",
+                    "component": "KpiBanner",
+                    "@catalogId": "example.org/fin-rust/v1",
+                    "headline": { "@path": "/bindings/headline" },
+                    "action": { "event": { "name": "ack_kpi", "context": {} } }
+                },
+                { "id": "broken_viz", "component": "BrokenViz", "@catalogId": "example.org/fin-rust/v1", "rows": { "@path": "/bindings/rows" } },
+                { "id": "failed_blk", "component": "Text", "text": "Hidden when failed" },
+                { "id": "degraded_blk", "component": "Text", "text": "Partial data" },
+                { "id": "mystery", "component": "NoSuchWidget" }
+            ]),
+            json!({
+                "bindings": { "headline": "FY26 ARR $42M", "rows": ["Q1: 10", "Q2: 12"] },
+                "status": { "failed_blk": "failed", "degraded_blk": "degraded" },
+                "ui": {}
+            }),
+        );
+
+        let actions_out = Arc::clone(&harness.actions);
+        let retries_out = Arc::clone(&harness.retries);
+        let diags_out = Arc::clone(&harness.diagnostics);
+
+        gen_ui_surface()
+            .bot_id(SharedString::new_static("bot"))
+            .item_key(SharedString::new_static("dom"))
+            .surface(Some(surface))
+            .projection(Some(SurfaceProjection {
+                rev: 1,
+                accepted_actions: vec![AcceptedAction {
+                    source_component_id: SharedString::new_static("ok_tile"),
+                    name: SharedString::new_static("ack_kpi"),
+                }],
+            }))
+            .catalog_registry_id(Some(harness.registry.id()))
+            .render_fallback(|fb: &ComponentFallbackProps| {
+                let rows_count = fb
+                    .props
+                    .get("rows")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                view()
+                    .test_id(&format!("dataview-fallback-{}", fb.component_id))
+                    .child(text(SharedString::from(format!(
+                        "DataView fallback ({rows_count} rows): {}",
+                        fb.error
+                    ))))
+            })
+            .on_action(move |ev: &SurfaceActionEvent| {
+                actions_out.lock().expect("actions").push(ev.clone());
+            })
+            .on_retry(move |ev: &SurfaceRetryEvent| {
+                retries_out.lock().expect("retries").push(ev.clone());
+            })
+            .on_diagnostic(move |ev: &SurfaceDiagnosticEvent| {
+                diags_out.lock().expect("diags").push(ev.clone());
+            })
+    }
+}
+
+#[test]
+fn native_rust_domain_catalog_fallback_block_retry_and_unknown_component() {
+    let registry = CatalogRegistryHandle::with_standard();
+    let domain_def = json!({
+        "protocolVersion": "1.0",
+        "catalogId": "example.org/fin-rust/v1",
+        "components": {
+            "KpiBanner": {
+                "type": "object",
+                "properties": {
+                    "component": { "const": "KpiBanner" },
+                    "headline": { "type": "string" },
+                    "action": { "type": "object" }
+                },
+                "required": ["component", "headline"]
+            },
+            "BrokenViz": {
+                "type": "object",
+                "properties": {
+                    "component": { "const": "BrokenViz" },
+                    "rows": { "type": "array" }
+                },
+                "required": ["component"]
+            }
+        }
+    });
+    let mut renderers: BTreeMap<String, NativeComponentRenderer> = BTreeMap::new();
+    renderers.insert(
+        "KpiBanner".to_owned(),
+        Arc::new(|ctx| {
+            let headline = ctx
+                .props
+                .get("headline")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            // Attempt to dispatch an action for a component already accepted in `projection.accepted_actions`.
+            (ctx.dispatch_action)("action");
+            view()
+                .test_id(ctx.test_id)
+                .child(text(SharedString::from(format!("NATIVE: {headline}"))))
+                .into_element()
+        }),
+    );
+    renderers.insert(
+        "BrokenViz".to_owned(),
+        Arc::new(|_ctx| {
+            panic!("simulated visualization renderer failure");
+        }),
+    );
+    registry
+        .with_mut(|reg| reg.register_native_catalog(&domain_def, renderers))
+        .expect("native domain catalog registers");
+
+    let harness = DomainHarness {
+        registry,
+        actions: Arc::new(Mutex::new(Vec::new())),
+        retries: Arc::new(Mutex::new(Vec::new())),
+        diagnostics: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut app = start_with_context::<DomainApp, _>(harness.clone());
+
+    // Native domain component renders with resolved `@path` and ignores duplicate accepted action.
+    app.wait_for("text:NATIVE: FY26 ARR $42M")
+        .expect("native domain component shown");
+    assert!(
+        harness.actions.lock().expect("actions").is_empty(),
+        "already-accepted component must not emit duplicate actions"
+    );
+
+    // Panicking component falls back cleanly via component-level fallback slot with resolved props.
+    app.wait_for("id:dataview-fallback-broken_viz")
+        .expect("fallback rendered");
+    assert!(app.shows("DataView fallback (2 rows): simulated visualization renderer failure"));
+
+    // Failed block shows failed chrome + retry button; degraded block shows content + degraded notice.
+    assert!(app.shows("⚠ This block could not be loaded"));
+    assert!(!app.shows("Hidden when failed"));
+    assert!(app.shows("Partial data"));
+    assert!(app.shows("◑ Part of this data is missing"));
+
+    app.press("id:block-retry-failed_blk")
+        .expect("press retry button");
+    {
+        let retries = harness.retries.lock().expect("retries");
+        assert_eq!(retries.len(), 1);
+        assert_eq!(retries[0].component_id.as_str(), "failed_blk");
+    }
+
+    // Unknown component failed closed with diagnostic and took no layout.
+    assert!(!app.screen().matches("id:a2ui-dom-mystery").unwrap());
+    {
+        let diags = harness.diagnostics.lock().expect("diags");
+        assert!(diags.iter().any(|d| {
+            d.kind == DiagnosticKind::UnknownComponent
+                && d.component_id.as_deref() == Some("mystery")
+                && d.component_type.as_deref() == Some("NoSuchWidget")
+        }));
+    }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@aimpact-inc/gen-ui-nsh",
+  "version": "0.2.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./controller": "./src/controller.ts",
+    "./select": "./src/select.ts"
+  },
+  "description": "Thin TSX wrapper, HybridCatalogRegistry, ReaderStateStore helpers, and stale-response controller over native Rust gen-ui-nsh"
+}
