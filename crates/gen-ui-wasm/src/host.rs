@@ -762,15 +762,17 @@ pub fn host_validator_prepare_messages(
 }
 
 #[wasm_bindgen]
-pub fn host_validator_commit_prepared(prepare_id: u32) {
+pub fn host_validator_commit_prepared(prepare_id: u32) -> Result<(), JsError> {
     STORE.with(|s| {
         let mut st = s.borrow_mut();
         if let Some((v_handle, prepared)) = st.prepared.remove(&prepare_id)
             && let Some(v) = st.validators.get_mut(&v_handle)
         {
-            v.commit(prepared);
+            v.commit(prepared)
+                .map_err(|err| JsError::new(&err.message))?;
         }
-    });
+        Ok(())
+    })
 }
 
 #[wasm_bindgen]

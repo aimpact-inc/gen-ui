@@ -1,4 +1,5 @@
 import {
+  A2uiV1MessageValidator,
   ADMISSION_ERROR_CODES,
   admitModelSubmission,
   canonicalJson,
@@ -3457,6 +3458,32 @@ export async function runAdmissionSuite(
       },
     });
     assertHasErrorCode(hbLocalAllOf, "registration_prop_type", "unified:hb_local_allof", parityLog, "/components/Metric/properties/label");
+
+    const validator = new A2uiV1MessageValidator(cats);
+    const prepareSurface = (surfaceId: string) => {
+      const prepared = validator.prepareMessages([
+        {
+          version: "1.0",
+          createSurface: { surfaceId, catalogId: catId, components: [{ id: "root", component: "Leaf" }] },
+        },
+      ]);
+      assert(prepared.ok, `prepare ${surfaceId} failed: ${JSON.stringify(prepared)}`);
+      return prepared;
+    };
+    const first = prepareSurface("s_first");
+    const stale = prepareSurface("s_stale");
+    first.commit();
+    let staleError: unknown;
+    try {
+      stale.commit();
+    } catch (err) {
+      staleError = err;
+    }
+    assert(staleError instanceof Error, "a stale prepared batch must throw on commit");
+    assert(
+      validator.hasSurface("s_first") && !validator.hasSurface("s_stale"),
+      "a stale commit must leave the committed surfaces unchanged",
+    );
 
     parityLog.push("unified:parity=>ok");
   });

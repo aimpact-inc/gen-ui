@@ -441,9 +441,7 @@ fn assert_batch_parity(
             true,
             None,
         )
-        .map(|prep| {
-            core_validator.commit_prepared(prep);
-        });
+        .and_then(|prep| core_validator.commit_prepared(prep).map_err(|e| vec![e]));
     let host_res = host_validator.validate_messages(messages, None);
 
     assert_eq!(

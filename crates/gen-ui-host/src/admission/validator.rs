@@ -186,8 +186,13 @@ impl A2uiV1MessageValidator {
     }
 
     /// Commits a previously prepared batch produced by [`Self::prepare_messages`].
-    pub fn commit(&mut self, prepared: PreparedSurfaces) {
-        let _ = self.inner.commit_prepared(prepared.0);
+    ///
+    /// Fails without changing state when another batch was committed after the prepare.
+    pub fn commit(&mut self, prepared: PreparedSurfaces) -> Result<(), A2uiMessageValidationError> {
+        self.inner
+            .commit_prepared(prepared.0)
+            .map(|_| ())
+            .map_err(A2uiMessageValidationError::from_core)
     }
 
     /// Validates `messages` against a cloned surface snapshot without mutating `self`.
@@ -213,8 +218,7 @@ impl A2uiV1MessageValidator {
         call_config: Option<ValidationConfig>,
     ) -> Result<(), Vec<A2uiMessageValidationError>> {
         let prepared = self.prepare_messages(messages, call_config)?;
-        self.commit(prepared);
-        Ok(())
+        self.commit(prepared).map_err(|e| vec![e])
     }
 }
 

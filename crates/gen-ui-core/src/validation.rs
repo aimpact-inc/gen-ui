@@ -74,6 +74,7 @@ pub struct StoredComponentEntry {
 pub struct PreparedBatch {
     surfaces: BTreeMap<String, SurfaceState>,
     next_rev: u64,
+    base_generation: u64,
 }
 
 impl PreparedBatch {
@@ -107,6 +108,8 @@ pub struct SurfaceValidator {
     parse_options: ParseMessageOptions,
     surfaces: BTreeMap<String, SurfaceState>,
     last_rev: u64,
+    /// Counts every committed change, including submits, which keep `last_rev`.
+    generation: u64,
 }
 
 impl SurfaceValidator {
@@ -123,6 +126,7 @@ impl SurfaceValidator {
             parse_options: ParseMessageOptions::strict(),
             surfaces: BTreeMap::new(),
             last_rev: 0,
+            generation: 0,
         }
     }
 
@@ -310,6 +314,7 @@ impl SurfaceValidator {
         Ok(PreparedBatch {
             surfaces: working,
             next_rev,
+            base_generation: self.generation,
         })
     }
 
@@ -327,11 +332,23 @@ impl SurfaceValidator {
     }
 
     /// Atomically commits a [`PreparedBatch`] produced by [`Self::prepare_batch`] or
-    /// [`Self::prepare_batch_value`], returning the new monotonic revision number.
-    pub fn commit_prepared(&mut self, prepared: PreparedBatch) -> u64 {
+    /// [`Self::prepare_batch_value`] on this validator, returning the new monotonic revision number.
+    ///
+    /// A prepared batch holds a full state snapshot, so it fails with
+    /// [`ErrorCode::StaleRevision`] when this validator committed, submitted or dismissed
+    /// anything after the prepare. The committed state then stays as it is.
+    pub fn commit_prepared(&mut self, prepared: PreparedBatch) -> Result<u64, CoreError> {
+        if prepared.base_generation != self.generation {
+            return Err(CoreError::policy(
+                ErrorCode::StaleRevision,
+                "",
+                "Prepared batch is stale: the validator state changed after it was prepared",
+            ));
+        }
         self.surfaces = prepared.surfaces;
         self.last_rev = prepared.next_rev;
-        self.last_rev
+        self.generation += 1;
+        Ok(self.last_rev)
     }
 
     /// Validates and atomically applies a batch of A2UI v1.0 wire messages.
@@ -350,7 +367,7 @@ impl SurfaceValidator {
         integrity_boundary: bool,
     ) -> Result<u64, Vec<CoreError>> {
         let prepared = self.prepare_batch(messages, mode, integrity_boundary, None)?;
-        Ok(self.commit_prepared(prepared))
+        self.commit_prepared(prepared).map_err(|e| vec![e])
     }
 
     /// Runs an explicit Stage-2 integrity boundary check over all currently active surfaces.
@@ -458,6 +475,7 @@ impl SurfaceValidator {
                 .map_err(|e| vec![e.with_surface_id(surface_id)])?;
         }
 
+        self.generation += 1;
         surface.data_model = candidate_model;
         surface
             .submit_locks
@@ -535,6 +553,7 @@ impl SurfaceValidator {
                 Some(surface_id),
             )
             .map_err(|e| vec![e])?;
+        self.generation += 1;
 
         Ok(())
     }
@@ -1909,10 +1928,16 @@ mod tests {
         let prepared = validator
             .prepare_batch_value(&flat, ValidationMode::TwoStage, true, None)
             .expect("prepare succeeds");
-        let rev = validator.commit_prepared(prepared);
+        let stale = prepared.clone();
+        let rev = validator.commit_prepared(prepared).expect("fresh commit");
         assert_eq!(rev, 1);
         assert!(validator.has_surface("s1"));
         assert_eq!(validator.surface_component_ids("s1"), vec!["root"]);
+
+        // A snapshot prepared before that commit must not replace the newer state.
+        let err = validator.commit_prepared(stale).unwrap_err();
+        assert_eq!(err.code, ErrorCode::StaleRevision);
+        assert_eq!(validator.last_rev(), 1);
     }
 
     #[test]
@@ -1955,7 +1980,7 @@ mod tests {
                 Some(allow_orphans),
             )
             .expect("call_config allows orphan for this call");
-        validator.commit_prepared(prepared);
+        validator.commit_prepared(prepared).expect("fresh commit");
         assert_eq!(validator.surface_component_ids("s_orphan"), vec!["loose", "root"]);
 
         // Subsequent call without override still enforces strict default_config
