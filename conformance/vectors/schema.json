@@ -1,0 +1,542 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aimpact.dev/gen-ui/conformance/vectors/schema.json",
+  "title": "gen-ui Cross-Language A2UI v1.0 Semantic Conformance Vector Suite",
+  "description": "Language-agnostic JSON schema for conformance/vectors/*.json consumed by both Rust (gen-ui-core) and TypeScript test runners.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "gen-ui.conformance-vectors/v1"
+    },
+    "suite": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "authority_order": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 5,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "vectors": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/Vector"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "suite",
+    "description",
+    "authority_order",
+    "vectors"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "CatalogKey": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "basic",
+        "fin-ui"
+      ]
+    },
+    "ProfileName": {
+      "type": "string",
+      "enum": [
+        "default_a2ui",
+        "excelrs_strict",
+        "host_bound_genui"
+      ]
+    },
+    "ErrorKind": {
+      "type": "string",
+      "enum": [
+        "schema_invalid",
+        "unknown_component",
+        "unknown_catalog",
+        "duplicate_component_id",
+        "missing_root",
+        "dangling_reference",
+        "cycle_detected",
+        "orphan_component",
+        "recursion_limit",
+        "surface_lifecycle",
+        "composition_violation",
+        "invalid_pointer",
+        "data_model_error",
+        "policy_shared_child",
+        "policy_max_components",
+        "policy_max_depth",
+        "policy_max_text_bytes",
+        "policy_disallowed_component",
+        "policy_media_or_url_disallowed",
+        "policy_prefill_disallowed",
+        "policy_write_path_disallowed",
+        "policy_form_constraint",
+        "policy_one_shot_locked",
+        "policy_stale_revision"
+      ]
+    },
+    "PolicyOverrides": {
+      "type": "object",
+      "properties": {
+        "allow_shared_children": { "type": "boolean" },
+        "max_components": { "type": ["integer", "null"], "minimum": 1 },
+        "max_depth": { "type": ["integer", "null"], "minimum": 1 },
+        "max_text_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "allowed_components": {
+          "type": ["array", "null"],
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "disallow_media_and_urls": { "type": "boolean" },
+        "allow_data_model_prefill": { "type": "boolean" },
+        "allow_update_data_model": { "type": "boolean" },
+        "writable_path_prefixes": {
+          "type": ["array", "null"],
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "forbidden_write_prefixes": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "require_inputs_in_form": { "type": "boolean" },
+        "forbid_nested_forms": { "type": "boolean" },
+        "require_unique_input_paths": { "type": "boolean" },
+        "one_shot_submit_lock": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "PolicySpec": {
+      "type": "object",
+      "properties": {
+        "profile": { "$ref": "#/$defs/ProfileName" },
+        "overrides": { "$ref": "#/$defs/PolicyOverrides" }
+      },
+      "required": ["profile"],
+      "additionalProperties": false
+    },
+    "OutcomeExpect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": { "const": true },
+            "rev": { "type": "integer", "minimum": 1 }
+          },
+          "required": ["ok"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ok": { "const": false },
+            "error_kind": { "$ref": "#/$defs/ErrorKind" }
+          },
+          "required": ["ok", "error_kind"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Vector": {
+      "oneOf": [
+        { "$ref": "#/$defs/ValidationBatchVector" },
+        { "$ref": "#/$defs/DataModelBindingVector" },
+        { "$ref": "#/$defs/VisibleWhenSelectVector" },
+        { "$ref": "#/$defs/ReaderStateVector" },
+        { "$ref": "#/$defs/PolicySubmitSessionVector" }
+      ]
+    },
+    "ValidationBatchStep": {
+      "type": "object",
+      "properties": {
+        "messages": {
+          "type": "array"
+        },
+        "integrity_boundary": {
+          "type": "boolean"
+        },
+        "expect": {
+          "$ref": "#/$defs/OutcomeExpect"
+        }
+      },
+      "required": ["messages", "integrity_boundary", "expect"],
+      "additionalProperties": false
+    },
+    "ValidationBatchVector": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "const": "validation_batch" },
+        "description": { "type": "string", "minLength": 1 },
+        "authority_tier": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "authority_ref": { "type": "string", "minLength": 1 },
+        "ruling": { "type": "string", "minLength": 1 },
+        "catalogs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/CatalogKey" }
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["two_stage", "single_message_strict"]
+        },
+        "policy": { "$ref": "#/$defs/PolicySpec" },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ValidationBatchStep" }
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "description",
+        "authority_tier",
+        "authority_ref",
+        "ruling",
+        "catalogs",
+        "mode",
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "DataModelStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "update_data_model" },
+            "path": { "type": "string" },
+            "value": {},
+            "expect": { "$ref": "#/$defs/OutcomeExpect" }
+          },
+          "required": ["op", "path", "value", "expect"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "input_write" },
+            "path": { "type": "string" },
+            "value": {},
+            "expect": { "$ref": "#/$defs/OutcomeExpect" }
+          },
+          "required": ["op", "path", "value", "expect"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "read_path" },
+            "path": { "type": "string" },
+            "context_path": { "type": "string" },
+            "expect_value": {},
+            "expect_absent": { "const": true },
+            "expect_error": {
+              "type": "object",
+              "properties": {
+                "error_kind": { "$ref": "#/$defs/ErrorKind" }
+              },
+              "required": ["error_kind"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["op", "path"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "expect_data_model" },
+            "expected": { "type": "object" }
+          },
+          "required": ["op", "expected"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DataModelBindingVector": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "const": "data_model_binding" },
+        "description": { "type": "string", "minLength": 1 },
+        "authority_tier": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "authority_ref": { "type": "string", "minLength": 1 },
+        "ruling": { "type": "string", "minLength": 1 },
+        "policy": { "$ref": "#/$defs/PolicySpec" },
+        "initial_data_model": { "type": "object" },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/DataModelStep" }
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "description",
+        "authority_tier",
+        "authority_ref",
+        "ruling",
+        "initial_data_model",
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "FilterSpecExpect": {
+      "type": "object",
+      "properties": {
+        "filter_id": { "type": "string", "minLength": 1 },
+        "default_value": { "type": "string", "minLength": 1 },
+        "values": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "required": ["filter_id", "default_value", "values"],
+      "additionalProperties": false
+    },
+    "VisibleWhenSelectVector": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "const": "visible_when_select" },
+        "description": { "type": "string", "minLength": 1 },
+        "authority_tier": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "authority_ref": { "type": "string", "minLength": 1 },
+        "ruling": { "type": "string", "minLength": 1 },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "is_visible",
+            "visible_ids",
+            "collect_filters",
+            "selection_of",
+            "enumerate_selections",
+            "validate_schema"
+          ]
+        },
+        "visible_when": {},
+        "selection": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "components": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "root_id": { "type": "string", "minLength": 1 },
+        "stored": { "type": "object" },
+        "expect_bool": { "type": "boolean" },
+        "expect_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "expect_filters": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/FilterSpecExpect" }
+        },
+        "expect_selection": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "expect_selections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        },
+        "expect": { "$ref": "#/$defs/OutcomeExpect" }
+      },
+      "required": [
+        "id",
+        "kind",
+        "description",
+        "authority_tier",
+        "authority_ref",
+        "ruling",
+        "operation"
+      ],
+      "additionalProperties": false
+    },
+    "ReaderStateStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "set_component" },
+            "bot_id": { "type": "string", "minLength": 1 },
+            "item_key": { "type": "string", "minLength": 1 },
+            "component_id": { "type": "string", "minLength": 1 },
+            "value": {}
+          },
+          "required": ["op", "bot_id", "item_key", "component_id", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "get_component" },
+            "bot_id": { "type": "string", "minLength": 1 },
+            "item_key": { "type": "string", "minLength": 1 },
+            "component_id": { "type": "string", "minLength": 1 },
+            "expect_value": {},
+            "expect_absent": { "const": true }
+          },
+          "required": ["op", "bot_id", "item_key", "component_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "revalidate_rev" },
+            "bot_id": { "type": "string", "minLength": 1 },
+            "item_key": { "type": "string", "minLength": 1 },
+            "components": {
+              "type": "array",
+              "items": { "type": "object" }
+            }
+          },
+          "required": ["op", "bot_id", "item_key", "components"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "set_ui_draft" },
+            "bot_id": { "type": "string", "minLength": 1 },
+            "item_key": { "type": "string", "minLength": 1 },
+            "rev": { "type": "integer", "minimum": 1 },
+            "ui": {}
+          },
+          "required": ["op", "bot_id", "item_key", "rev", "ui"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "get_ui_draft" },
+            "bot_id": { "type": "string", "minLength": 1 },
+            "item_key": { "type": "string", "minLength": 1 },
+            "rev": { "type": "integer", "minimum": 1 },
+            "expect_value": {},
+            "expect_absent": { "const": true }
+          },
+          "required": ["op", "bot_id", "item_key", "rev"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ReaderStateVector": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "const": "reader_state" },
+        "description": { "type": "string", "minLength": 1 },
+        "authority_tier": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "authority_ref": { "type": "string", "minLength": 1 },
+        "ruling": { "type": "string", "minLength": 1 },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ReaderStateStep" }
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "description",
+        "authority_tier",
+        "authority_ref",
+        "ruling",
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "PolicySubmitStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "present" },
+            "messages": { "type": "array" },
+            "expect": { "$ref": "#/$defs/OutcomeExpect" }
+          },
+          "required": ["op", "messages", "expect"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "submit" },
+            "surface_id": { "type": "string", "minLength": 1 },
+            "rev": { "type": "integer", "minimum": 1 },
+            "component_id": { "type": "string", "minLength": 1 },
+            "values": { "type": "object" },
+            "expect": { "$ref": "#/$defs/OutcomeExpect" }
+          },
+          "required": ["op", "surface_id", "rev", "component_id", "values", "expect"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "dismiss" },
+            "surface_id": { "type": "string", "minLength": 1 },
+            "rev": { "type": "integer", "minimum": 1 },
+            "component_id": { "type": "string", "minLength": 1 },
+            "expect": { "$ref": "#/$defs/OutcomeExpect" }
+          },
+          "required": ["op", "surface_id", "rev", "component_id", "expect"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PolicySubmitSessionVector": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "const": "policy_submit_session" },
+        "description": { "type": "string", "minLength": 1 },
+        "authority_tier": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "authority_ref": { "type": "string", "minLength": 1 },
+        "ruling": { "type": "string", "minLength": 1 },
+        "catalogs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/CatalogKey" }
+        },
+        "policy": { "$ref": "#/$defs/PolicySpec" },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PolicySubmitStep" }
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "description",
+        "authority_tier",
+        "authority_ref",
+        "ruling",
+        "catalogs",
+        "policy",
+        "steps"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

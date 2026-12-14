@@ -1,0 +1,317 @@
+{
+  "schema_version": "gen-ui.conformance-vectors/v1",
+  "suite": "topology-children",
+  "description": "Adjudicated duplicate-child and shared-child topology vectors: default A2UI v1.0 permits acyclic DAG references (duplicate child in one parent and shared child across two parents) while rejecting duplicate component definition IDs; strict-tree enforcement lives exclusively in Tier 5 AdmissionPolicy (allow_shared_children: false).",
+  "authority_order": [
+    "A2UI v1.0 Spec & Schema (a2ui@5086aa3)",
+    "Upstream Core Blueprint & Conformance (a2ui@5086aa3)",
+    "gen-ui Extension Contract (schemas/com_aimpact_genui.json, schemas/visible-when.json)",
+    "Domain Catalog Contract (catalogs/standard/catalog.json)",
+    "App AdmissionPolicy"
+  ],
+  "vectors": [
+    {
+      "id": "topology.duplicate_component_id_rejected_default_a2ui",
+      "kind": "validation_batch",
+      "description": "Defining two components with the same id in one components array is rejected even in default A2UI mode.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 blueprints/modules/a2ui_core.blueprint.md:L961; conformance/core/validator_v1_0.yaml:L1079-1119",
+      "ruling": "Duplicate component definition IDs within one message are always a protocol IntegrityError.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_dup_id",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["dup"] },
+                  { "id": "dup", "component": "Text", "text": "First" },
+                  { "id": "dup", "component": "Text", "text": "Second" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "duplicate_component_id" }
+        }
+      ]
+    },
+    {
+      "id": "topology.duplicate_child_in_one_parent_accepted_default_a2ui",
+      "kind": "validation_batch",
+      "description": "Listing the same child component ID twice in one parent's children array is accepted under default A2UI v1.0 semantics.",
+      "authority_tier": 1,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/json/common_types.json:L78-86; specification/v1_0/docs/a2ui_protocol.md:L781-787",
+      "ruling": "A2UI v1.0 ChildList defines no uniqueItems constraint and the adjacency list model allows acyclic reuse of a component definition.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_dup_child_a2ui",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["t1", "t1"] },
+                  { "id": "t1", "component": "Text", "text": "Repeated child" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "topology.duplicate_child_in_one_parent_rejected_strict_tree",
+      "kind": "validation_batch",
+      "description": "Listing the same child component ID twice in one parent is rejected when AdmissionPolicy sets allow_shared_children: false.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L864-872",
+      "ruling": "Strict-tree enforcement (allow_shared_children: false) is a Tier 5 AdmissionPolicy restriction that rejects duplicate child references in one parent.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": {
+        "profile": "default_a2ui",
+        "overrides": { "allow_shared_children": false }
+      },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_dup_child_strict",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["t1", "t1"] },
+                  { "id": "t1", "component": "Text", "text": "Repeated child" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_shared_child" }
+        }
+      ]
+    },
+    {
+      "id": "topology.shared_child_across_two_parents_accepted_default_a2ui",
+      "kind": "validation_batch",
+      "description": "A diamond DAG where two distinct parents reference the same shared child is accepted under default A2UI v1.0 semantics.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 conformance/core/node_resolution.yaml:L150-188; conformance/test_data/node/shared_child.yaml:L15-21",
+      "ruling": "Upstream A2UI conformance explicitly verifies shared child definitions mounted under two parents as independent rendered instances.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_shared_a2ui",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["left", "right"] },
+                  { "id": "left", "component": "Card", "child": "shared" },
+                  { "id": "right", "component": "Card", "child": "shared" },
+                  { "id": "shared", "component": "Text", "text": "Shared across two cards" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "topology.shared_child_across_two_parents_rejected_strict_tree",
+      "kind": "validation_batch",
+      "description": "A diamond DAG where two distinct parents reference the same shared child is rejected when AdmissionPolicy sets allow_shared_children: false.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L864-872",
+      "ruling": "Strict-tree enforcement (allow_shared_children: false) rejects any component reachable via more than one parent edge.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": {
+        "profile": "default_a2ui",
+        "overrides": { "allow_shared_children": false }
+      },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_shared_strict",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["left", "right"] },
+                  { "id": "left", "component": "Card", "child": "shared" },
+                  { "id": "right", "component": "Card", "child": "shared" },
+                  { "id": "shared", "component": "Text", "text": "Shared across two cards" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_shared_child" }
+        }
+      ]
+    },
+    {
+      "id": "topology.shared_child_rejected_excelrs_profile",
+      "kind": "validation_batch",
+      "description": "The excelrs_strict AdmissionPolicy profile rejects shared children across two parents without changing core A2UI defaults.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L864-872",
+      "ruling": "excelrs_strict enables allow_shared_children: false at Tier 5.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "excelrs_strict" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_shared_excelrs",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["left", "right"] },
+                  { "id": "left", "component": "Card", "child": "shared" },
+                  { "id": "right", "component": "Card", "child": "shared" },
+                  { "id": "shared", "component": "Text", "text": "Shared" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_shared_child" }
+        }
+      ]
+    },
+    {
+      "id": "topology.strict_tree_distinct_children_accepted_excelrs_profile",
+      "kind": "validation_batch",
+      "description": "A single-parent tree with distinct child IDs passes excelrs_strict AdmissionPolicy.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3; excelrs crates/excelrs-actor/src/surface.rs:L864-872",
+      "ruling": "A strict tree where every non-root component has exactly one incoming parent edge satisfies allow_shared_children: false.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "excelrs_strict" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_tree_ok",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["left", "right"] },
+                  { "id": "left", "component": "Card", "child": "t_left" },
+                  { "id": "right", "component": "Card", "child": "t_right" },
+                  { "id": "t_left", "component": "Text", "text": "Left" },
+                  { "id": "t_right", "component": "Text", "text": "Right" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "topology.tabs_shared_child_accepted_default_a2ui",
+      "kind": "validation_batch",
+      "description": "Two tabs referencing the same child panel are accepted under default A2UI v1.0 semantics.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 conformance/core/node_resolution.yaml:L150-188",
+      "ruling": "Structured nested child slots (Tabs.tabs[].child) obey the same acyclic DAG rules as direct child references.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_tabs_shared_ok",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Tabs",
+                    "tabs": [
+                      { "title": "Overview", "child": "panel" },
+                      { "title": "Mirror", "child": "panel" }
+                    ]
+                  },
+                  { "id": "panel", "component": "Text", "text": "Shared tab panel" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "topology.tabs_shared_child_rejected_strict_tree",
+      "kind": "validation_batch",
+      "description": "Two tabs referencing the same child panel are rejected when AdmissionPolicy sets allow_shared_children: false.",
+      "authority_tier": 5,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D3",
+      "ruling": "Strict-tree enforcement applies uniformly across all schema-declared child slots, including Tabs.tabs[].child.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": {
+        "profile": "default_a2ui",
+        "overrides": { "allow_shared_children": false }
+      },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_tabs_shared_reject",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Tabs",
+                    "tabs": [
+                      { "title": "Overview", "child": "panel" },
+                      { "title": "Mirror", "child": "panel" }
+                    ]
+                  },
+                  { "id": "panel", "component": "Text", "text": "Shared tab panel" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "policy_shared_child" }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,539 @@
+{
+  "schema_version": "gen-ui.conformance-vectors/v1",
+  "suite": "two-stage-validation",
+  "description": "Adjudicated A2UI v1.0 two-stage graph validation vectors: Phase 1 per-message validation allows deferred child references and out-of-order root while rejecting schema violations, duplicate batch IDs, and cycles; Phase 2 integrity boundary verifies root presence, dangling references, cycles/depth, and orphan reachability.",
+  "authority_order": [
+    "A2UI v1.0 Spec & Schema (a2ui@5086aa3)",
+    "Upstream Core Blueprint & Conformance (a2ui@5086aa3)",
+    "gen-ui Extension Contract (schemas/com_aimpact_genui.json, schemas/visible-when.json)",
+    "Domain Catalog Contract (catalogs/standard/catalog.json)",
+    "App AdmissionPolicy"
+  ],
+  "vectors": [
+    {
+      "id": "two_stage.forward_ref_resolved_in_same_batch",
+      "kind": "validation_batch",
+      "description": "A parent referencing a child delivered in a later message of the same batch passes two-stage validation at the batch integrity boundary.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 blueprints/modules/a2ui_core.blueprint.md:L959-973",
+      "ruling": "Phase 1 allows deferred forward references across messages in a batch; Phase 2 verifies reference completeness once the batch is applied.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s1",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["deferred_text"] }
+                ]
+              }
+            },
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s1",
+                "components": [
+                  { "id": "deferred_text", "component": "Text", "text": "Delivered in message 2." }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.out_of_order_root_in_same_batch",
+      "kind": "validation_batch",
+      "description": "A leaf arriving in message 1 and root arriving in message 2 of the same two-stage batch passes at the batch integrity boundary.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 blueprints/modules/a2ui_core.blueprint.md:L959-973",
+      "ruling": "Phase 1 defers root presence across messages in a batch; Phase 2 verifies root presence and reachability once the batch completes.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_ooo_batch",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "leaf", "component": "Text", "text": "Arrived before root." }
+                ]
+              }
+            },
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_ooo_batch",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["leaf"] }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.forward_ref_resolved_across_stream_steps",
+      "kind": "validation_batch",
+      "description": "A forward reference remains valid across non-boundary streamed messages and passes when resolved before the integrity boundary.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 conformance/core/adapter_conformance.yaml:L129-171",
+      "ruling": "Deferred references are legal prior to the integrity boundary and succeed once the missing component arrives before boundary validation.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_stream",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Card", "child": "deferred_leaf" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": false,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_stream",
+                "components": [
+                  { "id": "deferred_leaf", "component": "Text", "text": "Arrived safely." }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.out_of_order_root_arrives_last",
+      "kind": "validation_batch",
+      "description": "Leaf and intermediate components arriving before root pass Phase 1 and succeed once root connects them before the integrity boundary.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 conformance/core/message_processor_v1_0.yaml:L3255-3325",
+      "ruling": "A2UI adjacency lists permit any arrival order during Phase 1; root presence and reachability are checked at the Phase 2 integrity boundary.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_ooo",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1"
+              }
+            },
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_ooo",
+                "components": [
+                  { "id": "leaf_text", "component": "Text", "text": "Streamed Leaf" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": false,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_ooo",
+                "components": [
+                  { "id": "mid_card", "component": "Card", "child": "leaf_text" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": false,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_ooo",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["mid_card"] }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.unresolved_forward_ref_fails_at_boundary",
+      "kind": "validation_batch",
+      "description": "A deferred child reference still missing at the Phase 2 integrity boundary fails closed with dangling_reference.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 blueprints/modules/a2ui_core.blueprint.md:L973",
+      "ruling": "Phase 2 integrity boundary rejects any component referencing a child ID absent from the surface.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_dangling",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["never_sent"] }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "dangling_reference" }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.missing_root_fails_at_boundary",
+      "kind": "validation_batch",
+      "description": "A non-empty surface without a component whose id is 'root' fails closed at the Phase 2 integrity boundary.",
+      "authority_tier": 1,
+      "authority_ref": "a2ui@5086aa3 specification/v1_0/docs/a2ui_protocol.md:L787; blueprints/modules/a2ui_core.blueprint.md:L973",
+      "ruling": "Every non-empty surface must contain a 'root' component at the integrity boundary.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_noroot",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "headline", "component": "Text", "text": "No root here" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "missing_root" }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.self_reference_rejected_in_phase1",
+      "kind": "validation_batch",
+      "description": "A component referencing itself is rejected immediately during Phase 1 even before the integrity boundary.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 blueprints/modules/a2ui_core.blueprint.md:L972,L1430-1435",
+      "ruling": "Phase 1 checks self-references and cycles across all components regardless of allowMissingRoot.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_self",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "loop_card", "component": "Card", "child": "loop_card" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": false,
+          "expect": { "ok": false, "error_kind": "cycle_detected" }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.unrooted_cycle_rejected_in_phase1",
+      "kind": "validation_batch",
+      "description": "A cycle in an unrooted subgraph arriving before root is rejected immediately in Phase 1.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 blueprints/modules/a2ui_core.blueprint.md:L972,L1433-1435",
+      "ruling": "Phase 1 walks every component in the candidate graph so cycles in unrooted subgraphs are rejected before root arrives.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_unrooted_cycle",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "node_a", "component": "Card", "child": "node_b" },
+                  { "id": "node_b", "component": "Card", "child": "node_a" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": false,
+          "expect": { "ok": false, "error_kind": "cycle_detected" }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.rooted_cycle_rejected_at_boundary",
+      "kind": "validation_batch",
+      "description": "A cycle reachable from root fails closed with cycle_detected.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 conformance/core/validator_v1_0.yaml:L187-212",
+      "ruling": "Circular component references are forbidden in all A2UI v1.0 surfaces.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_cycle",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["a"] },
+                  { "id": "a", "component": "Card", "child": "b" },
+                  { "id": "b", "component": "Card", "child": "a" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "cycle_detected" }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.orphan_component_rejected_at_boundary",
+      "kind": "validation_batch",
+      "description": "A newly added component unreachable from root fails closed at the Phase 2 integrity boundary.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 blueprints/modules/a2ui_core.blueprint.md:L973; conformance/core/validator_v1_0.yaml:L259-284",
+      "ruling": "Components added in a batch that are unreachable from root fail the integrity boundary with orphan_component.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_orphan",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["attached"] },
+                  { "id": "attached", "component": "Text", "text": "Attached" },
+                  { "id": "orphan_node", "component": "Text", "text": "Unreachable" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "orphan_component" }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.atomic_rollback_preserves_prior_valid_surface",
+      "kind": "validation_batch",
+      "description": "A rejected incremental update introducing a cycle rolls back atomically, leaving the previously committed surface intact for later valid updates.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 blueprints/modules/a2ui_core.blueprint.md:L966; conformance/core/message_processor_v1_0.yaml:L470-517",
+      "ruling": "Validation runs against a prospective merged candidate graph before mutating committed state; rejected batches leave prior state untouched.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_atomic",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["t1"] },
+                  { "id": "t1", "component": "Text", "text": "Committed v1" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_atomic",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["bad_loop"] },
+                  { "id": "bad_loop", "component": "Card", "child": "root" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "cycle_detected" }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_atomic",
+                "components": [
+                  { "id": "t1", "component": "Text", "text": "Committed v2 after rollback" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.single_message_strict_rejects_forward_ref",
+      "kind": "validation_batch",
+      "description": "In single_message_strict mode (non-batched per-message boundary), a forward ref in message 0 is rejected before message 1 is read.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 blueprints/modules/a2ui_core.blueprint.md:L863,L970",
+      "ruling": "Running STRICT_VALIDATION per individual message checks dangling references after each message rather than at batch end.",
+      "catalogs": ["standard"],
+      "mode": "single_message_strict",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_strict_msg",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["later_child"] }
+                ]
+              }
+            },
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_strict_msg",
+                "components": [
+                  { "id": "later_child", "component": "Text", "text": "Too late for single-message strict." }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "dangling_reference" }
+        }
+      ]
+    },
+    {
+      "id": "two_stage.empty_and_deleted_surface_lifecycle",
+      "kind": "validation_batch",
+      "description": "An empty created surface and a deleted surface are skipped at the integrity boundary; updating a deleted surface fails with surface_lifecycle.",
+      "authority_tier": 2,
+      "authority_ref": "a2ui@5086aa3 blueprints/modules/a2ui_core.blueprint.md:L973; conformance/core/message_processor_v1_0.yaml:L518-545",
+      "ruling": "Empty surfaces (no components yet) and deleted surfaces are skipped at the integrity boundary; mutations on deleted surfaces fail closed.",
+      "catalogs": ["standard"],
+      "mode": "two_stage",
+      "policy": { "profile": "default_a2ui" },
+      "steps": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_life",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1"
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_life",
+                "components": [
+                  { "id": "root", "component": "Text", "text": "Alive" }
+                ]
+              }
+            },
+            {
+              "version": "1.0",
+              "deleteSurface": {
+                "surfaceId": "s_life"
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_life",
+                "components": [
+                  { "id": "root", "component": "Text", "text": "After delete" }
+                ]
+              }
+            }
+          ],
+          "integrity_boundary": true,
+          "expect": { "ok": false, "error_kind": "surface_lifecycle" }
+        }
+      ]
+    }
+  ]
+}

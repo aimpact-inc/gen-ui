@@ -8,6 +8,8 @@ import {
   runUpstreamConformanceSuite,
   VALIDATION_CONFORMANCE_HARNESS,
 } from "../../tests/host/admission/upstream-conformance.ts";
+import { loadSemanticVectorFixtures } from "../../tests/host/admission/load-semantic-vectors.mjs";
+import { runSemanticVectorSuite } from "../../tests/host/admission/semantic-vectors.ts";
 import { ensureUpstream, REPO_ROOT } from "../../tests/s0/setup-upstream.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -83,6 +85,24 @@ console.log(
 );
 
 if (report.failed > 0 || failedCount > 0) {
+  process.exit(1);
+}
+
+const semanticFixtures = loadSemanticVectorFixtures(REPO_ROOT, {
+  standard: loadJson(resolve(REPO_ROOT, "catalogs/standard/catalog.json")),
+  basic: catalogsByRelPath["catalogs/basic/v1/catalog.json"],
+  "fin-ui": loadJson(resolve(REPO_ROOT, "fixtures/catalogs/fin-ui/catalog.json")),
+});
+const semanticReport = runSemanticVectorSuite(runtimeLabel, semanticFixtures);
+for (const r of semanticReport.results) {
+  if (!r.passed) {
+    console.error(`[semantic-vectors] FAIL ${r.name} :: ${r.error}`);
+  }
+}
+console.log(
+  `[semantic-vectors] ${runtimeLabel}: ${semanticReport.passed} passed, ${semanticReport.failed} failed (${semanticReport.recordedTsGaps.length} recorded TS gaps)`,
+);
+if (semanticReport.failed > 0) {
   process.exit(1);
 }
 

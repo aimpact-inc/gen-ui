@@ -1,0 +1,337 @@
+{
+  "schema_version": "gen-ui.conformance-vectors/v1",
+  "suite": "reader-state",
+  "description": "Cross-language vectors for external ReaderStateStore transitions: tab/filter/confirm persistence and revalidation across surface revisions, /ui draft retention within the same rev and automatic reset on rev change, and strict (botId, itemKey) isolation.",
+  "authority_order": [
+    "A2UI v1.0 Spec & Schema (a2ui@5086aa3)",
+    "Upstream Core Blueprint & Conformance (a2ui@5086aa3)",
+    "gen-ui Extension Contract (schemas/com_aimpact_genui.json, schemas/visible-when.json)",
+    "Domain Catalog Contract (catalogs/standard/catalog.json)",
+    "App AdmissionPolicy"
+  ],
+  "vectors": [
+    {
+      "id": "reader_state.tabs_persist_across_rev_and_reset_when_out_of_range",
+      "kind": "reader_state",
+      "description": "Active tab index persists across revisions while within the new revision's tab count and resets when the new revision shrinks below the stored index.",
+      "authority_tier": 3,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D4; gen-ui src/reader-state/index.ts:L42-58; catalogs/standard/nsh/catalog.tsx:L117-125",
+      "ruling": "Tabs reader state keeps a valid non-negative integer index < tabs.length across revisions and clears it when out of bounds.",
+      "steps": [
+        {
+          "op": "set_component",
+          "bot_id": "bot_fin",
+          "item_key": "item_1",
+          "component_id": "main_tabs",
+          "value": 1
+        },
+        {
+          "op": "revalidate_rev",
+          "bot_id": "bot_fin",
+          "item_key": "item_1",
+          "components": [
+            {
+              "id": "main_tabs",
+              "component": "Tabs",
+              "tabs": [
+                { "title": "Overview", "child": "c0" },
+                { "title": "Valuation", "child": "c1" },
+                { "title": "Peers", "child": "c2" }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "get_component",
+          "bot_id": "bot_fin",
+          "item_key": "item_1",
+          "component_id": "main_tabs",
+          "expect_value": 1
+        },
+        {
+          "op": "revalidate_rev",
+          "bot_id": "bot_fin",
+          "item_key": "item_1",
+          "components": [
+            {
+              "id": "main_tabs",
+              "component": "Tabs",
+              "tabs": [
+                { "title": "Overview", "child": "c0" }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "get_component",
+          "bot_id": "bot_fin",
+          "item_key": "item_1",
+          "component_id": "main_tabs",
+          "expect_absent": true
+        }
+      ]
+    },
+    {
+      "id": "reader_state.filter_persists_across_rev_and_resets_when_option_removed",
+      "kind": "reader_state",
+      "description": "A FilterBar's stored value persists across revisions while still offered as an option and resets when the option is removed.",
+      "authority_tier": 3,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D4; gen-ui catalogs/standard/nsh/catalog.tsx:L423-424; src/core/select/index.ts:L88-91",
+      "ruling": "FilterBar reader state survives rev transitions iff the stored string value remains in the new FilterBar's options[].value.",
+      "steps": [
+        {
+          "op": "set_component",
+          "bot_id": "bot_fin",
+          "item_key": "item_2",
+          "component_id": "period_bar",
+          "value": "quarter"
+        },
+        {
+          "op": "revalidate_rev",
+          "bot_id": "bot_fin",
+          "item_key": "item_2",
+          "components": [
+            {
+              "id": "period_bar",
+              "component": "FilterBar",
+              "filterId": "period",
+              "label": "Period",
+              "defaultValue": "year",
+              "options": [
+                { "label": "Quarter", "value": "quarter" },
+                { "label": "Year", "value": "year" }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "get_component",
+          "bot_id": "bot_fin",
+          "item_key": "item_2",
+          "component_id": "period_bar",
+          "expect_value": "quarter"
+        },
+        {
+          "op": "revalidate_rev",
+          "bot_id": "bot_fin",
+          "item_key": "item_2",
+          "components": [
+            {
+              "id": "period_bar",
+              "component": "FilterBar",
+              "filterId": "period",
+              "label": "Period",
+              "defaultValue": "year",
+              "options": [
+                { "label": "Year", "value": "year" },
+                { "label": "TTM", "value": "ttm" }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "get_component",
+          "bot_id": "bot_fin",
+          "item_key": "item_2",
+          "component_id": "period_bar",
+          "expect_absent": true
+        }
+      ]
+    },
+    {
+      "id": "reader_state.removed_component_and_confirm_revalidation",
+      "kind": "reader_state",
+      "description": "Revalidation retains Confirm cancellation while the component exists and deletes entries for components removed in the new revision.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/reader-state/index.ts:L42-58; catalogs/standard/nsh/catalog.tsx:L396-399",
+      "ruling": "Any stored component state whose componentId is absent from the mounted revision is dropped.",
+      "steps": [
+        {
+          "op": "set_component",
+          "bot_id": "bot_ops",
+          "item_key": "item_3",
+          "component_id": "confirm_box",
+          "value": "cancelled"
+        },
+        {
+          "op": "set_component",
+          "bot_id": "bot_ops",
+          "item_key": "item_3",
+          "component_id": "old_tabs",
+          "value": 1
+        },
+        {
+          "op": "revalidate_rev",
+          "bot_id": "bot_ops",
+          "item_key": "item_3",
+          "components": [
+            {
+              "id": "confirm_box",
+              "component": "Confirm",
+              "message": "Proceed?",
+              "confirmLabel": "Yes",
+              "action": { "event": { "name": "proceed" } }
+            }
+          ]
+        },
+        {
+          "op": "get_component",
+          "bot_id": "bot_ops",
+          "item_key": "item_3",
+          "component_id": "confirm_box",
+          "expect_value": "cancelled"
+        },
+        {
+          "op": "get_component",
+          "bot_id": "bot_ops",
+          "item_key": "item_3",
+          "component_id": "old_tabs",
+          "expect_absent": true
+        },
+        {
+          "op": "revalidate_rev",
+          "bot_id": "bot_ops",
+          "item_key": "item_3",
+          "components": [
+            { "id": "root", "component": "Text", "text": "Done" }
+          ]
+        },
+        {
+          "op": "get_component",
+          "bot_id": "bot_ops",
+          "item_key": "item_3",
+          "component_id": "confirm_box",
+          "expect_absent": true
+        }
+      ]
+    },
+    {
+      "id": "reader_state.ui_draft_retained_same_rev_and_reset_on_rev_change",
+      "kind": "reader_state",
+      "description": "A /ui draft survives remounts at the same revision, resets to absent when a different revision is queried, and drops the stale draft.",
+      "authority_tier": 3,
+      "authority_ref": "docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md:D4; gen-ui src/reader-state/index.ts:L25-40",
+      "ruling": "Reader /ui drafts are keyed by (botId, itemKey, rev): matching rev restores the draft, whereas a rev change drops it and starts clean.",
+      "steps": [
+        {
+          "op": "set_ui_draft",
+          "bot_id": "bot_fin",
+          "item_key": "item_draft",
+          "rev": 1,
+          "ui": { "note": "Keep this across virtualization remount", "tags": ["q1"] }
+        },
+        {
+          "op": "get_ui_draft",
+          "bot_id": "bot_fin",
+          "item_key": "item_draft",
+          "rev": 1,
+          "expect_value": { "note": "Keep this across virtualization remount", "tags": ["q1"] }
+        },
+        {
+          "op": "get_ui_draft",
+          "bot_id": "bot_fin",
+          "item_key": "item_draft",
+          "rev": 2,
+          "expect_absent": true
+        },
+        {
+          "op": "get_ui_draft",
+          "bot_id": "bot_fin",
+          "item_key": "item_draft",
+          "rev": 1,
+          "expect_absent": true
+        }
+      ]
+    },
+    {
+      "id": "reader_state.ui_draft_replaced_on_new_rev_without_leaking_prior",
+      "kind": "reader_state",
+      "description": "Writing a /ui draft for a new revision replaces the item's earlier draft.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/reader-state/index.ts:L37-40",
+      "ruling": "Each item keeps at most one /ui draft (for its latest revision); storing rev 2 supersedes rev 1.",
+      "steps": [
+        {
+          "op": "set_ui_draft",
+          "bot_id": "bot_fin",
+          "item_key": "item_replace",
+          "rev": 1,
+          "ui": { "email": "old@example.com" }
+        },
+        {
+          "op": "set_ui_draft",
+          "bot_id": "bot_fin",
+          "item_key": "item_replace",
+          "rev": 2,
+          "ui": { "email": "new@example.com" }
+        },
+        {
+          "op": "get_ui_draft",
+          "bot_id": "bot_fin",
+          "item_key": "item_replace",
+          "rev": 2,
+          "expect_value": { "email": "new@example.com" }
+        },
+        {
+          "op": "get_ui_draft",
+          "bot_id": "bot_fin",
+          "item_key": "item_replace",
+          "rev": 1,
+          "expect_absent": true
+        }
+      ]
+    },
+    {
+      "id": "reader_state.isolated_across_bot_id_and_item_key",
+      "kind": "reader_state",
+      "description": "Component state and /ui drafts are strictly isolated by (botId, itemKey) pairs, including pairs whose concatenation could collide without structured keying.",
+      "authority_tier": 3,
+      "authority_ref": "gen-ui src/reader-state/index.ts:L1-63",
+      "ruling": "Reader state is never shared across items or bots, and key encoding must prevent delimiter collisions (e.g., ('a:b','c') vs ('a','b:c')).",
+      "steps": [
+        {
+          "op": "set_component",
+          "bot_id": "a:b",
+          "item_key": "c",
+          "component_id": "tabs1",
+          "value": 2
+        },
+        {
+          "op": "set_ui_draft",
+          "bot_id": "a:b",
+          "item_key": "c",
+          "rev": 1,
+          "ui": { "x": 1 }
+        },
+        {
+          "op": "get_component",
+          "bot_id": "a",
+          "item_key": "b:c",
+          "component_id": "tabs1",
+          "expect_absent": true
+        },
+        {
+          "op": "get_ui_draft",
+          "bot_id": "a",
+          "item_key": "b:c",
+          "rev": 1,
+          "expect_absent": true
+        },
+        {
+          "op": "get_component",
+          "bot_id": "a:b",
+          "item_key": "c",
+          "component_id": "tabs1",
+          "expect_value": 2
+        },
+        {
+          "op": "get_ui_draft",
+          "bot_id": "a:b",
+          "item_key": "c",
+          "rev": 1,
+          "expect_value": { "x": 1 }
+        }
+      ]
+    }
+  ]
+}
