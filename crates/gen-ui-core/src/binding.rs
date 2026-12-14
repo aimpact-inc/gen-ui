@@ -168,6 +168,26 @@ impl SubmitLockTable {
         self.used.get(component_id).copied()
     }
 
+    /// Checks whether `component_id` may be submitted without mutating lock state.
+    pub fn check_unlocked(
+        &self,
+        component_id: &str,
+        policy: &AdmissionPolicy,
+        surface_id: Option<&str>,
+    ) -> Result<(), CoreError> {
+        if policy.one_shot_submit_lock && self.used.contains_key(component_id) {
+            return Err(CoreError::policy(
+                ErrorCode::SubmitLocked,
+                format!("/components/{component_id}"),
+                format!(
+                    "Component '{component_id}' was already submitted and is locked by one_shot_submit_lock"
+                ),
+            )
+            .with_opt_surface_id(surface_id));
+        }
+        Ok(())
+    }
+
     /// Attempts to lock `component_id` as submitted when `policy.one_shot_submit_lock` is active.
     pub fn record_submit(
         &mut self,
@@ -176,14 +196,7 @@ impl SubmitLockTable {
         policy: &AdmissionPolicy,
         surface_id: Option<&str>,
     ) -> Result<(), CoreError> {
-        if policy.one_shot_submit_lock && self.used.contains_key(component_id) {
-            return Err(CoreError::policy(
-                ErrorCode::SubmitLocked,
-                format!("/components/{component_id}"),
-                format!("Component '{component_id}' was already submitted and is locked by one_shot_submit_lock"),
-            )
-            .with_opt_surface_id(surface_id));
-        }
+        self.check_unlocked(component_id, policy, surface_id)?;
         if policy.one_shot_submit_lock {
             self.used.insert(component_id.to_owned(), outcome);
         }

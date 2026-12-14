@@ -215,6 +215,44 @@ pub fn eval_format_string_template(
     }
 }
 
+fn parse_optional_selection(req: &Value) -> Result<FilterSelection, CoreError> {
+    match req.get("selection") {
+        None | Some(Value::Null) => Ok(FilterSelection::new()),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+            CoreError::validation(
+                ErrorCode::SchemaInvalid,
+                "/selection",
+                format!("Invalid selection map: {e}"),
+            )
+        }),
+    }
+}
+
+fn parse_optional_components(req: &Value) -> Result<Vec<Value>, CoreError> {
+    match req.get("components") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(arr)) => Ok(arr.clone()),
+        Some(_) => Err(CoreError::validation(
+            ErrorCode::SchemaInvalid,
+            "/components",
+            "Expected 'components' to be an array",
+        )),
+    }
+}
+
+fn parse_optional_stored(req: &Value) -> Result<BTreeMap<String, Value>, CoreError> {
+    match req.get("stored") {
+        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+            CoreError::validation(
+                ErrorCode::SchemaInvalid,
+                "/stored",
+                format!("Invalid stored map: {e}"),
+            )
+        }),
+    }
+}
+
 /// Evaluates `visibleWhen` (`select`) operations: `is_visible`, `visible_ids`, `collect_filters`,
 /// `selection_of`, `enumerate_selections`, and `validate_schema`.
 #[wasm_bindgen]
@@ -240,26 +278,28 @@ pub fn eval_visible_when(request_json: &str) -> String {
 
     match op {
         "is_visible" => {
-            let vw: Option<VisibleWhen> = req
-                .get("visible_when")
-                .filter(|v| !v.is_null())
-                .and_then(|v| serde_json::from_value(v.clone()).ok());
-            let sel: FilterSelection = req
-                .get("selection")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
+            let vw: Option<VisibleWhen> = match req.get("visible_when") {
+                None | Some(Value::Null) => None,
+                Some(v) => match validate_visible_when(v, "/visible_when") {
+                    Ok(parsed) => Some(parsed),
+                    Err(errs) => return format_errors_json(&errs),
+                },
+            };
+            let sel = match parse_optional_selection(&req) {
+                Ok(s) => s,
+                Err(e) => return format_errors_json(&[e]),
+            };
             json!({ "ok": true, "result": is_visible(vw.as_ref(), &sel) }).to_string()
         }
         "visible_ids" => {
-            let comps = req
-                .get("components")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let sel: FilterSelection = req
-                .get("selection")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
+            let comps = match parse_optional_components(&req) {
+                Ok(c) => c,
+                Err(e) => return format_errors_json(&[e]),
+            };
+            let sel = match parse_optional_selection(&req) {
+                Ok(s) => s,
+                Err(e) => return format_errors_json(&[e]),
+            };
             let root_id = req.get("root_id").and_then(Value::as_str).unwrap_or("root");
             let ids: Vec<String> = visible_ids(&comps, &sel, default_child_ids, root_id)
                 .into_iter()
@@ -267,33 +307,30 @@ pub fn eval_visible_when(request_json: &str) -> String {
             json!({ "ok": true, "ids": ids }).to_string()
         }
         "collect_filters" => {
-            let comps = req
-                .get("components")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let comps = match parse_optional_components(&req) {
+                Ok(c) => c,
+                Err(e) => return format_errors_json(&[e]),
+            };
             let filters = collect_filters(&comps);
             json!({ "ok": true, "filters": filters }).to_string()
         }
         "selection_of" => {
-            let comps = req
-                .get("components")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let stored: BTreeMap<String, Value> = req
-                .get("stored")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
+            let comps = match parse_optional_components(&req) {
+                Ok(c) => c,
+                Err(e) => return format_errors_json(&[e]),
+            };
+            let stored = match parse_optional_stored(&req) {
+                Ok(s) => s,
+                Err(e) => return format_errors_json(&[e]),
+            };
             let sel = selection_of(&comps, |id| stored.get(id));
             json!({ "ok": true, "selection": sel }).to_string()
         }
         "enumerate_selections" => {
-            let comps = req
-                .get("components")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let comps = match parse_optional_components(&req) {
+                Ok(c) => c,
+                Err(e) => return format_errors_json(&[e]),
+            };
             let filters = collect_filters(&comps);
             let selections = enumerate_selections(&filters);
             json!({ "ok": true, "selections": selections }).to_string()

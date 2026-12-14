@@ -583,6 +583,86 @@ fn real_standard_catalog_full_workload_and_policies() {
 }
 
 #[test]
+fn rejected_submit_is_atomic_and_does_not_burn_one_shot_lock() {
+    let root = repo_root();
+    let std_doc = load_json(&root.join("catalogs/standard/catalog.json"));
+    let mut registry = CatalogRegistry::new();
+    registry
+        .register_json(&std_doc)
+        .expect("standard catalog registers");
+
+    let mut policy = AdmissionPolicy::excelrs_strict();
+    policy.writable_path_prefixes = Some(vec!["/ui/".to_owned()]);
+    let mut validator = SurfaceValidator::new(registry, ValidationConfig::strict(), policy);
+
+    let batch = vec![json!({
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "atomic_form",
+            "catalogId": "aimpact-inc/gen-ui/standard/v1",
+            "components": [
+                {
+                    "id": "root",
+                    "component": "Form",
+                    "children": ["in1"],
+                    "submitLabel": "Go",
+                    "action": { "event": { "name": "go" } }
+                },
+                {
+                    "id": "in1",
+                    "component": "TextField",
+                    "label": "Name",
+                    "value": { "@path": "/ui/name" }
+                }
+            ]
+        }
+    })];
+    let rev = validator
+        .process_batch(&batch, ValidationMode::TwoStage, true)
+        .expect("form surface admitted");
+
+    // Submit with one valid path and one forbidden path: must fail atomically without
+    // leaving `/ui/name` written or burning the one-shot lock.
+    let mut bad_values = Map::new();
+    bad_values.insert("/ui/name".to_owned(), json!("partial"));
+    bad_values.insert("/bindings/forbidden".to_owned(), json!("nope"));
+    let errs = validator
+        .submit("atomic_form", rev, "root", &bad_values)
+        .unwrap_err();
+    assert_eq!(errs[0].code, ErrorCode::WritePathForbidden);
+    assert_eq!(
+        validator
+            .surface("atomic_form")
+            .unwrap()
+            .data_model
+            .get("/ui/name")
+            .unwrap(),
+        None
+    );
+
+    // Subsequent valid submit must still succeed and then lock.
+    let mut good_values = Map::new();
+    good_values.insert("/ui/name".to_owned(), json!("Ada"));
+    validator
+        .submit("atomic_form", rev, "root", &good_values)
+        .expect("valid retry after rejected submit must succeed");
+    assert_eq!(
+        validator
+            .surface("atomic_form")
+            .unwrap()
+            .data_model
+            .get("/ui/name")
+            .unwrap(),
+        Some(&json!("Ada"))
+    );
+
+    let locked = validator
+        .submit("atomic_form", rev, "root", &good_values)
+        .unwrap_err();
+    assert_eq!(locked[0].code, ErrorCode::SubmitLocked);
+}
+
+#[test]
 fn run_all_p0_conformance_vectors() {
     let root = repo_root();
     let vectors_dir = root.join("conformance/vectors");

@@ -546,6 +546,21 @@ export function runP1WasmGateWorkload(runtime, wasm, fixtures, initStartMs) {
     throw new Error(`formatString check failed: ${JSON.stringify(fmtRes)}`);
   }
 
+  // Negative fail-closed check: malformed non-null visible_when / selection / stored must reject.
+  for (const badReq of [
+    { operation: "is_visible", visible_when: { filter: 123 }, selection: {} },
+    { operation: "is_visible", visible_when: { filter: "f", in: [] }, selection: {} },
+    { operation: "is_visible", selection: { f: 42 } },
+    { operation: "selection_of", components: [], stored: "not-an-object" },
+  ]) {
+    const badRes = JSON.parse(wasm.eval_visible_when(JSON.stringify(badReq)));
+    if (badRes.ok || badRes.errors?.[0]?.code !== "schema_invalid") {
+      throw new Error(
+        `eval_visible_when must fail closed on malformed input ${JSON.stringify(badReq)}, got ${JSON.stringify(badRes)}`,
+      );
+    }
+  }
+
   // 3. Execute 100% of P0 conformance vectors through compiled WASM.
   const parityLog = [];
   let vectorsExecuted = 0;

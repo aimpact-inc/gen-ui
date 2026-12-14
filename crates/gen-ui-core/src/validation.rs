@@ -325,18 +325,14 @@ impl SurfaceValidator {
             ]);
         }
 
-        // Record one-shot submit lock BEFORE mutating data model so locked submits fail closed.
+        // Check one-shot lock without mutating, stage all writes against a candidate DataModel,
+        // and commit both DataModel and lock atomically only after every write succeeds.
         surface
             .submit_locks
-            .record_submit(
-                component_id,
-                SubmitOutcome::Sent,
-                &self.policy,
-                Some(surface_id),
-            )
+            .check_unlocked(component_id, &self.policy, Some(surface_id))
             .map_err(|e| vec![e])?;
 
-        // Write submitted values into the surface's DataModel respecting policy write-path rules.
+        let mut candidate_model = surface.data_model.clone();
         for (path, val) in values {
             if !self.policy.is_write_path_allowed(path) {
                 return Err(vec![
@@ -348,11 +344,21 @@ impl SurfaceValidator {
                     .with_surface_id(surface_id),
                 ]);
             }
-            surface
-                .data_model
+            candidate_model
                 .set(path, val.clone(), false)
                 .map_err(|e| vec![e.with_surface_id(surface_id)])?;
         }
+
+        surface.data_model = candidate_model;
+        surface
+            .submit_locks
+            .record_submit(
+                component_id,
+                SubmitOutcome::Sent,
+                &self.policy,
+                Some(surface_id),
+            )
+            .map_err(|e| vec![e])?;
 
         Ok(())
     }

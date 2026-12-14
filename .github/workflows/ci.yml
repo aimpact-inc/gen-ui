@@ -409,7 +409,7 @@ jobs:
           nsh_run "$RUNNER_TEMP/consumer-test.log" test
       - name: Package the crate at the nsh.json version
         run: |
-          test "$(jq -r .version nsh.json)" = "$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          test "$(jq -r .version nsh.json)" = "$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "nsh-gen-ui") | .version')"
           cargo package
       - name: Negative check (a removed nsh.json exports entry fails the consumer)
         working-directory: tests/consumer

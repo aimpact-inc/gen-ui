@@ -100,9 +100,14 @@ where
         if visible.contains(&id) {
             continue;
         }
-        let rule: Option<VisibleWhen> = comp
-            .get("visibleWhen")
-            .and_then(|vw| serde_json::from_value(vw.clone()).ok());
+        let rule: Option<VisibleWhen> = match comp.get("visibleWhen") {
+            None | Some(Value::Null) => None,
+            Some(vw) => match validate_visible_when(vw, "/visibleWhen") {
+                Ok(parsed) => Some(parsed),
+                // Fail closed: a malformed non-null visibleWhen never reveals a branch.
+                Err(_) => continue,
+            },
+        };
         if !is_visible(rule.as_ref(), selection) {
             continue;
         }
