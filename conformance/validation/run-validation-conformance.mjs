@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { validateValueAgainstSchema } from "../../src/host/index.ts";
+import { validateValueAgainstSchema } from "../../packages/host/src/index.ts";
 import {
   runUpstreamConformanceSuite,
   VALIDATION_CONFORMANCE_HARNESS,

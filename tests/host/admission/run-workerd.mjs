@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import esbuild from "esbuild";
 import YAML from "yaml";
@@ -47,29 +47,49 @@ const outDir = resolve(REPO_ROOT, "node_modules/.gen-ui-host-workerd-tmp");
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
 
-// 1. Verify the standalone bundled public Host entry (`src/host/index.ts`) has ZERO node:*,
-//    @a2ui/web_core, zod, lit, nsh, or DOM dependencies.
+// 1. Verify the standalone bundled public Host workerd entry (`packages/host/src/workerd.ts`)
+//    has ZERO node:*, @a2ui/web_core, zod, lit, nsh, or DOM dependencies.
+const wasmSrcPath = resolve(REPO_ROOT, "packages/host/wasm/gen_ui_wasm_bg.wasm");
+if (!existsSync(wasmSrcPath)) {
+  throw new Error("Missing packages/host/wasm/gen_ui_wasm_bg.wasm; run `npm run build:host:wasm` first");
+}
+copyFileSync(wasmSrcPath, resolve(outDir, "gen_ui_wasm_bg.wasm"));
+
+const wasmExternalPlugin = {
+  name: "gen-ui-wasm-external",
+  setup(build) {
+    build.onResolve({ filter: /gen_ui_wasm_bg\.wasm$/ }, () => ({
+      path: "./gen_ui_wasm_bg.wasm",
+      external: true,
+    }));
+  },
+};
+
+const hostEntryOutPath = resolve(outDir, "host-entry.mjs");
 const hostEntryBuild = await esbuild.build({
-  entryPoints: [resolve(REPO_ROOT, "src/host/index.ts")],
+  entryPoints: [resolve(REPO_ROOT, "packages/host/src/workerd.ts")],
   bundle: true,
   format: "esm",
   platform: "neutral",
   target: "es2022",
-  outfile: resolve(outDir, "host-entry.mjs"),
+  outfile: hostEntryOutPath,
   metafile: true,
+  plugins: [wasmExternalPlugin],
 });
 
 for (const inputPath of Object.keys(hostEntryBuild.metafile.inputs)) {
   if (
     inputPath.includes("node_modules/") ||
     inputPath.includes("nsh") ||
-    inputPath.includes("spike/")
+    inputPath.includes("spike/") ||
+    inputPath.includes("src/renderer/") ||
+    inputPath.includes("packages/host/src/index.ts")
   ) {
     throw new Error(`Bundled Host entry pulled forbidden dependency: ${inputPath}`);
   }
 }
 
-const hostEntryCode = readFileSync(resolve(outDir, "host-entry.mjs"), "utf8");
+const hostEntryCode = readFileSync(hostEntryOutPath, "utf8");
 for (const forbidden of [
   /\bfrom\s+["']node:/,
   /\brequire\s*\(\s*["']node:/,
@@ -80,8 +100,8 @@ for (const forbidden of [
     throw new Error(`Bundled Host entry matched forbidden pattern ${forbidden}`);
   }
 }
-// Minify local identifiers so bound params (e.g. `projectPlainText(document)` in src/core/text/)
-// do not false-positive while free/global DOM references (`document.*`, `window.*`) remain intact.
+// Minify local identifiers so bound params do not false-positive while free/global DOM references
+// (`document.*`, `window.*`) remain intact.
 const hostEntryMangled = esbuild.transformSync(hostEntryCode, {
   loader: "js",
   format: "esm",
@@ -93,7 +113,7 @@ for (const forbidden of [/\bdocument\./, /\bwindow\./]) {
   }
 }
 console.log(
-  `[workerd] Bundled src/host/index.ts verified zero external/Node/NSH/DOM deps (${Buffer.byteLength(hostEntryCode, "utf8")} bytes)`,
+  `[workerd] Bundled packages/host/src/workerd.ts verified zero external/Node/NSH/DOM deps (${Buffer.byteLength(hostEntryCode, "utf8")} bytes JS + ${readFileSync(wasmSrcPath).byteLength} bytes WASM)`,
 );
 
 // 2. Build the full admission + upstream conformance test worker and run it inside real workerd
@@ -205,10 +225,21 @@ const testWorkerBuild = await esbuild.build({
   target: "es2022",
   outfile: resolve(outDir, "worker.mjs"),
   metafile: true,
+  plugins: [
+    wasmExternalPlugin,
+    {
+      name: "redirect-host-to-workerd-bundle",
+      setup(build) {
+        build.onResolve({ filter: /packages\/host\/src\/index\.ts$/ }, () => ({
+          path: hostEntryOutPath,
+        }));
+      },
+    },
+  ],
 });
 
 for (const inputPath of Object.keys(testWorkerBuild.metafile.inputs)) {
-  if (inputPath.includes("node_modules/@a2ui") || inputPath.includes("nsh")) {
+  if (inputPath.includes("node_modules/@a2ui") || inputPath.includes("nsh") || inputPath.includes("packages/host/src/index.ts")) {
     throw new Error(`workerd test bundle unexpectedly pulled forbidden module: ${inputPath}`);
   }
 }
@@ -224,6 +255,7 @@ const config :Workerd.Config = (
 const admissionWorker :Workerd.Worker = (
   modules = [
     (name = "worker.mjs", esModule = embed "worker.mjs"),
+    (name = "gen_ui_wasm_bg.wasm", wasm = embed "gen_ui_wasm_bg.wasm"),
   ],
   compatibilityDate = "2026-01-01",
 );

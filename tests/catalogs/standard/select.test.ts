@@ -13,7 +13,7 @@ import {
   type SelectComponent,
   type VisibleWhen,
 } from "../../../src/core/select/index.ts";
-import { validateValueAgainstSchema, type JsonSchema } from "../../../src/host/index.ts";
+import { validateValueAgainstSchema, type JsonSchema } from "../../../packages/host/src/index.ts";
 import { ReaderStateStore } from "../../../src/reader-state/index.ts";
 import type {
   ReaderStateVector,

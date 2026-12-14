@@ -67,6 +67,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: wasm32-unknown-unknown
 
       # nsh.json `version` is the only version of the release.
       - name: Validate release inputs and read the version from nsh.json
@@ -127,14 +130,28 @@ jobs:
             exit 1
           fi
 
+      - name: Install wasm-bindgen CLI 0.2.130 and binaryen (wasm-opt)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq binaryen
+          WBG_DIR="$RUNNER_TEMP/wasm-bindgen-0.2.130"
+          mkdir -p "$WBG_DIR"
+          curl -fsSLo "$WBG_DIR/wbg.tar.gz" "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz"
+          tar -xzf "$WBG_DIR/wbg.tar.gz" -C "$WBG_DIR"
+          WBG_BIN="$(find "$WBG_DIR" -maxdepth 3 -type f -name wasm-bindgen | head -n 1)"
+          test -x "$WBG_BIN"
+          "$WBG_BIN" --version
+          wasm-opt --version
+          echo "$(dirname "$WBG_BIN")" >> "$GITHUB_PATH"
+      - name: Build Rust/WASM Host artifacts
+        run: npm run build:host:wasm
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Fetch pinned upstreams
         run: npm run s0:setup
 
-      # The two workerd runners each bundle src/host/index.ts, reject forbidden
-      # dependencies and patterns, and load the bundle in workerd. They leave the
-      # bundle in their output directories; the package ships those tested bytes.
+      # The two workerd runners each bundle packages/host/src/workerd.ts, reject forbidden
+      # dependencies and patterns, and load the bundle + gen_ui_wasm_bg.wasm in workerd.
       - name: Run the Host admission and report suites (Node, Bun, workerd)
         run: |
           set -euo pipefail
@@ -153,19 +170,24 @@ jobs:
           set -euo pipefail
           admission_bundle=node_modules/.gen-ui-host-workerd-tmp/host-entry.mjs
           report_bundle=node_modules/.gen-ui-host-report-workerd-tmp/host-report-entry.mjs
+          admission_wasm=node_modules/.gen-ui-host-workerd-tmp/gen_ui_wasm_bg.wasm
+          report_wasm=node_modules/.gen-ui-host-report-workerd-tmp/gen_ui_wasm_bg.wasm
           test -s "$admission_bundle"
           test -s "$report_bundle"
           cmp "$admission_bundle" "$report_bundle"
+          cmp "$admission_wasm" "$report_wasm"
+          cmp "$report_wasm" packages/host/wasm/gen_ui_wasm_bg.wasm
           stage="$RUNNER_TEMP/gen-ui-host"
           rm -rf "$stage"
           mkdir -p "$stage"
-          cp "$report_bundle" "$stage/index.mjs"
+          node scripts/bundle-host-release.mjs "$stage"
+          cmp "$report_wasm" "$stage/gen_ui_wasm_bg.wasm"
           cp LICENSE NOTICE "$stage/"
           # The repository catalog is the only source of the published standard catalog.
           mkdir -p "$stage/catalogs/standard"
           cp catalogs/standard/catalog.json "$stage/catalogs/standard/catalog.json"
           node_modules/.bin/tsc -p tsconfig.release.json --outDir "$stage/types"
-          test -s "$stage/types/host/index.d.ts"
+          test -s "$stage/types/api.d.ts"
           if [ -n "$(find "$stage/types" ! -type d ! -name '*.d.ts')" ]; then
             echo "::error::types/ holds a file that is not a .d.ts declaration"
             exit 1
@@ -176,17 +198,31 @@ jobs:
             const manifest = {
               name: PKG_NAME,
               version: PKG_VERSION,
-              description: "UI-free A2UI v1.0 Host entry: admission, report semantics, presentations and upgrade projection for Node, Bun and workerd",
+              description: "UI-free A2UI v1.0 Host entry (Rust/WASM): admission, report semantics, presentations and upgrade projection for Node, Bun and workerd",
               license: "Apache-2.0",
               type: "module",
-              sideEffects: false,
+              sideEffects: ["./index.mjs", "./workerd.mjs"],
               main: "./index.mjs",
-              types: "./types/host/index.d.ts",
+              types: "./types/api.d.ts",
               exports: {
-                ".": { types: "./types/host/index.d.ts", default: "./index.mjs" },
+                ".": {
+                  types: "./types/api.d.ts",
+                  workerd: "./workerd.mjs",
+                  worker: "./workerd.mjs",
+                  default: "./index.mjs",
+                },
                 "./catalogs/standard": "./catalogs/standard/catalog.json",
               },
-              files: ["index.mjs", "types", "catalogs", "LICENSE", "NOTICE"],
+              files: [
+                "index.mjs",
+                "workerd.mjs",
+                "host-core.mjs",
+                "gen_ui_wasm_bg.wasm",
+                "types",
+                "catalogs",
+                "LICENSE",
+                "NOTICE",
+              ],
               repository: { type: "git", url: `git+${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git` },
             };
             writeFileSync(`${STAGE}/package.json`, JSON.stringify(manifest, null, 2) + "\n");
@@ -200,7 +236,7 @@ jobs:
           out="$RUNNER_TEMP/gen-ui-host-pack"
           rm -rf "$out"
           mkdir -p "$out"
-          expected="$( (printf '%s\n' LICENSE NOTICE catalogs/standard/catalog.json index.mjs package.json; cd "$stage" && find types -type f) | LC_ALL=C sort)"
+          expected="$( (printf '%s\n' LICENSE NOTICE catalogs/standard/catalog.json gen_ui_wasm_bg.wasm host-core.mjs index.mjs package.json workerd.mjs; cd "$stage" && find types -type f) | LC_ALL=C sort)"
           (cd "$stage" && npm pack --json --ignore-scripts --pack-destination "$out") > "$RUNNER_TEMP/pack.json"
           listed="$(node -e '
             const records = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
@@ -281,6 +317,33 @@ jobs:
           if (registered.catalog.catalogId !== "aimpact-inc/gen-ui/standard/v1") throw new Error("unexpected catalogId " + registered.catalog.catalogId);
           JS
           node smoke.mjs
+          cat > workerd-smoke.mjs <<JS
+          import { registerCatalog } from "$PKG_NAME";
+          import standardCatalog from "$PKG_NAME/catalogs/standard" with { type: "json" };
+          export default {
+            async test() {
+              const registered = registerCatalog(standardCatalog);
+              if (!registered.ok) throw new Error("workerd tarball smoke failed: " + JSON.stringify(registered.errors));
+              if (registered.catalog.catalogId !== "aimpact-inc/gen-ui/standard/v1") throw new Error("unexpected catalogId " + registered.catalog.catalogId);
+            }
+          };
+          JS
+          cp "node_modules/$PKG_NAME/gen_ui_wasm_bg.wasm" gen_ui_wasm_bg.wasm
+          "$GITHUB_WORKSPACE/node_modules/.bin/esbuild" workerd-smoke.mjs \
+            --bundle --format=esm --platform=neutral --target=es2022 --conditions=workerd \
+            --external:./gen_ui_wasm_bg.wasm --outfile=workerd-bundle.mjs
+          cat > workerd.capnp <<'CAPNP'
+          using Workerd = import "/workerd/workerd.capnp";
+          const config :Workerd.Config = (services = [(name = "tarball-smoke", worker = .w)]);
+          const w :Workerd.Worker = (
+            modules = [
+              (name = "workerd-bundle.mjs", esModule = embed "workerd-bundle.mjs"),
+              (name = "gen_ui_wasm_bg.wasm", wasm = embed "gen_ui_wasm_bg.wasm"),
+            ],
+            compatibilityDate = "2026-01-01",
+          );
+          CAPNP
+          "$GITHUB_WORKSPACE/node_modules/.bin/workerd" test workerd.capnp
 
       - name: Record the tarball SHA-256
         id: digest

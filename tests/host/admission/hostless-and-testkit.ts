@@ -6,7 +6,7 @@ import {
   type CatalogDefinition,
   type HostlessDiagnostic,
   type HostlessRuntimeTarget,
-} from "../../../src/host/index.ts";
+} from "../../../packages/host/src/index.ts";
 import {
   assertCatalogRegistration,
   checkCatalogRegistration,

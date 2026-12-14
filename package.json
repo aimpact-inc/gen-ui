@@ -5,10 +5,15 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./host": "./src/host/index.ts"
+    "./host": {
+      "workerd": "./packages/host/src/workerd.ts",
+      "worker": "./packages/host/src/workerd.ts",
+      "default": "./packages/host/src/index.ts"
+    }
   },
   "description": "A2UI v1.0 generative UI renderer for NSH, with catalog registration, reader state and the surface lifecycle",
   "scripts": {
+    "build:host:wasm": "node scripts/build-host-wasm.mjs",
     "s0:setup": "node tests/s0/setup-upstream.mjs",
     "test:s0:node": "node tests/s0/host/run-host-tests.mjs",
     "test:s0:bun": "bun tests/s0/host/run-host-tests.mjs",

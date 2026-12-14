@@ -4,7 +4,7 @@ import {
   type EvidenceNumber,
   type NumberComparatorConfig,
   type NumberUnitExtension,
-} from "../../../src/host/report/index.ts";
+} from "../../../packages/host/src/index.ts";
 
 export interface GoldenNumberCase {
   readonly text: string;

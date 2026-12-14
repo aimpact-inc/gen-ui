@@ -1,13 +1,13 @@
 // D3.1 catalog registration checks for the gen-ui catalog test kit (docs/authoring.md).
-// Delegates directly to the public Host registration authority (`src/host/index.ts`), with
-// zero Node, NSH, DOM or `@a2ui/web_core` imports so it runs in Node, Bun, workerd and `nsh test`.
+// Delegates directly to the public Host registration authority (`packages/host/src/index.ts`),
+// backed by `crates/gen-ui-host` + `crates/gen-ui-wasm` (zero NSH/DOM/`@a2ui/web_core` imports).
 
 import {
   registerCatalog,
   type AdmissionErrorCode,
   type RegisterCatalogOptions,
   type RegisteredCatalog,
-} from "../src/host/index.ts";
+} from "../packages/host/src/index.ts";
 
 export interface RegistrationFinding {
   readonly check: "registration";
