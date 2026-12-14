@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { collectFilters, enumerateSelections, isVisible, selectionOf, visibleIds, type SelectComponent } from "../../../src/core/select/index.ts";
+import {
+  executeReaderStateVector,
+  executeVisibleWhenVector,
+  type ReaderStateVector,
+  type VectorSuiteDocument,
+  type VisibleWhenSelectVector,
+} from "../../host/admission/semantic-vectors.ts";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const loadJson = (rel: string) => JSON.parse(readFileSync(resolve(REPO_ROOT, rel), "utf8"));
 
 const components: SelectComponent[] = [
   { id: "root", component: "Column", children: ["period", "region", "q", "y"] },
@@ -85,3 +98,24 @@ test("a literal __proto__ filter id selects and shows its branch like any other 
   assert.equal(isVisible({ filter: "__proto__", in: ["annual"] }, selection), true);
   assert.equal(isVisible({ filter: "constructor", in: ["annual"] }, selection), false);
 });
+
+// Shared cross-language conformance vectors (Issue #62 / P0)
+const catalogFixtures = {
+  standard: loadJson("catalogs/standard/catalog.json"),
+};
+
+const visibleWhenSuite: VectorSuiteDocument = loadJson("conformance/vectors/visible_when.json");
+for (const vector of visibleWhenSuite.vectors) {
+  assert.equal(vector.kind, "visible_when_select");
+  test(`conformance/vectors/visible_when.json#${vector.id}`, () => {
+    executeVisibleWhenVector(vector as VisibleWhenSelectVector, catalogFixtures);
+  });
+}
+
+const readerStateSuite: VectorSuiteDocument = loadJson("conformance/vectors/reader_state.json");
+for (const vector of readerStateSuite.vectors) {
+  assert.equal(vector.kind, "reader_state");
+  test(`conformance/vectors/reader_state.json#${vector.id}`, () => {
+    executeReaderStateVector(vector as ReaderStateVector);
+  });
+}

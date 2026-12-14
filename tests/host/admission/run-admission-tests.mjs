@@ -9,6 +9,8 @@ import { runUpstreamConformanceSuite } from "./upstream-conformance.ts";
 import { runDifferentialWebCoreSuite } from "./differential-webcore.ts";
 import { runHostlessAndTestkitSuite } from "./hostless-and-testkit.ts";
 import { runHostlessSurfaceRuntimeSuite } from "./hostless-runtime.ts";
+import { loadSemanticVectorFixtures } from "./load-semantic-vectors.mjs";
+import { runSemanticVectorSuite } from "./semantic-vectors.ts";
 
 const runtime =
   typeof globalThis.Bun !== "undefined"
@@ -85,6 +87,9 @@ const hostlessRuntimeReport = runHostlessSurfaceRuntimeSuite(runtime, {
   standardCatalog: publishedStandardCatalog,
 });
 
+const semanticVectorFixtures = loadSemanticVectorFixtures(REPO_ROOT, upstreams.a2ui);
+const semanticVectorReport = runSemanticVectorSuite(runtime, semanticVectorFixtures);
+
 function runCiPipefailCheck() {
   const results = [];
   const ciPath = resolve(REPO_ROOT, ".github/workflows/ci.yml");
@@ -149,6 +154,7 @@ const allReports = [
   differentialReport,
   hostlessTestkitReport,
   hostlessRuntimeReport,
+  semanticVectorReport,
   ciPipefailReport,
 ];
 let totalPassed = 0;
@@ -179,9 +185,12 @@ console.log(
 console.log(
   `[${runtime}] Hostless + SurfaceRuntime Integration: ${hostlessRuntimeReport.passed} passed, ${hostlessRuntimeReport.failed} failed`,
 );
+console.log(
+  `[${runtime}] Cross-Language Semantic Vectors (conformance/vectors/): ${semanticVectorReport.directPasses} passed, ${semanticVectorReport.recordedGapsVerified} recorded TS gaps verified, ${semanticVectorReport.failed} failed`,
+);
 console.log(`[${runtime}] Total: ${totalPassed} passed, ${totalFailed} failed`);
 console.log(
-  `[${runtime}] ParityFingerprint: ${admissionReport.parityFingerprint}||${conformanceReport.parityFingerprint}||${hostlessTestkitReport.parityFingerprint}`,
+  `[${runtime}] ParityFingerprint: ${admissionReport.parityFingerprint}||${conformanceReport.parityFingerprint}||${hostlessTestkitReport.parityFingerprint}||${semanticVectorReport.parityFingerprint}`,
 );
 
 if (totalFailed > 0) {

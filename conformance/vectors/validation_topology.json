@@ -1,0 +1,742 @@
+{
+  "$schema": "./schema.json",
+  "schemaVersion": "gen-ui.conformance-vectors/v1",
+  "upstreamPin": {
+    "repo": "a2ui-project/a2ui",
+    "commit": "5086aa3822426e875ad2951a2c8e1a272e01f581",
+    "shortCommit": "5086aa3"
+  },
+  "suite": "validation_topology",
+  "description": "Adjudicated A2UI v1.0 message validation, DAG topology (R1), and single-message vs two-stage batch validation semantics (R2).",
+  "vectors": [
+    {
+      "id": "v1_valid_single_message_snapshot",
+      "ruling": "R2",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L174-L219",
+        "a2ui@5086aa3:specification/v1_0/json/agent_to_renderer.json#L16-L63"
+      ],
+      "description": "Canonical single-message createSurface snapshot with inline components and dataModel validates cleanly.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_valid_snap",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "dataModel": { "greeting": "Hello A2UI v1.0" },
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["headline"] },
+                  { "id": "headline", "component": "Text", "text": { "@path": "/greeting" } }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "v1_r1_duplicate_child_within_parent_default_accept",
+      "ruling": "R1",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L74-L86",
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L129-L133",
+        "a2ui@5086aa3:blueprints/features/node_resolution.blueprint.md#L31-L32"
+      ],
+      "description": "Ruling R1: default A2UI v1.0 accepts duplicate child component ID references within one parent ChildList (no uniqueItems in common_types.json#/$defs/ChildList).",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_dup_child",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["leaf", "leaf"] },
+                  { "id": "leaf", "component": "Text", "text": "Repeated child" }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "v1_r1_shared_child_across_two_parents_default_accept",
+      "ruling": "R1",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L74-L86",
+        "a2ui@5086aa3:blueprints/features/node_resolution.blueprint.md#L31",
+        "a2ui@5086aa3:conformance/core/node_resolution.yaml#L150-L185",
+        "a2ui@5086aa3:conformance/test_data/node/shared_child.yaml#L17-L22"
+      ],
+      "description": "Ruling R1: default A2UI v1.0 accepts a shared child referenced by two parents (finite rooted DAG; node resolution materializes distinct instances per position).",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_shared_child",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["left", "right"] },
+                  { "id": "left", "component": "Card", "child": "shared" },
+                  { "id": "right", "component": "Card", "child": "shared" },
+                  { "id": "shared", "component": "Text", "text": "Shared across two cards" }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "v1_r1_duplicate_component_definition_in_same_message_reject",
+      "ruling": "R1",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L961",
+        "a2ui@5086aa3:conformance/core/message_processor_v1_0.yaml#L437-L446"
+      ],
+      "description": "Ruling R1 boundary: while shared child references are valid in DAG mode, two component definitions sharing the same id inside one message MUST reject with IntegrityError.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_dup_def",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["dup"] },
+                  { "id": "dup", "component": "Text", "text": "First" },
+                  { "id": "dup", "component": "Text", "text": "Second" }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "IntegrityError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "duplicate_component_id",
+            "pointer": "/components/2/id",
+            "messageContains": "Duplicate component ID"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v1_r2_single_message_strict_dangling_forward_ref_reject",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L893-L898",
+        "a2ui@5086aa3:conformance/core/validator_v1_0.yaml#L213-L235"
+      ],
+      "description": "Ruling R2: in single_message_strict mode, an unresolved child reference within a single message fails immediately.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_single_dangling",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["later_child"] }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "dangling_reference",
+            "pointer": "/components/0/children/0",
+            "messageContains": "Dangling reference"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v1_r2_two_stage_batch_forward_ref_completed_accept",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L49-L55",
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L223",
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L959-L974"
+      ],
+      "description": "Ruling R2: in two_stage_batch mode, Stage 1 defers cross-message forward references within a batch and Stage 2 accepts once the later message supplies the child before the integrity boundary.",
+      "kind": "message_validation",
+      "mode": "two_stage_batch",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_batch_fwd",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["later_child"] }
+                ]
+              }
+            },
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_batch_fwd",
+                "components": [
+                  { "id": "later_child", "component": "Text", "text": "Supplied in message 2" }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "v1_r2_two_stage_batch_out_of_order_child_before_root_accept",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L970-L974",
+        "a2ui@5086aa3:conformance/core/message_processor_v1_0.yaml#L3255-L3325"
+      ],
+      "description": "Ruling R2: in two_stage_batch mode, children arriving before root in an earlier message are deferred in Stage 1 and accepted at Stage 2 once root connects them.",
+      "kind": "message_validation",
+      "mode": "two_stage_batch",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_batch_ooo",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "leaf", "component": "Text", "text": "Arrived before root" }
+                ]
+              }
+            },
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_batch_ooo",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["leaf"] }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "v1_r2_two_stage_batch_unresolved_dangling_at_boundary_reject",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L972-L974"
+      ],
+      "description": "Ruling R2: in two_stage_batch mode, a forward reference never supplied by the integrity boundary MUST reject at Stage 2.",
+      "kind": "message_validation",
+      "mode": "two_stage_batch",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_batch_missing",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["present", "never_arrives"] }
+                ]
+              }
+            },
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_batch_missing",
+                "components": [
+                  { "id": "present", "component": "Text", "text": "Here" }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "stage2_boundary",
+            "errorCode": "schema_invalid",
+            "reasonKind": "dangling_reference",
+            "messageContains": "never_arrives",
+            "messageExcludes": "present"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v1_r2_two_stage_batch_missing_root_at_boundary_reject",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L973",
+        "a2ui@5086aa3:conformance/core/validator_v1_0.yaml#L285-L307"
+      ],
+      "description": "Ruling R2: in two_stage_batch mode, a non-empty surface still missing id='root' at the integrity boundary MUST reject at Stage 2.",
+      "kind": "message_validation",
+      "mode": "two_stage_batch",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_batch_no_root",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "orphan_only", "component": "Text", "text": "No root ever arrives" }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "stage2_boundary",
+            "errorCode": "schema_invalid",
+            "reasonKind": "missing_root",
+            "messageContains": "Missing root component"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v1_r2_two_stage_batch_unrooted_cycle_rejected_in_stage1",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L972",
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L1433-L1435"
+      ],
+      "description": "Ruling R2: Stage 1 MUST reject cycles even inside unrooted subgraphs before root arrives.",
+      "kind": "message_validation",
+      "mode": "two_stage_batch",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_unrooted_cycle",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "a", "component": "Card", "child": "b" },
+                  { "id": "b", "component": "Card", "child": "a" }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "stage1_message",
+            "errorCode": "schema_invalid",
+            "reasonKind": "cycle",
+            "messageContains": "Circular component reference"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v1_r2_two_stage_batch_new_orphan_at_boundary_reject",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L973",
+        "a2ui@5086aa3:conformance/core/validator_v1_0.yaml#L259-L284"
+      ],
+      "description": "Ruling R2: a newly added component unreachable from root at the integrity boundary MUST reject at Stage 2.",
+      "kind": "message_validation",
+      "mode": "two_stage_batch",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_batch_orphan",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["attached"] },
+                  { "id": "attached", "component": "Text", "text": "Connected" }
+                ]
+              }
+            },
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_batch_orphan",
+                "components": [
+                  { "id": "stray_orphan", "component": "Text", "text": "Unreachable" }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "stage2_boundary",
+            "errorCode": "schema_invalid",
+            "reasonKind": "orphan_component",
+            "messageContains": "not reachable from 'root'"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v1_r2_two_stage_parent_rewrite_retains_prior_detached_accept",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L970",
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L973"
+      ],
+      "description": "Ruling R2: because A2UI defines no single-component delete message, Stage 2 reachability only rejects components added or replaced since the last checked boundary; earlier committed components left detached by a parent rewrite remain accepted.",
+      "kind": "message_validation",
+      "mode": "two_stage_batch",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_reparent",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["old_child"] },
+                  { "id": "old_child", "component": "Text", "text": "Initial child" }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "updateComponents": {
+                "surfaceId": "s_reparent",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["new_child"] },
+                  { "id": "new_child", "component": "Text", "text": "Replacement child" }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "v1_topology_self_reference_reject",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L1045",
+        "a2ui@5086aa3:conformance/core/validator_v1_0.yaml#L236-L258"
+      ],
+      "description": "Direct self-reference (root referencing root) fails closed.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_self_ref",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["root"] }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCode": "schema_invalid",
+            "reasonKind": "self_reference",
+            "pointer": "/components/0/children/0",
+            "messageContains": "Self-reference detected"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v1_topology_cycle_reject",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L1046",
+        "a2ui@5086aa3:conformance/core/validator_v1_0.yaml#L187-L212"
+      ],
+      "description": "Multi-node circular reference (root -> a -> b -> a) fails closed.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_cycle",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Card", "child": "a" },
+                  { "id": "a", "component": "Card", "child": "b" },
+                  { "id": "b", "component": "Card", "child": "a" }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCode": "schema_invalid",
+            "reasonKind": "cycle",
+            "messageContains": "Circular component reference"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v1_topology_depth_limit_exceeded_reject",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L1050",
+        "a2ui@5086aa3:conformance/core/validator_v1_0.yaml#L553-L744"
+      ],
+      "description": "Component nesting chain exceeding MAX_GLOBAL_DEPTH (50 edges / 52 nodes) rejects with RecursionError.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_depth51",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Card", "child": "n1" },
+                  { "id": "n1", "component": "Card", "child": "n2" },
+                  { "id": "n2", "component": "Card", "child": "n3" },
+                  { "id": "n3", "component": "Card", "child": "n4" },
+                  { "id": "n4", "component": "Card", "child": "n5" },
+                  { "id": "n5", "component": "Card", "child": "n6" },
+                  { "id": "n6", "component": "Card", "child": "n7" },
+                  { "id": "n7", "component": "Card", "child": "n8" },
+                  { "id": "n8", "component": "Card", "child": "n9" },
+                  { "id": "n9", "component": "Card", "child": "n10" },
+                  { "id": "n10", "component": "Card", "child": "n11" },
+                  { "id": "n11", "component": "Card", "child": "n12" },
+                  { "id": "n12", "component": "Card", "child": "n13" },
+                  { "id": "n13", "component": "Card", "child": "n14" },
+                  { "id": "n14", "component": "Card", "child": "n15" },
+                  { "id": "n15", "component": "Card", "child": "n16" },
+                  { "id": "n16", "component": "Card", "child": "n17" },
+                  { "id": "n17", "component": "Card", "child": "n18" },
+                  { "id": "n18", "component": "Card", "child": "n19" },
+                  { "id": "n19", "component": "Card", "child": "n20" },
+                  { "id": "n20", "component": "Card", "child": "n21" },
+                  { "id": "n21", "component": "Card", "child": "n22" },
+                  { "id": "n22", "component": "Card", "child": "n23" },
+                  { "id": "n23", "component": "Card", "child": "n24" },
+                  { "id": "n24", "component": "Card", "child": "n25" },
+                  { "id": "n25", "component": "Card", "child": "n26" },
+                  { "id": "n26", "component": "Card", "child": "n27" },
+                  { "id": "n27", "component": "Card", "child": "n28" },
+                  { "id": "n28", "component": "Card", "child": "n29" },
+                  { "id": "n29", "component": "Card", "child": "n30" },
+                  { "id": "n30", "component": "Card", "child": "n31" },
+                  { "id": "n31", "component": "Card", "child": "n32" },
+                  { "id": "n32", "component": "Card", "child": "n33" },
+                  { "id": "n33", "component": "Card", "child": "n34" },
+                  { "id": "n34", "component": "Card", "child": "n35" },
+                  { "id": "n35", "component": "Card", "child": "n36" },
+                  { "id": "n36", "component": "Card", "child": "n37" },
+                  { "id": "n37", "component": "Card", "child": "n38" },
+                  { "id": "n38", "component": "Card", "child": "n39" },
+                  { "id": "n39", "component": "Card", "child": "n40" },
+                  { "id": "n40", "component": "Card", "child": "n41" },
+                  { "id": "n41", "component": "Card", "child": "n42" },
+                  { "id": "n42", "component": "Card", "child": "n43" },
+                  { "id": "n43", "component": "Card", "child": "n44" },
+                  { "id": "n44", "component": "Card", "child": "n45" },
+                  { "id": "n45", "component": "Card", "child": "n46" },
+                  { "id": "n46", "component": "Card", "child": "n47" },
+                  { "id": "n47", "component": "Card", "child": "n48" },
+                  { "id": "n48", "component": "Card", "child": "n49" },
+                  { "id": "n49", "component": "Card", "child": "n50" },
+                  { "id": "n50", "component": "Card", "child": "n51" },
+                  { "id": "n51", "component": "Text", "text": "Too deep" }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "RecursionError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "depth_exceeded",
+            "messageContains": "Global recursion limit exceeded"
+          }
+        }
+      ]
+    },
+    {
+      "id": "v1_topology_template_child_reachable_accept",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:conformance/core/validator_v1_0.yaml#L473-L498"
+      ],
+      "description": "A component referenced exclusively as a ChildList template componentId is reachable from root.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_tpl_reach",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "List",
+                    "children": { "componentId": "row_tpl", "path": "/items" }
+                  },
+                  { "id": "row_tpl", "component": "Text", "text": { "@path": "label" } }
+                ]
+              }
+            }
+          ],
+          "expect": { "ok": true }
+        }
+      ]
+    },
+    {
+      "id": "v1_topology_composition_allowed_children_reject",
+      "ruling": "R2",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L963",
+        "a2ui@5086aa3:blueprints/modules/a2ui_core.blueprint.md#L1048"
+      ],
+      "description": "Catalog allowedChildren composition constraint rejects a disallowed child component type.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": [],
+      "inlineCatalogs": [
+        {
+          "catalogId": "test/composition-vectors/v1",
+          "protocolVersion": "1.0",
+          "components": {
+            "Box": {
+              "type": "object",
+              "allowedChildren": ["AllowedLeaf"],
+              "properties": {
+                "component": { "const": "Box" },
+                "child": { "$ref": "common_types.json#/$defs/Child" }
+              },
+              "required": ["component", "child"]
+            },
+            "AllowedLeaf": {
+              "type": "object",
+              "properties": { "component": { "const": "AllowedLeaf" } },
+              "required": ["component"]
+            },
+            "ForbiddenLeaf": {
+              "type": "object",
+              "properties": { "component": { "const": "ForbiddenLeaf" } },
+              "required": ["component"]
+            }
+          }
+        }
+      ],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_comp_reject",
+                "catalogId": "test/composition-vectors/v1",
+                "components": [
+                  { "id": "root", "component": "Box", "child": "bad" },
+                  { "id": "bad", "component": "ForbiddenLeaf" }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "composition_violation",
+            "pointer": "/components/0/child",
+            "messageContains": "does not allow child"
+          }
+        }
+      ]
+    }
+  ]
+}

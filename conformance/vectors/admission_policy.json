@@ -1,0 +1,782 @@
+{
+  "$schema": "./schema.json",
+  "schemaVersion": "gen-ui.conformance-vectors/v1",
+  "upstreamPin": {
+    "repo": "a2ui-project/a2ui",
+    "commit": "5086aa3822426e875ad2951a2c8e1a272e01f581",
+    "shortCommit": "5086aa3"
+  },
+  "suite": "admission_policy",
+  "description": "Positive and negative AdmissionPolicy profile vectors separating Tier 1-2 default A2UI v1.0 protocol semantics from Tier 5 ExcelRS strict policy and Tier 3/5 Host-bound com_aimpact_genui policy (R1, R3, R4).",
+  "vectors": [
+    {
+      "id": "policy_default_a2ui_accepts_shared_and_duplicate_children",
+      "ruling": "R1",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L74-L86",
+        "a2ui@5086aa3:conformance/core/node_resolution.yaml#L150-L185",
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L83"
+      ],
+      "description": "Default A2UI profile allows shared children across parents and duplicate child references within one parent (DAG semantics).",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "default_a2ui",
+        "allowSharedChildren": true,
+        "allowDataModelPrefill": true,
+        "allowExternalUrls": true,
+        "allowSendDataModel": true
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "messages",
+      "messages": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s_def_dag",
+            "catalogId": "aimpact-inc/gen-ui/standard/v1",
+            "components": [
+              { "id": "root", "component": "Column", "children": ["left", "right", "leaf", "leaf"] },
+              { "id": "left", "component": "Card", "child": "shared" },
+              { "id": "right", "component": "Card", "child": "shared" },
+              { "id": "shared", "component": "Text", "text": "Shared node" },
+              { "id": "leaf", "component": "Badge", "label": "Repeated" }
+            ]
+          }
+        }
+      ],
+      "expect": { "ok": true }
+    },
+    {
+      "id": "policy_default_a2ui_accepts_data_model_prefill_and_arbitrary_input_path",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L986-L1009",
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L82"
+      ],
+      "description": "Default A2UI profile accepts createSurface.dataModel prefill and input @path targeting any valid RFC 6901 pointer.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "default_a2ui",
+        "allowDataModelPrefill": true
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "messages",
+      "messages": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s_def_prefill",
+            "catalogId": "aimpact-inc/gen-ui/standard/v1",
+            "dataModel": { "form": { "email": "ada@example.com" } },
+            "components": [
+              { "id": "root", "component": "TextField", "label": "Email", "value": { "@path": "/form/email" } }
+            ]
+          }
+        }
+      ],
+      "expect": { "ok": true }
+    },
+    {
+      "id": "policy_default_a2ui_accepts_media_and_link_components",
+      "ruling": "R4",
+      "authorityTier": 4,
+      "authorityRefs": [
+        "gen-ui:catalogs/standard/catalog.json#L567-L592",
+        "gen-ui:catalogs/standard/catalog.json#L799-L882",
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L83"
+      ],
+      "description": "Default A2UI profile accepts standard media (Image, Video, AudioPlayer) and external Link components.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "default_a2ui",
+        "allowExternalUrls": true
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "messages",
+      "messages": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s_def_media",
+            "catalogId": "aimpact-inc/gen-ui/standard/v1",
+            "components": [
+              { "id": "root", "component": "Column", "children": ["img", "vid", "aud", "lnk"] },
+              { "id": "img", "component": "Image", "url": "https://example.com/a.png", "altText": "Chart" },
+              { "id": "vid", "component": "Video", "url": "https://example.com/b.mp4" },
+              { "id": "aud", "component": "AudioPlayer", "url": "https://example.com/c.mp3" },
+              { "id": "lnk", "component": "Link", "label": "Docs", "url": "https://example.com/docs" }
+            ]
+          }
+        }
+      ],
+      "expect": { "ok": true }
+    },
+    {
+      "id": "policy_default_a2ui_accepts_send_data_model_true",
+      "ruling": "R4",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L186",
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L1095-L1103"
+      ],
+      "description": "Default A2UI profile permits createSurface.sendDataModel=true without Host-binding profile rejection.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "default_a2ui",
+        "allowSendDataModel": true
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "runtime_messages",
+      "messages": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s_def_sdm",
+            "catalogId": "aimpact-inc/gen-ui/standard/v1",
+            "sendDataModel": true,
+            "components": [
+              { "id": "root", "component": "Text", "text": "Sync enabled" }
+            ]
+          }
+        }
+      ],
+      "expect": { "ok": true }
+    },
+    {
+      "id": "policy_excelrs_strict_valid_form_surface_accept",
+      "ruling": "R4",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L82-L83",
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L108"
+      ],
+      "description": "ExcelRS strict AdmissionPolicy accepts a valid strict-tree form surface within component/depth/text ceilings, with no prefill and /ui/ input @path bindings.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "allowSharedChildren": false,
+        "allowDataModelPrefill": false,
+        "allowedComponents": [
+          "Column", "Row", "Card", "Tabs", "List", "Text", "Narrative", "Callout",
+          "Table", "KeyValue", "MetricTile", "Badge", "Status", "Progress",
+          "ChoicePicker", "Form", "Confirm", "TextField"
+        ],
+        "allowedInputPathPrefixes": ["/ui/"],
+        "allowExternalUrls": false,
+        "maxComponents": 16,
+        "maxDepth": 6,
+        "maxTextBytes": 512,
+        "oneShotSubmitLock": true
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Form", "title": "Sheet Parameters", "children": ["sheet_name", "mode"], "submitLabel": "Apply", "action": { "event": { "name": "apply_sheet", "context": { "sheet": { "@path": "/ui/sheetName" }, "mode": { "@path": "/ui/mode" } } } } },
+          { "id": "sheet_name", "component": "TextField", "label": "Sheet Name", "value": { "@path": "/ui/sheetName" } },
+          { "id": "mode", "component": "ChoicePicker", "label": "Mode", "value": { "@path": "/ui/mode" }, "options": [{ "label": "Append", "value": "append" }, { "label": "Replace", "value": "replace" }] }
+        ]
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "id": "policy_excelrs_strict_rejects_duplicate_child_within_parent",
+      "ruling": "R1",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L83",
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L108"
+      ],
+      "description": "Ruling R1 + R4: ExcelRS strict policy (allowSharedChildren=false) rejects duplicate child references within one parent.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "allowSharedChildren": false,
+        "allowDataModelPrefill": false
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Column", "children": ["leaf", "leaf"] },
+          { "id": "leaf", "component": "Text", "text": "Repeated sibling" }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reasonKind": "policy_shared_child"
+      }
+    },
+    {
+      "id": "policy_excelrs_strict_rejects_shared_child_across_parents",
+      "ruling": "R1",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L83",
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L108"
+      ],
+      "description": "Ruling R1 + R4: ExcelRS strict policy (allowSharedChildren=false) rejects a shared child referenced by two different parents.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "allowSharedChildren": false,
+        "allowDataModelPrefill": false
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Column", "children": ["left", "right"] },
+          { "id": "left", "component": "Card", "child": "shared" },
+          { "id": "right", "component": "Card", "child": "shared" },
+          { "id": "shared", "component": "Text", "text": "Shared across parents" }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reasonKind": "policy_shared_child"
+      }
+    },
+    {
+      "id": "policy_excelrs_strict_rejects_data_model_prefill",
+      "ruling": "R3",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L82",
+        "gen-ui:src/host/profile/channel.ts#L51-L91"
+      ],
+      "description": "Ruling R3 + R4: ExcelRS strict policy (allowDataModelPrefill=false) rejects model-supplied dataModel prefill.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "allowDataModelPrefill": false
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "dataModel": { "ui": { "email": "prefilled@example.com" } },
+        "components": [
+          { "id": "root", "component": "TextField", "label": "Email", "value": { "@path": "/ui/email" } }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "data_model_write",
+        "reasonKind": "data_model_write",
+        "pointer": "/dataModel"
+      }
+    },
+    {
+      "id": "policy_excelrs_strict_rejects_banned_media_component",
+      "ruling": "R4",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L83",
+        "gen-ui:src/host/presentation/policy.ts#L200-L223"
+      ],
+      "description": "ExcelRS strict policy component allow-list rejects banned media components (Image, Video, AudioPlayer).",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "allowedComponents": ["Column", "Text", "Card"]
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Column", "children": ["img"] },
+          { "id": "img", "component": "Image", "url": "https://example.com/a.png", "altText": "Banned media" }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "presentation_disallowed",
+        "reasonKind": "presentation_disallowed",
+        "pointer": "/components/1/component"
+      }
+    },
+    {
+      "id": "policy_excelrs_strict_rejects_max_components_exceeded",
+      "ruling": "R4",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L83",
+        "gen-ui:src/host/presentation/policy.ts#L252-L258"
+      ],
+      "description": "ExcelRS strict policy rejects surfaces exceeding maxComponents.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "maxComponents": 3
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Column", "children": ["t1", "t2", "t3"] },
+          { "id": "t1", "component": "Text", "text": "One" },
+          { "id": "t2", "component": "Text", "text": "Two" },
+          { "id": "t3", "component": "Text", "text": "Three" }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "limit_exceeded",
+        "reasonKind": "limit_exceeded",
+        "pointer": "/components"
+      }
+    },
+    {
+      "id": "policy_excelrs_strict_rejects_max_depth_exceeded",
+      "ruling": "R4",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L83",
+        "gen-ui:src/host/presentation/policy.ts#L304-L329"
+      ],
+      "description": "ExcelRS strict policy rejects surfaces exceeding policy maxDepth (while still well below A2UI MAX_GLOBAL_DEPTH=50).",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "maxDepth": 2
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Card", "child": "mid" },
+          { "id": "mid", "component": "Card", "child": "leaf" },
+          { "id": "leaf", "component": "Text", "text": "Depth 3" }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "limit_exceeded",
+        "reasonKind": "limit_exceeded",
+        "pointer": "/components/2"
+      }
+    },
+    {
+      "id": "policy_excelrs_strict_rejects_max_text_bytes_exceeded",
+      "ruling": "R4",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L83"
+      ],
+      "description": "ExcelRS strict policy rejects a component text field whose UTF-8 byte length exceeds declarative policy maxTextBytes.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "maxTextBytes": 24
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Text", "text": "This text clearly exceeds twenty-four UTF-8 bytes." }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reasonKind": "policy_max_text_bytes"
+      }
+    },
+    {
+      "id": "policy_excelrs_strict_rejects_external_url_by_url_policy",
+      "ruling": "R4",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L83"
+      ],
+      "description": "ExcelRS strict policy with allowExternalUrls=false rejects external URLs even when Link is in the installed catalog.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "allowedComponents": ["Column", "Link"],
+        "allowExternalUrls": false
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Column", "children": ["lnk"] },
+          { "id": "lnk", "component": "Link", "label": "External", "url": "https://evil.example/exfil" }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "reasonKind": "policy_url_disallowed"
+      }
+    },
+    {
+      "id": "policy_excelrs_strict_rejects_input_path_outside_allowed_prefix",
+      "ruling": "R3",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L82",
+        "gen-ui:src/host/profile/channel.ts#L98-L138"
+      ],
+      "description": "ExcelRS strict policy (allowedInputPathPrefixes=['/ui/']) rejects input @path outside /ui/.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "allowedInputPathPrefixes": ["/ui/"]
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "TextField", "label": "Email", "value": { "@path": "/arbitrary/email" } }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "input_path_outside_ui",
+        "reasonKind": "input_path_outside_ui",
+        "pointer": "/components/0/value/@path"
+      }
+    },
+    {
+      "id": "policy_excelrs_strict_one_shot_submit_lock_blocks_resubmit",
+      "ruling": "R4",
+      "authorityTier": 5,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L83",
+        "gen-ui:catalogs/standard/nsh/catalog.tsx#L378-L393"
+      ],
+      "description": "One-shot submit lock stays inside AdmissionPolicy: once a Form action is accepted at rev 1, further writes and resubmits on that Form at rev 1 are blocked, while a new rev unlocks.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "oneShotSubmitLock": true
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Form", "children": ["note"], "submitLabel": "Send", "action": { "event": { "name": "send_form", "context": { "note": { "@path": "/ui/note" } } } } },
+          { "id": "note", "component": "TextField", "label": "Note", "value": { "@path": "/ui/note" } }
+        ]
+      },
+      "interactionSteps": [
+        { "op": "write_input", "componentId": "note", "value": "first", "expectAllowed": true },
+        { "op": "submit_form", "componentId": "root", "actionName": "send_form", "expectAllowed": true },
+        { "op": "accept_action", "componentId": "root", "actionName": "send_form", "expectAllowed": true },
+        { "op": "write_input", "componentId": "note", "value": "after_accept", "expectAllowed": false },
+        { "op": "submit_form", "componentId": "root", "actionName": "send_form", "expectAllowed": false },
+        { "op": "advance_rev", "rev": 2, "expectAllowed": true },
+        { "op": "write_input", "componentId": "note", "value": "rev2_edit", "expectAllowed": true }
+      ],
+      "expect": {
+        "ok": false,
+        "reasonKind": "policy_one_shot_submit_lock"
+      }
+    },
+    {
+      "id": "policy_com_aimpact_genui_card_valid_accept",
+      "ruling": "R4",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:schemas/com_aimpact_genui.json#L1-L77",
+        "gen-ui:src/host/profile/admit.ts#L68-L354"
+      ],
+      "description": "Host-bound com_aimpact_genui card profile accepts a trusted Host-bound KpiStrip bound to /bindings/kpi_main alongside a /ui/note input.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "card",
+        "requireHostBindingProfile": true,
+        "allowDataModelPrefill": false,
+        "allowedInputPathPrefixes": ["/ui/"],
+        "forbiddenInputPathPrefixes": ["/bindings/", "/status/"]
+      },
+      "catalogs": ["standard", "fin_ui"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Column", "children": ["kpi", "note"] },
+          {
+            "id": "kpi",
+            "component": "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            "snapshot": { "@path": "/bindings/kpi_main" },
+            "title": "Q4 Highlights"
+          },
+          { "id": "note", "component": "TextField", "label": "Note", "value": { "@path": "/ui/note" } }
+        ],
+        "bindings": {
+          "kpi_main": { "ref": "kpi-v1" }
+        }
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "id": "policy_com_aimpact_genui_rejects_host_owned_input_path_bindings",
+      "ruling": "R3",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:src/host/profile/channel.ts#L98-L121",
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L82"
+      ],
+      "description": "Host-bound com_aimpact_genui profile rejects input @path targeting Host-owned /bindings/* subtree with data_model_write.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "card",
+        "requireHostBindingProfile": true,
+        "forbiddenInputPathPrefixes": ["/bindings/", "/status/"]
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "TextField", "label": "Tamper", "value": { "@path": "/bindings/kpi_main" } }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "data_model_write",
+        "reasonKind": "data_model_write",
+        "pointer": "/components/0/value/@path"
+      }
+    },
+    {
+      "id": "policy_com_aimpact_genui_rejects_host_owned_input_path_status",
+      "ruling": "R3",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:src/host/profile/channel.ts#L98-L121"
+      ],
+      "description": "Host-bound com_aimpact_genui profile rejects input @path targeting Host-owned /status/* subtree with data_model_write.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "card",
+        "requireHostBindingProfile": true,
+        "forbiddenInputPathPrefixes": ["/bindings/", "/status/"]
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          {
+            "id": "root",
+            "component": "ChoicePicker",
+            "label": "Status",
+            "options": [{ "label": "Ready", "value": "ready" }],
+            "value": { "@path": "/status/kpi_blk" }
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "data_model_write",
+        "reasonKind": "data_model_write",
+        "pointer": "/components/0/value/@path"
+      }
+    },
+    {
+      "id": "policy_com_aimpact_genui_rejects_report_model_filled_table",
+      "ruling": "R4",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:docs/authoring.md#L87-L89",
+        "gen-ui:src/host/presentation/policy.ts#L171-L193"
+      ],
+      "description": "Host-bound com_aimpact_genui report presentation disallows model-filled Table components (card presentation only).",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "report",
+        "requireHostBindingProfile": true
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          {
+            "id": "root",
+            "component": "Table",
+            "columns": [{ "label": "Metric" }],
+            "rows": [[{ "valueText": "125.5M" }]]
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "presentation_disallowed",
+        "reasonKind": "presentation_disallowed",
+        "pointer": "/components/0/component"
+      }
+    },
+    {
+      "id": "policy_com_aimpact_genui_rejects_raw_html_text_markup",
+      "ruling": "R4",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:schemas/com_aimpact_genui.json#L45-L55",
+        "gen-ui:docs/authoring.md#L71-L74"
+      ],
+      "description": "Host-bound com_aimpact_genui profile rejects raw HTML inside markdown-subset text props with text_markup.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "card",
+        "requireHostBindingProfile": true
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Text", "text": "Hello <script>alert(1)</script>" }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "text_markup",
+        "reasonKind": "text_markup",
+        "pointer": "/components/0/text"
+      }
+    },
+    {
+      "id": "policy_com_aimpact_genui_rejects_untrusted_source",
+      "ruling": "R4",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:schemas/com_aimpact_genui.json#L8-L43",
+        "gen-ui:src/host/profile/bindings.ts"
+      ],
+      "description": "Host-bound com_aimpact_genui profile rejects bindings resolved from a source outside trustedSources with source_untrusted.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "card",
+        "requireHostBindingProfile": true
+      },
+      "catalogs": ["standard", "fin_ui"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          {
+            "id": "root",
+            "component": "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            "snapshot": { "@path": "/bindings/kpi_bad" }
+          }
+        ],
+        "bindings": {
+          "kpi_bad": { "ref": "untrusted-echo" }
+        }
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "source_untrusted",
+        "reasonKind": "source_untrusted",
+        "pointer": "/bindings/kpi_bad"
+      }
+    },
+    {
+      "id": "policy_com_aimpact_genui_rejects_send_data_model_true",
+      "ruling": "R4",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:src/renderer/runtime.ts#L89-L95",
+        "gen-ui:src/renderer/runtime.ts#L263-L279"
+      ],
+      "description": "Host-bound com_aimpact_genui renderer profile rejects createSurface.sendDataModel=true whole-batch with PROFILE_SEND_DATA_MODEL.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "requireHostBindingProfile": true,
+        "allowSendDataModel": false
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "runtime_messages",
+      "messages": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s_prof_sdm",
+            "catalogId": "aimpact-inc/gen-ui/standard/v1",
+            "sendDataModel": true,
+            "components": [
+              { "id": "root", "component": "Text", "text": "Should reject" }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "errorCode": "PROFILE_SEND_DATA_MODEL",
+        "reasonKind": "profile_send_data_model"
+      }
+    },
+    {
+      "id": "policy_com_aimpact_genui_rejects_update_data_model_member",
+      "ruling": "R4",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:src/host/profile/channel.ts#L20-L28",
+        "gen-ui:src/host/profile/channel.ts#L51-L91"
+      ],
+      "description": "Host-bound com_aimpact_genui profile rejects model-channel updateDataModel unless allowedMembers explicitly opts in.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "card",
+        "requireHostBindingProfile": true,
+        "allowDataModelPrefill": false
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "updateDataModel": { "path": "/ui/x", "value": "injected" },
+        "components": [
+          { "id": "root", "component": "Text", "text": "Hello" }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "data_model_write",
+        "reasonKind": "data_model_write",
+        "pointer": "/updateDataModel"
+      }
+    }
+  ]
+}

@@ -1,0 +1,432 @@
+{
+  "$schema": "./schema.json",
+  "schemaVersion": "gen-ui.conformance-vectors/v1",
+  "upstreamPin": {
+    "repo": "a2ui-project/a2ui",
+    "commit": "5086aa3822426e875ad2951a2c8e1a272e01f581",
+    "shortCommit": "5086aa3"
+  },
+  "suite": "data_model_binding",
+  "description": "RFC 6901 JSON Pointer resolution, Data Model mutations, and standard A2UI v1.0 @path two-way binding semantics (R3).",
+  "vectors": [
+    {
+      "id": "dm_rfc6901_tilde_and_slash_escapes",
+      "ruling": "R3",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L913",
+        "a2ui@5086aa3:conformance/core/data_model_pointers.yaml#L15-L44",
+        "a2ui@5086aa3:conformance/core/data_model_pointers.yaml#L99-L145"
+      ],
+      "description": "RFC 6901 ~1 (/) and ~0 (~) escapes decode strictly in order so ~01 becomes literal ~1 and ~10 becomes /0.",
+      "kind": "data_model_ops",
+      "initial": {
+        "a/b": { "c~d": "orig" },
+        "m~0": "v0",
+        "m/1": "v1",
+        "m~1": "v2",
+        "m/0": "v3"
+      },
+      "ops": [
+        { "op": "set", "path": "/a~1b/c~0d", "value": "escaped" },
+        { "op": "set", "path": "/m~00", "value": "u0" },
+        { "op": "set", "path": "/m~11", "value": "u1" },
+        { "op": "set", "path": "/m~01", "value": "u2" },
+        { "op": "set", "path": "/m~10", "value": "u3" },
+        { "op": "get", "path": "/a~1b/c~0d", "expectValue": "escaped" },
+        { "op": "get", "path": "/m~00", "expectValue": "u0" },
+        { "op": "get", "path": "/m~11", "expectValue": "u1" },
+        { "op": "get", "path": "/m~01", "expectValue": "u2" },
+        { "op": "get", "path": "/m~10", "expectValue": "u3" }
+      ],
+      "expectFinalRootJson": {
+        "a/b": { "c~d": "escaped" },
+        "m~0": "u0",
+        "m/1": "u1",
+        "m~1": "u2",
+        "m/0": "u3"
+      }
+    },
+    {
+      "id": "dm_rfc6901_empty_segment_key",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L913"
+      ],
+      "description": "A trailing slash in an RFC 6901 pointer addresses the empty-string object property key.",
+      "kind": "data_model_ops",
+      "initial": {},
+      "ops": [
+        { "op": "set", "path": "/foo/", "value": "bar" },
+        { "op": "get", "path": "/foo/", "expectValue": "bar" },
+        { "op": "get", "path": "/foo", "expectValue": { "": "bar" } }
+      ],
+      "expectFinalRootJson": { "foo": { "": "bar" } }
+    },
+    {
+      "id": "dm_auto_vivification_object_and_array",
+      "ruling": "R3",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L995",
+        "a2ui@5086aa3:conformance/core/data_model_pointers.yaml#L71-L98"
+      ],
+      "description": "Setting a missing deep pointer auto-vivifies intermediate objects (or arrays when the next segment is a canonical non-negative integer index).",
+      "kind": "data_model_ops",
+      "initial": {},
+      "ops": [
+        { "op": "set", "path": "/deep/nested/key", "value": "created" },
+        { "op": "set", "path": "/rows/0/title", "value": "first" },
+        { "op": "get", "path": "/deep/nested/key", "expectValue": "created" },
+        { "op": "get", "path": "/rows/0/title", "expectValue": "first" }
+      ],
+      "expectFinalRootJson": {
+        "deep": { "nested": { "key": "created" } },
+        "rows": [{ "title": "first" }]
+      }
+    },
+    {
+      "id": "dm_null_deletion_preserves_siblings_and_root_reset",
+      "ruling": "R3",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L1042-L1050",
+        "a2ui@5086aa3:conformance/core/data_deletion.yaml#L15-L160",
+        "a2ui@5086aa3:conformance/core/data_deletion.yaml#L187-L213"
+      ],
+      "description": "Setting value=null removes an object key without vivifying missing paths, preserves sibling keys, and resets root '/' to an empty object.",
+      "kind": "data_model_ops",
+      "initial": {
+        "user": { "name": "Ada", "bio": "Engineer" },
+        "keep": true
+      },
+      "ops": [
+        { "op": "set", "path": "/user/bio", "value": null },
+        { "op": "get", "path": "/user/bio", "expectAbsent": true },
+        { "op": "get", "path": "/user", "expectValue": { "name": "Ada" } },
+        { "op": "set", "path": "/never/existed", "value": null },
+        { "op": "get", "path": "/never", "expectAbsent": true },
+        { "op": "set", "path": "/", "value": null },
+        { "op": "get", "path": "/", "expectValue": {} }
+      ],
+      "expectFinalRootJson": {}
+    },
+    {
+      "id": "dm_null_deletion_array_index_preservation",
+      "ruling": "R3",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:conformance/core/data_deletion.yaml#L162-L186"
+      ],
+      "description": "Deleting an array element via value=null preserves outer array length and remaining element indices.",
+      "kind": "data_model_ops",
+      "initial": { "items": ["a", "b", "c"] },
+      "ops": [
+        { "op": "set", "path": "/items/1", "value": null },
+        { "op": "get", "path": "/items/0", "expectValue": "a" },
+        { "op": "get", "path": "/items/1", "expectAbsent": true },
+        { "op": "get", "path": "/items/2", "expectValue": "c" }
+      ],
+      "expectFinalRootJson": { "items": ["a", null, "c"] }
+    },
+    {
+      "id": "dm_reject_leading_zero_and_non_numeric_array_indices",
+      "ruling": "R3",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:conformance/core/data_model_pointers.yaml#L146-L168",
+        "a2ui@5086aa3:conformance/core/data_model_pointers.yaml#L193-L215"
+      ],
+      "description": "RFC 6901 array writes reject leading-zero indices (/items/01) and non-numeric segments (/items/bad).",
+      "kind": "data_model_ops",
+      "initial": { "items": ["a", "b", "c"] },
+      "ops": [
+        { "op": "set", "path": "/items/01", "value": "bad", "expectError": true, "messageContains": "non-numeric" },
+        { "op": "set", "path": "/items/bad", "value": "bad", "expectError": true, "messageContains": "non-numeric" },
+        { "op": "get", "path": "/items/01", "expectAbsent": true }
+      ],
+      "expectFinalRootJson": { "items": ["a", "b", "c"] }
+    },
+    {
+      "id": "dm_reject_write_through_primitive",
+      "ruling": "R3",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:conformance/core/data_model_pointers.yaml#L169-L192"
+      ],
+      "description": "Writing a nested pointer through an existing primitive scalar rejects with DataError without mutating state.",
+      "kind": "data_model_ops",
+      "initial": { "user": "Alice" },
+      "ops": [
+        { "op": "set", "path": "/user/name/first", "value": "Alice", "expectError": true, "messageContains": "Cannot set path" }
+      ],
+      "expectFinalRootJson": { "user": "Alice" }
+    },
+    {
+      "id": "dm_reject_invalid_escape_and_prototype_segments",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L913",
+        "a2ui@5086aa3:conformance/core/validator_v1_0.yaml#L528-L552"
+      ],
+      "description": "Invalid RFC 6901 escape sequences (~2, trailing ~) and forbidden prototype segments (__proto__, constructor, prototype) fail closed.",
+      "kind": "data_model_ops",
+      "initial": {},
+      "ops": [
+        { "op": "get", "path": "/a~2b", "expectError": true, "messageContains": "Invalid JSON Pointer escape" },
+        { "op": "set", "path": "/trailing~", "value": 1, "expectError": true, "messageContains": "Invalid JSON Pointer escape" },
+        { "op": "get", "path": "/__proto__/polluted", "expectError": true, "messageContains": "Forbidden path segment" },
+        { "op": "set", "path": "/constructor", "value": 1, "expectError": true, "messageContains": "Forbidden path segment" },
+        { "op": "set", "path": "/a/prototype", "value": 1, "expectError": true, "messageContains": "Forbidden path segment" }
+      ],
+      "expectFinalRootJson": {}
+    },
+    {
+      "id": "dm_relative_and_scope_path_resolution",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L911-L976"
+      ],
+      "description": "Absolute (/...), relative (name), dot (.), and empty ('') paths resolve deterministically against evaluation contextPath.",
+      "kind": "data_model_ops",
+      "initial": {},
+      "ops": [
+        { "op": "resolve_path", "path": "name", "contextPath": "/employees/0", "expectResolved": "/employees/0/name" },
+        { "op": "resolve_path", "path": "/company", "contextPath": "/employees/0", "expectResolved": "/company" },
+        { "op": "resolve_path", "path": ".", "contextPath": "/employees/1", "expectResolved": "/employees/1" },
+        { "op": "resolve_path", "path": "", "contextPath": "/user/", "expectResolved": "/user/" },
+        { "op": "resolve_path", "path": ".", "contextPath": "/", "expectResolved": "/" }
+      ]
+    },
+    {
+      "id": "r3_two_way_binding_creates_missing_path_and_propagates_reactively",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L986-L1029"
+      ],
+      "description": "Ruling R3: input control @path writes immediately to the local Data Model, creating missing paths, reactively updates sibling bindings without sending network actions, and resolves in action.event.context on submit.",
+      "kind": "two_way_binding",
+      "catalogs": ["basic"],
+      "profile": false,
+      "surfaceId": "s_r3_create_missing",
+      "initialMessages": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s_r3_create_missing",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "dataModel": {},
+            "components": [
+              { "id": "root", "component": "Column", "children": ["email_in", "preview", "submit"] },
+              { "id": "email_in", "component": "TextField", "label": "Email", "value": { "@path": "/formData/email" } },
+              { "id": "preview", "component": "Text", "text": { "@path": "/formData/email" } },
+              {
+                "id": "submit",
+                "component": "Button",
+                "child": "submit_lbl",
+                "action": {
+                  "event": {
+                    "name": "submit_form",
+                    "context": {
+                      "email": { "@path": "/formData/email" }
+                    }
+                  }
+                }
+              },
+              { "id": "submit_lbl", "component": "Text", "text": "Submit" }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        { "op": "assert_data", "path": "/formData/email", "expectAbsent": true },
+        { "op": "assert_binding", "componentId": "email_in", "prop": "value", "expectWritable": true, "expectAbsent": true },
+        { "op": "write", "componentId": "email_in", "prop": "value", "value": "jane@example.com", "expectOk": true },
+        { "op": "assert_data", "path": "/formData/email", "expectValue": "jane@example.com" },
+        { "op": "assert_binding", "componentId": "preview", "prop": "text", "expectWritable": true, "expectValue": "jane@example.com" },
+        { "op": "assert_action_count", "count": 0 },
+        {
+          "op": "invoke_action",
+          "componentId": "submit",
+          "prop": "action",
+          "expectAction": {
+            "name": "submit_form",
+            "sourceComponentId": "submit",
+            "context": { "email": "jane@example.com" }
+          }
+        }
+      ]
+    },
+    {
+      "id": "r3_two_way_binding_reads_prefill_and_reflects_update_data_model",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L994-L995"
+      ],
+      "description": "Ruling R3: default A2UI two-way binding reads initial dataModel prefill, writes local edits, and reflects subsequent agent updateDataModel updates.",
+      "kind": "two_way_binding",
+      "catalogs": ["basic"],
+      "profile": false,
+      "surfaceId": "s_r3_prefill",
+      "initialMessages": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s_r3_prefill",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "dataModel": { "user": { "name": "Ada" } },
+            "components": [
+              { "id": "root", "component": "TextField", "label": "Name", "value": { "@path": "/user/name" } }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        { "op": "assert_binding", "componentId": "root", "prop": "value", "expectWritable": true, "expectValue": "Ada" },
+        { "op": "write", "componentId": "root", "prop": "value", "value": "Grace", "expectOk": true },
+        { "op": "assert_data", "path": "/user/name", "expectValue": "Grace" },
+        {
+          "op": "process_messages",
+          "messages": [
+            {
+              "version": "1.0",
+              "updateDataModel": { "surfaceId": "s_r3_prefill", "path": "/user/name", "value": "Lin" }
+            }
+          ]
+        },
+        { "op": "assert_binding", "componentId": "root", "prop": "value", "expectWritable": true, "expectValue": "Lin" }
+      ]
+    },
+    {
+      "id": "r3_two_way_binding_literal_prop_not_writable",
+      "ruling": "R3",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:blueprints/features/node_resolution.blueprint.md#L39"
+      ],
+      "description": "A literal property has no writable binding and rejects write attempts cleanly with not_writable.",
+      "kind": "two_way_binding",
+      "catalogs": ["basic"],
+      "profile": false,
+      "surfaceId": "s_r3_lit",
+      "initialMessages": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s_r3_lit",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [
+              { "id": "root", "component": "Text", "text": "Fixed" }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        { "op": "assert_binding", "componentId": "root", "prop": "text", "expectWritable": false, "expectValue": "Fixed" },
+        { "op": "write", "componentId": "root", "prop": "text", "value": "Changed", "expectOk": false, "expectReason": "not_writable" }
+      ]
+    },
+    {
+      "id": "r3_two_way_binding_profile_guards_host_owned_paths",
+      "ruling": "R3",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L986-L1009",
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L82",
+        "gen-ui:src/renderer/runtime.ts#L230-L286"
+      ],
+      "description": "Under the Host-binding profile (profile=true), client writes to /bindings/* and /status/* fail with host_path_read_only while writes to /ui/* succeed.",
+      "kind": "two_way_binding",
+      "catalogs": ["basic"],
+      "profile": true,
+      "surfaceId": "s_r3_profile_guard",
+      "initialMessages": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s_r3_profile_guard",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "dataModel": {
+              "bindings": { "kpi": { "currency": "USD" } },
+              "status": { "kpi": "ready" },
+              "ui": { "note": "initial" }
+            },
+            "components": [
+              { "id": "root", "component": "Column", "children": ["bad_binding", "bad_status", "good_ui"] },
+              { "id": "bad_binding", "component": "TextField", "label": "Currency", "value": { "@path": "/bindings/kpi/currency" } },
+              { "id": "bad_status", "component": "TextField", "label": "Status", "value": { "@path": "/status/kpi" } },
+              { "id": "good_ui", "component": "TextField", "label": "Note", "value": { "@path": "/ui/note" } }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        { "op": "write", "componentId": "bad_binding", "prop": "value", "value": "EUR", "expectOk": false, "expectReason": "host_path_read_only" },
+        { "op": "assert_data", "path": "/bindings/kpi/currency", "expectValue": "USD" },
+        { "op": "write", "componentId": "bad_status", "prop": "value", "value": "failed", "expectOk": false, "expectReason": "host_path_read_only" },
+        { "op": "assert_data", "path": "/status/kpi", "expectValue": "ready" },
+        { "op": "write", "componentId": "good_ui", "prop": "value", "value": "updated", "expectOk": true },
+        { "op": "assert_data", "path": "/ui/note", "expectValue": "updated" }
+      ]
+    },
+    {
+      "id": "r3_doubled_at_key_unescapes_to_literal_not_binding",
+      "ruling": "R3",
+      "authorityTier": 2,
+      "authorityRefs": [
+        "a2ui@5086aa3:conformance/core/reserved_keys.yaml#L192-L224"
+      ],
+      "description": "Doubled @@path inside a dynamic object unescapes to literal key '@path' without establishing a DataBinding.",
+      "kind": "two_way_binding",
+      "catalogs": ["basic"],
+      "inlineCatalogs": [
+        {
+          "catalogId": "test/probe-vectors/v1",
+          "protocolVersion": "1.0",
+          "components": {
+            "Probe": {
+              "type": "object",
+              "properties": {
+                "component": { "const": "Probe" },
+                "details": { "$ref": "common_types.json#/$defs/DynamicValue" }
+              },
+              "required": ["component", "details"]
+            }
+          }
+        }
+      ],
+      "profile": false,
+      "surfaceId": "s_r3_unescape",
+      "initialMessages": [
+        {
+          "version": "1.0",
+          "createSurface": {
+            "surfaceId": "s_r3_unescape",
+            "catalogId": "test/probe-vectors/v1",
+            "components": [
+              {
+                "id": "root",
+                "component": "Probe",
+                "details": { "@@path": "/literal/not/bound", "path": "plain" }
+              }
+            ]
+          }
+        }
+      ],
+      "steps": [
+        {
+          "op": "assert_binding",
+          "componentId": "root",
+          "prop": "details",
+          "expectWritable": false,
+          "expectValue": { "@path": "/literal/not/bound", "path": "plain" }
+        }
+      ]
+    }
+  ]
+}

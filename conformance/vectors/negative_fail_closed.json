@@ -1,0 +1,707 @@
+{
+  "$schema": "./schema.json",
+  "schemaVersion": "gen-ui.conformance-vectors/v1",
+  "upstreamPin": {
+    "repo": "a2ui-project/a2ui",
+    "commit": "5086aa3822426e875ad2951a2c8e1a272e01f581",
+    "shortCommit": "5086aa3"
+  },
+  "suite": "negative_fail_closed",
+  "description": "Explicit negative fail-closed vectors ensuring bare non-@ {path} bindings, undeclared unknown fields, legacy bare mixins, unknown @-directives, and forbidden policy constructs always fail closed.",
+  "vectors": [
+    {
+      "id": "neg_bare_path_binding_on_text_field_core_reject",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L104-L114",
+        "gen-ui:catalogs/standard/catalog.json#L895-L898"
+      ],
+      "description": "Invalid non-@ {path} binding on TextField.value (DataBinding) MUST fail closed in core A2UI v1.0 validation.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["standard"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_bare_path_tf",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "TextField", "label": "Email", "value": { "path": "/ui/email" } }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "bare_path_binding"
+          }
+        }
+      ]
+    },
+    {
+      "id": "neg_bare_path_binding_on_text_field_profile_reject",
+      "ruling": "R3",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L104-L114",
+        "gen-ui:src/host/profile/channel.ts#L221-L227"
+      ],
+      "description": "Invalid non-@ {path} binding on TextField.value fails closed with binding_shape under the Host-binding profile.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "card",
+        "requireHostBindingProfile": true
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "TextField", "label": "Email", "value": { "path": "/ui/email" } }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "binding_shape",
+        "reasonKind": "binding_shape",
+        "pointer": "/components/0/value"
+      }
+    },
+    {
+      "id": "neg_bare_path_binding_on_dynamic_string_reject",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L104-L114",
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L156-L169"
+      ],
+      "description": "Invalid non-@ {path} object on a DynamicString prop (basic Text.text) MUST fail closed.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_bare_dynstr",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Text", "text": { "path": "/user/name" } }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "bare_path_binding"
+          }
+        }
+      ]
+    },
+    {
+      "id": "neg_bare_path_binding_on_host_bound_snapshot_reject",
+      "ruling": "R3",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L104-L114",
+        "gen-ui:schemas/com_aimpact_genui.json#L17-L21"
+      ],
+      "description": "Invalid non-@ {path} binding on a Host-bound dataProp (KpiStrip.snapshot) fails closed with binding_shape.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "card",
+        "requireHostBindingProfile": true
+      },
+      "catalogs": ["standard", "fin_ui"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          {
+            "id": "root",
+            "component": "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            "snapshot": { "path": "/bindings/kpi_main" }
+          }
+        ],
+        "bindings": { "kpi_main": { "ref": "kpi-v1" } }
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "binding_shape",
+        "reasonKind": "binding_shape",
+        "pointer": "/components/0/snapshot"
+      }
+    },
+    {
+      "id": "neg_undeclared_unknown_component_field_reject",
+      "ruling": "R4",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/agent_to_renderer.json#L64-L85",
+        "a2ui@5086aa3:conformance/core/validator_v1_0.yaml#L339-L369"
+      ],
+      "description": "Undeclared unknown property on a component instance MUST fail closed (unevaluatedProperties: false).",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["standard"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_unknown_prop",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "Text", "text": "Hello", "undeclaredExtraField": 123 }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "unknown_property",
+            "pointer": "/components/0/undeclaredExtraField"
+          }
+        }
+      ]
+    },
+    {
+      "id": "neg_undeclared_unknown_envelope_field_reject",
+      "ruling": "R4",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/docs/a2ui_protocol.md#L39",
+        "a2ui@5086aa3:specification/v1_0/json/agent_to_renderer.json#L58"
+      ],
+      "description": "Undeclared envelope field (including v0.9 legacy createSurface.theme) MUST fail closed.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_theme",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "theme": { "primaryColor": "#000000" },
+                "components": [
+                  { "id": "root", "component": "Text", "text": "Hello" }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "unknown_property",
+            "pointer": "/0/createSurface/theme"
+          }
+        }
+      ]
+    },
+    {
+      "id": "neg_undeclared_unknown_data_binding_field_reject",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L104-L114"
+      ],
+      "description": "Extra undeclared property inside a DataBinding object MUST fail closed (additionalProperties: false).",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["standard"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_db_extra",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "TextField",
+                    "label": "Email",
+                    "value": { "@path": "/ui/email", "extra": true }
+                  }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "unknown_property"
+          }
+        }
+      ]
+    },
+    {
+      "id": "neg_legacy_bare_accessibility_mixin_reject",
+      "ruling": "R4",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L48-L73",
+        "gen-ui:src/host/admission/v1-validator.ts#L663-L676"
+      ],
+      "description": "Legacy bare component mixin 'accessibility' (without '@') MUST fail closed in strict A2UI v1.0.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_bare_a11y",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  { "id": "root", "component": "Text", "text": "Hello", "accessibility": { "label": "Greeting" } }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "bare_mixin",
+            "pointer": "/components/0/accessibility"
+          }
+        }
+      ]
+    },
+    {
+      "id": "neg_unknown_single_at_directive_key_reject",
+      "ruling": "R4",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L131-L147",
+        "a2ui@5086aa3:conformance/core/reserved_keys.yaml#L136-L191"
+      ],
+      "description": "Unknown single-@ directive keys (^@([^@]|$)) inside dynamic objects MUST fail closed.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": [],
+      "inlineCatalogs": [
+        {
+          "catalogId": "test/neg-at-key/v1",
+          "protocolVersion": "1.0",
+          "components": {
+            "CustomCard": {
+              "type": "object",
+              "properties": {
+                "component": { "const": "CustomCard" },
+                "details": { "$ref": "common_types.json#/$defs/DynamicValue" }
+              },
+              "required": ["component", "details"]
+            }
+          }
+        }
+      ],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_at_if",
+                "catalogId": "test/neg-at-key/v1",
+                "components": [
+                  { "id": "root", "component": "CustomCard", "details": { "@if": true, "then": "active" } }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "reserved_at_key"
+          }
+        }
+      ]
+    },
+    {
+      "id": "neg_messages_wrapper_and_non_v1_version_reject",
+      "ruling": "R4",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/agent_to_renderer.json#L19-L21",
+        "gen-ui:src/host/admission/v1-validator.ts#L830-L888"
+      ],
+      "description": "Legacy {messages: [...]} wrapper and pre-1.0 version strings ('v0.9') MUST fail closed.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["basic"],
+      "boundaries": [
+        {
+          "messages": {
+            "messages": [
+              {
+                "version": "1.0",
+                "createSurface": {
+                  "surfaceId": "s_neg_wrap",
+                  "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                  "components": [{ "id": "root", "component": "Text", "text": "Wrapped" }]
+                }
+              }
+            ]
+          },
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "invalid_envelope"
+          }
+        },
+        {
+          "messages": [
+            {
+              "version": "v0.9",
+              "createSurface": {
+                "surfaceId": "s_neg_v09",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [{ "id": "root", "component": "Text", "text": "v0.9" }]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "invalid_envelope",
+            "pointer": "/0/version"
+          }
+        }
+      ]
+    },
+    {
+      "id": "neg_forbidden_policy_construct_checks_in_profile_reject",
+      "ruling": "R4",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:src/host/profile/channel.ts#L173-L179"
+      ],
+      "description": "@checks without explicit catalog policy opt-in fails closed under the Host-binding profile with member_not_allowed.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "card",
+        "requireHostBindingProfile": true
+      },
+      "catalogs": ["basic"],
+      "defaultCatalog": "basic",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          {
+            "id": "root",
+            "component": "TextField",
+            "label": "Name",
+            "value": { "@path": "/ui/name" },
+            "@checks": [
+              {
+                "condition": { "@call": "required", "args": { "value": { "@path": "/ui/name" } } },
+                "message": "Name required"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "member_not_allowed",
+        "reasonKind": "member_not_allowed",
+        "pointer": "/components/0/@checks"
+      }
+    },
+    {
+      "id": "neg_forbidden_policy_construct_report_function_call_reject",
+      "ruling": "R4",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:src/host/profile/admit.ts#L188-L197"
+      ],
+      "description": "Function calls (@call) anywhere in a report presentation fail closed with binding_function.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "report",
+        "requireHostBindingProfile": true
+      },
+      "catalogs": ["basic"],
+      "defaultCatalog": "basic",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          {
+            "id": "root",
+            "component": "Text",
+            "text": { "@call": "formatString", "args": { "value": "Dynamic" } }
+          }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "binding_function",
+        "reasonKind": "binding_function",
+        "pointer": "/components/0/text"
+      }
+    },
+    {
+      "id": "neg_forbidden_policy_construct_host_bound_in_template_reject",
+      "ruling": "R4",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:src/host/profile/admit.ts#L265-L278"
+      ],
+      "description": "Host-bound component reachable inside a ChildList template fails closed with binding_template.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "com_aimpact_genui",
+        "presentation": "card",
+        "requireHostBindingProfile": true
+      },
+      "catalogs": ["standard", "fin_ui"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "List", "children": { "componentId": "kpi", "path": "/ui/rows" } },
+          {
+            "id": "kpi",
+            "component": "KpiStrip",
+            "@catalogId": "aimpact-inc/fin-ui/v1",
+            "snapshot": { "@path": "/bindings/kpi_main" }
+          }
+        ],
+        "bindings": { "kpi_main": { "ref": "kpi-v1" } }
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "binding_template",
+        "reasonKind": "binding_template",
+        "pointer": "/components/1"
+      }
+    },
+    {
+      "id": "neg_invalid_visible_when_extra_key_and_binding_reject",
+      "ruling": "R5",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:schemas/visible-when.json#L1-L15",
+        "gen-ui:docs/authoring.md#L52-L54"
+      ],
+      "description": "visibleWhen with an undeclared property or a dynamic @path filter key MUST fail closed.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["standard"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_vw_extra",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Text",
+                    "text": "Hello",
+                    "visibleWhen": { "filter": "period", "in": ["year"], "extra": true }
+                  }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "invalid_visible_when"
+          }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_vw_dyn",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Text",
+                    "text": "Hello",
+                    "visibleWhen": { "filter": { "@path": "/ui/f" }, "in": ["year"] }
+                  }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "invalid_visible_when"
+          }
+        }
+      ]
+    },
+    {
+      "id": "neg_invalid_pointer_escape_and_proto_segment_reject",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:conformance/core/validator_v1_0.yaml#L528-L552",
+        "gen-ui:src/host/admission/pointer.ts#L10-L14"
+      ],
+      "description": "Invalid RFC 6901 escape (~2) and prototype-pollution segment (__proto__) inside @path MUST fail closed.",
+      "kind": "message_validation",
+      "mode": "single_message_strict",
+      "catalogs": ["standard"],
+      "boundaries": [
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_bad_esc",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "TextField", "label": "X", "value": { "@path": "/ui/a~2b" } }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "invalid_pointer",
+            "pointer": "/components/0/value/@path"
+          }
+        },
+        {
+          "messages": [
+            {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "s_neg_proto",
+                "catalogId": "aimpact-inc/gen-ui/standard/v1",
+                "components": [
+                  { "id": "root", "component": "TextField", "label": "X", "value": { "@path": "/__proto__/polluted" } }
+                ]
+              }
+            }
+          ],
+          "expect": {
+            "ok": false,
+            "stage": "single_message",
+            "errorCategory": "ValidationError",
+            "errorCode": "schema_invalid",
+            "reasonKind": "forbidden_path_segment",
+            "pointer": "/components/0/value/@path"
+          }
+        }
+      ]
+    },
+    {
+      "id": "neg_bare_path_binding_under_excelrs_policy_reject",
+      "ruling": "R3",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/common_types.json#L104-L114",
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L72-L83"
+      ],
+      "description": "Even under ExcelRS strict AdmissionPolicy, invalid bare {path} without '@' MUST fail closed (policy cannot weaken protocol grammar).",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "allowSharedChildren": false,
+        "allowDataModelPrefill": false
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "TextField", "label": "Sheet", "value": { "path": "/ui/sheet" } }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "binding_shape",
+        "reasonKind": "binding_shape",
+        "pointer": "/components/0/value"
+      }
+    },
+    {
+      "id": "neg_undeclared_unknown_field_under_excelrs_policy_reject",
+      "ruling": "R4",
+      "authorityTier": 1,
+      "authorityRefs": [
+        "a2ui@5086aa3:specification/v1_0/json/agent_to_renderer.json#L84",
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L72-L83"
+      ],
+      "description": "Even under ExcelRS strict AdmissionPolicy, undeclared unknown fields on an allowed component MUST fail closed.",
+      "kind": "admission_policy",
+      "policy": {
+        "profile": "excelrs_strict",
+        "presentation": "card",
+        "allowedComponents": ["Text"]
+      },
+      "catalogs": ["standard"],
+      "defaultCatalog": "standard",
+      "inputKind": "model_submission",
+      "submission": {
+        "components": [
+          { "id": "root", "component": "Text", "text": "Hello", "undeclaredPolicyLeak": "bad" }
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "errorCode": "schema_invalid",
+        "reasonKind": "schema_invalid",
+        "pointer": "/components/0/undeclaredPolicyLeak"
+      }
+    }
+  ]
+}

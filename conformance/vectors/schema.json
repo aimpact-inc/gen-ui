@@ -1,0 +1,655 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aimpact.dev/gen-ui/conformance/vectors/schema.json",
+  "title": "gen-ui Cross-Language Conformance Vector Suite",
+  "description": "Language-agnostic JSON test vector schema shared by TypeScript (P0) and Rust gen-ui-core / gen-ui-host (P1/P5), anchored to pinned upstream a2ui-project/a2ui@5086aa3.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schemaVersion": {
+      "const": "gen-ui.conformance-vectors/v1"
+    },
+    "upstreamPin": {
+      "type": "object",
+      "properties": {
+        "repo": {
+          "const": "a2ui-project/a2ui"
+        },
+        "commit": {
+          "const": "5086aa3822426e875ad2951a2c8e1a272e01f581"
+        },
+        "shortCommit": {
+          "const": "5086aa3"
+        }
+      },
+      "required": ["repo", "commit", "shortCommit"],
+      "additionalProperties": false
+    },
+    "suite": {
+      "type": "string",
+      "enum": [
+        "validation_topology",
+        "data_model_binding",
+        "visible_when",
+        "reader_state",
+        "admission_policy",
+        "negative_fail_closed"
+      ]
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "vectors": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/Vector"
+      }
+    }
+  },
+  "required": ["schemaVersion", "upstreamPin", "suite", "description", "vectors"],
+  "additionalProperties": false,
+  "$defs": {
+    "RulingId": {
+      "type": "string",
+      "enum": ["R1", "R2", "R3", "R4", "R5"]
+    },
+    "AuthorityTier": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "CatalogAlias": {
+      "type": "string",
+      "enum": ["basic", "standard", "fin_ui"]
+    },
+    "VectorMeta": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "ruling": {
+          "$ref": "#/$defs/RulingId"
+        },
+        "authorityTier": {
+          "$ref": "#/$defs/AuthorityTier"
+        },
+        "authorityRefs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["id", "ruling", "authorityTier", "authorityRefs", "description"]
+    },
+    "MessageValidationBoundary": {
+      "type": "object",
+      "properties": {
+        "messages": {},
+        "expect": {
+          "$ref": "#/$defs/ValidationExpect"
+        }
+      },
+      "required": ["messages", "expect"],
+      "additionalProperties": false
+    },
+    "ValidationExpect": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["stage1_message", "stage2_boundary", "single_message"]
+        },
+        "errorCategory": {
+          "type": "string",
+          "enum": ["ValidationError", "IntegrityError", "RecursionError", "CatalogError"]
+        },
+        "errorCode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reasonKind": {
+          "type": "string",
+          "enum": [
+            "duplicate_component_id",
+            "dangling_reference",
+            "missing_root",
+            "orphan_component",
+            "self_reference",
+            "cycle",
+            "depth_exceeded",
+            "composition_violation",
+            "bare_path_binding",
+            "unknown_property",
+            "bare_mixin",
+            "reserved_at_key",
+            "invalid_envelope",
+            "invalid_pointer",
+            "forbidden_path_segment",
+            "invalid_visible_when"
+          ]
+        },
+        "pointer": {
+          "type": "string"
+        },
+        "messageContains": {
+          "type": "string",
+          "minLength": 1
+        },
+        "messageExcludes": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["ok"],
+      "additionalProperties": false
+    },
+    "MessageValidationVector": {
+      "allOf": [
+        { "$ref": "#/$defs/VectorMeta" },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "message_validation" },
+            "mode": {
+              "type": "string",
+              "enum": ["single_message_strict", "two_stage_batch"]
+            },
+            "catalogs": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/CatalogAlias" }
+            },
+            "inlineCatalogs": {
+              "type": "array",
+              "items": { "type": "object" }
+            },
+            "boundaries": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/MessageValidationBoundary" }
+            }
+          },
+          "required": ["kind", "mode", "catalogs", "boundaries"]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "DataModelOp": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "get" },
+            "path": { "type": "string" },
+            "expectAbsent": { "type": "boolean" },
+            "expectValue": {},
+            "expectError": { "type": "boolean" },
+            "messageContains": { "type": "string", "minLength": 1 }
+          },
+          "required": ["op", "path"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "set" },
+            "path": { "type": "string" },
+            "value": {},
+            "expectError": { "type": "boolean" },
+            "messageContains": { "type": "string", "minLength": 1 }
+          },
+          "required": ["op", "path", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "resolve_path" },
+            "path": { "type": "string" },
+            "contextPath": { "type": "string" },
+            "expectResolved": { "type": "string" }
+          },
+          "required": ["op", "path", "contextPath", "expectResolved"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DataModelOpsVector": {
+      "allOf": [
+        { "$ref": "#/$defs/VectorMeta" },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "data_model_ops" },
+            "initial": { "type": "object" },
+            "ops": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/DataModelOp" }
+            },
+            "expectFinalRootJson": {}
+          },
+          "required": ["kind", "initial", "ops"]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "TwoWayBindingStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "assert_binding" },
+            "componentId": { "type": "string", "minLength": 1 },
+            "prop": { "type": "string", "minLength": 1 },
+            "expectWritable": { "type": "boolean" },
+            "expectAbsent": { "type": "boolean" },
+            "expectValue": {}
+          },
+          "required": ["op", "componentId", "prop", "expectWritable"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "assert_data" },
+            "path": { "type": "string" },
+            "expectAbsent": { "type": "boolean" },
+            "expectValue": {}
+          },
+          "required": ["op", "path"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "write" },
+            "componentId": { "type": "string", "minLength": 1 },
+            "prop": { "type": "string", "minLength": 1 },
+            "value": {},
+            "expectOk": { "type": "boolean" },
+            "expectReason": {
+              "type": "string",
+              "enum": ["no_surface", "not_writable", "host_path_read_only"]
+            }
+          },
+          "required": ["op", "componentId", "prop", "value", "expectOk"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "process_messages" },
+            "messages": { "type": "array", "items": { "type": "object" } },
+            "expectErrorCode": { "type": "string", "minLength": 1 }
+          },
+          "required": ["op", "messages"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "assert_action_count" },
+            "count": { "type": "integer", "minimum": 0 }
+          },
+          "required": ["op", "count"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "invoke_action" },
+            "componentId": { "type": "string", "minLength": 1 },
+            "prop": { "type": "string", "minLength": 1 },
+            "expectAction": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "sourceComponentId": { "type": "string", "minLength": 1 },
+                "context": { "type": "object" }
+              },
+              "required": ["name", "sourceComponentId", "context"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["op", "componentId", "expectAction"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TwoWayBindingVector": {
+      "allOf": [
+        { "$ref": "#/$defs/VectorMeta" },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "two_way_binding" },
+            "catalogs": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/CatalogAlias" }
+            },
+            "inlineCatalogs": {
+              "type": "array",
+              "items": { "type": "object" }
+            },
+            "profile": { "type": "boolean" },
+            "surfaceId": { "type": "string", "minLength": 1 },
+            "initialMessages": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "object" }
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/TwoWayBindingStep" }
+            }
+          },
+          "required": ["kind", "catalogs", "profile", "surfaceId", "initialMessages", "steps"]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "VisibleWhenSelectVector": {
+      "allOf": [
+        { "$ref": "#/$defs/VectorMeta" },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "visible_when_select" },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "is_visible",
+                "visible_ids",
+                "collect_filters",
+                "selection_of",
+                "enumerate_selections",
+                "host_filter_validation"
+              ]
+            },
+            "visibleWhen": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "properties": {
+                    "filter": { "type": "string" },
+                    "in": { "type": "array", "items": { "type": "string" } }
+                  },
+                  "required": ["filter", "in"],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "selection": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "components": {
+              "type": "array",
+              "items": { "type": "object" }
+            },
+            "stored": {
+              "type": "object"
+            },
+            "rootId": { "type": "string" },
+            "expect": {}
+          },
+          "required": ["kind", "operation", "expect"]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "ReaderStateStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "set" },
+            "botId": { "type": "string" },
+            "itemKey": { "type": "string" },
+            "componentId": { "type": "string" },
+            "value": {}
+          },
+          "required": ["op", "botId", "itemKey", "componentId", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "get" },
+            "botId": { "type": "string" },
+            "itemKey": { "type": "string" },
+            "componentId": { "type": "string" },
+            "expectAbsent": { "type": "boolean" },
+            "expectValue": {}
+          },
+          "required": ["op", "botId", "itemKey", "componentId"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "revalidate" },
+            "botId": { "type": "string" },
+            "itemKey": { "type": "string" },
+            "components": {
+              "type": "array",
+              "items": { "type": "object" }
+            }
+          },
+          "required": ["op", "botId", "itemKey", "components"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "set_ui_draft" },
+            "botId": { "type": "string" },
+            "itemKey": { "type": "string" },
+            "rev": { "type": "integer", "minimum": 1 },
+            "ui": {}
+          },
+          "required": ["op", "botId", "itemKey", "rev", "ui"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "get_ui_draft" },
+            "botId": { "type": "string" },
+            "itemKey": { "type": "string" },
+            "rev": { "type": "integer", "minimum": 1 },
+            "expectAbsent": { "type": "boolean" },
+            "expectValue": {}
+          },
+          "required": ["op", "botId", "itemKey", "rev"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ReaderStateVector": {
+      "allOf": [
+        { "$ref": "#/$defs/VectorMeta" },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "reader_state" },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/ReaderStateStep" }
+            }
+          },
+          "required": ["kind", "steps"]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "AdmissionPolicyConfig": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "type": "string",
+          "enum": ["default_a2ui", "excelrs_strict", "com_aimpact_genui"]
+        },
+        "presentation": {
+          "type": "string",
+          "enum": ["card", "report"]
+        },
+        "allowSharedChildren": { "type": "boolean" },
+        "allowDataModelPrefill": { "type": "boolean" },
+        "allowedComponents": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "bannedComponents": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "allowedInputPathPrefixes": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "forbiddenInputPathPrefixes": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "allowExternalUrls": { "type": "boolean" },
+        "allowedUrlSchemes": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "maxComponents": { "type": "integer", "minimum": 1 },
+        "maxDepth": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "maxTextBytes": { "type": "integer", "minimum": 1 },
+        "maxPayloadBytes": { "type": "integer", "minimum": 1 },
+        "oneShotSubmitLock": { "type": "boolean" },
+        "requireHostBindingProfile": { "type": "boolean" },
+        "allowSendDataModel": { "type": "boolean" },
+        "allowedPolicyMembers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "updateDataModel",
+              "createSurface.dataModel",
+              "callRendererFunction",
+              "agentFunctionResponse",
+              "action.functionCall",
+              "@checks",
+              "@metadata.extensions"
+            ]
+          }
+        }
+      },
+      "required": ["profile"],
+      "additionalProperties": false
+    },
+    "AdmissionPolicyInteractionStep": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": ["write_input", "submit_form", "accept_action", "advance_rev"]
+        },
+        "componentId": { "type": "string", "minLength": 1 },
+        "actionName": { "type": "string", "minLength": 1 },
+        "value": {},
+        "rev": { "type": "integer", "minimum": 1 },
+        "expectAllowed": { "type": "boolean" }
+      },
+      "required": ["op", "expectAllowed"],
+      "additionalProperties": false
+    },
+    "AdmissionPolicyVector": {
+      "allOf": [
+        { "$ref": "#/$defs/VectorMeta" },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "const": "admission_policy" },
+            "policy": { "$ref": "#/$defs/AdmissionPolicyConfig" },
+            "catalogs": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/CatalogAlias" }
+            },
+            "defaultCatalog": { "$ref": "#/$defs/CatalogAlias" },
+            "inputKind": {
+              "type": "string",
+              "enum": ["messages", "model_submission", "runtime_messages"]
+            },
+            "messages": {},
+            "submission": {},
+            "interactionSteps": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/AdmissionPolicyInteractionStep" }
+            },
+            "expect": {
+              "type": "object",
+              "properties": {
+                "ok": { "type": "boolean" },
+                "errorCode": { "type": "string", "minLength": 1 },
+                "reasonKind": {
+                  "type": "string",
+                  "enum": [
+                    "policy_shared_child",
+                    "data_model_write",
+                    "presentation_disallowed",
+                    "limit_exceeded",
+                    "policy_max_text_bytes",
+                    "policy_url_disallowed",
+                    "input_path_outside_ui",
+                    "policy_one_shot_submit_lock",
+                    "text_markup",
+                    "source_untrusted",
+                    "profile_send_data_model",
+                    "binding_shape",
+                    "binding_function",
+                    "binding_template",
+                    "member_not_allowed",
+                    "schema_invalid"
+                  ]
+                },
+                "pointer": { "type": "string" }
+              },
+              "required": ["ok"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["kind", "policy", "catalogs", "defaultCatalog", "inputKind", "expect"]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "Vector": {
+      "oneOf": [
+        { "$ref": "#/$defs/MessageValidationVector" },
+        { "$ref": "#/$defs/DataModelOpsVector" },
+        { "$ref": "#/$defs/TwoWayBindingVector" },
+        { "$ref": "#/$defs/VisibleWhenSelectVector" },
+        { "$ref": "#/$defs/ReaderStateVector" },
+        { "$ref": "#/$defs/AdmissionPolicyVector" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,208 @@
+{
+  "$schema": "./schema.json",
+  "schemaVersion": "gen-ui.conformance-vectors/v1",
+  "upstreamPin": {
+    "repo": "a2ui-project/a2ui",
+    "commit": "5086aa3822426e875ad2951a2c8e1a272e01f581",
+    "shortCommit": "5086aa3"
+  },
+  "suite": "reader_state",
+  "description": "External ReaderStateStore transitions: (botId, itemKey, componentId) isolation, tab/filter persistence and revalidation across rev, and /ui draft retention within a rev with reset on rev change (R5).",
+  "vectors": [
+    {
+      "id": "rs_item_and_bot_isolation",
+      "ruling": "R5",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L89",
+        "gen-ui:src/reader-state/index.ts#L1-L24"
+      ],
+      "description": "Reader state entries are strictly isolated by (botId, itemKey, componentId) and never leak across items or bots.",
+      "kind": "reader_state",
+      "steps": [
+        { "op": "set", "botId": "bot-a", "itemKey": "item-1", "componentId": "tabs", "value": 2 },
+        { "op": "get", "botId": "bot-a", "itemKey": "item-1", "componentId": "tabs", "expectValue": 2 },
+        { "op": "get", "botId": "bot-a", "itemKey": "item-2", "componentId": "tabs", "expectAbsent": true },
+        { "op": "get", "botId": "bot-b", "itemKey": "item-1", "componentId": "tabs", "expectAbsent": true }
+      ]
+    },
+    {
+      "id": "rs_tab_persistence_and_revalidation_across_rev",
+      "ruling": "R5",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L89",
+        "gen-ui:src/reader-state/index.ts#L42-L58",
+        "gen-ui:catalogs/standard/nsh/catalog.tsx#L116-L125"
+      ],
+      "description": "Selected tab index persists across rev while still in bounds, resets when a later rev shrinks tabs, and clears when the Tabs component is removed.",
+      "kind": "reader_state",
+      "steps": [
+        { "op": "set", "botId": "bot-a", "itemKey": "report-1", "componentId": "main_tabs", "value": 2 },
+        {
+          "op": "revalidate",
+          "botId": "bot-a",
+          "itemKey": "report-1",
+          "components": [
+            {
+              "id": "main_tabs",
+              "component": "Tabs",
+              "tabs": [
+                { "title": "Summary", "child": "c0" },
+                { "title": "Detail", "child": "c1" },
+                { "title": "Notes", "child": "c2" }
+              ]
+            }
+          ]
+        },
+        { "op": "get", "botId": "bot-a", "itemKey": "report-1", "componentId": "main_tabs", "expectValue": 2 },
+        {
+          "op": "revalidate",
+          "botId": "bot-a",
+          "itemKey": "report-1",
+          "components": [
+            {
+              "id": "main_tabs",
+              "component": "Tabs",
+              "tabs": [
+                { "title": "Summary", "child": "c0" },
+                { "title": "Detail", "child": "c1" }
+              ]
+            }
+          ]
+        },
+        { "op": "get", "botId": "bot-a", "itemKey": "report-1", "componentId": "main_tabs", "expectAbsent": true },
+        { "op": "set", "botId": "bot-a", "itemKey": "report-1", "componentId": "main_tabs", "value": 1 },
+        {
+          "op": "revalidate",
+          "botId": "bot-a",
+          "itemKey": "report-1",
+          "components": [
+            { "id": "root", "component": "Text", "text": "Tabs removed in rev 4" }
+          ]
+        },
+        { "op": "get", "botId": "bot-a", "itemKey": "report-1", "componentId": "main_tabs", "expectAbsent": true }
+      ]
+    },
+    {
+      "id": "rs_filter_persistence_and_revalidation_across_rev",
+      "ruling": "R5",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L89",
+        "gen-ui:src/reader-state/index.ts#L42-L58",
+        "gen-ui:catalogs/standard/nsh/catalog.tsx#L422-L430"
+      ],
+      "description": "FilterBar selection survives a retry rev while its option remains valid and resets to absent (falling back to defaultValue) when a later rev removes that option.",
+      "kind": "reader_state",
+      "steps": [
+        { "op": "set", "botId": "bot-a", "itemKey": "filter-1", "componentId": "period_bar", "value": "quarterly" },
+        {
+          "op": "revalidate",
+          "botId": "bot-a",
+          "itemKey": "filter-1",
+          "components": [
+            {
+              "id": "period_bar",
+              "component": "FilterBar",
+              "filterId": "period",
+              "label": "Period",
+              "defaultValue": "annual",
+              "options": [
+                { "label": "Annual", "value": "annual" },
+                { "label": "Quarterly", "value": "quarterly" }
+              ]
+            }
+          ]
+        },
+        { "op": "get", "botId": "bot-a", "itemKey": "filter-1", "componentId": "period_bar", "expectValue": "quarterly" },
+        {
+          "op": "revalidate",
+          "botId": "bot-a",
+          "itemKey": "filter-1",
+          "components": [
+            {
+              "id": "period_bar",
+              "component": "FilterBar",
+              "filterId": "period",
+              "label": "Period",
+              "defaultValue": "annual",
+              "options": [
+                { "label": "Annual", "value": "annual" },
+                { "label": "Monthly", "value": "monthly" }
+              ]
+            }
+          ]
+        },
+        { "op": "get", "botId": "bot-a", "itemKey": "filter-1", "componentId": "period_bar", "expectAbsent": true }
+      ]
+    },
+    {
+      "id": "rs_confirm_cancel_persistence_and_removal",
+      "ruling": "R5",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:catalogs/standard/nsh/catalog.tsx#L395-L420"
+      ],
+      "description": "Confirm cancellation persists across a rev while the Confirm component remains present and clears when removed.",
+      "kind": "reader_state",
+      "steps": [
+        { "op": "set", "botId": "bot-a", "itemKey": "c-1", "componentId": "confirm_box", "value": "cancelled" },
+        {
+          "op": "revalidate",
+          "botId": "bot-a",
+          "itemKey": "c-1",
+          "components": [
+            { "id": "confirm_box", "component": "Confirm", "message": "Proceed?", "confirmLabel": "Yes", "action": { "event": { "name": "go" } } }
+          ]
+        },
+        { "op": "get", "botId": "bot-a", "itemKey": "c-1", "componentId": "confirm_box", "expectValue": "cancelled" },
+        {
+          "op": "revalidate",
+          "botId": "bot-a",
+          "itemKey": "c-1",
+          "components": [
+            { "id": "root", "component": "Text", "text": "Confirm gone" }
+          ]
+        },
+        { "op": "get", "botId": "bot-a", "itemKey": "c-1", "componentId": "confirm_box", "expectAbsent": true }
+      ]
+    },
+    {
+      "id": "rs_ui_draft_retained_within_same_rev_and_reset_on_rev_change",
+      "ruling": "R5",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:docs/adr/ADR-0001-rust-core-and-native-nsh-renderer.md#L89",
+        "gen-ui:src/reader-state/index.ts#L25-L40",
+        "gen-ui:src/renderer/renderer.ts#L270-L283"
+      ],
+      "description": "Reader /ui draft survives unmount/remount at the same rev, resets to absent when a new rev mounts, and evicts the superseded draft.",
+      "kind": "reader_state",
+      "steps": [
+        { "op": "set_ui_draft", "botId": "bot-a", "itemKey": "draft-1", "rev": 1, "ui": { "mode": "quarterly", "note": "unsent" } },
+        { "op": "get_ui_draft", "botId": "bot-a", "itemKey": "draft-1", "rev": 1, "expectValue": { "mode": "quarterly", "note": "unsent" } },
+        { "op": "get_ui_draft", "botId": "bot-a", "itemKey": "draft-1", "rev": 2, "expectAbsent": true },
+        { "op": "get_ui_draft", "botId": "bot-a", "itemKey": "draft-1", "rev": 1, "expectAbsent": true },
+        { "op": "set_ui_draft", "botId": "bot-a", "itemKey": "draft-1", "rev": 2, "ui": { "mode": "annual" } },
+        { "op": "get_ui_draft", "botId": "bot-a", "itemKey": "draft-1", "rev": 2, "expectValue": { "mode": "annual" } }
+      ]
+    },
+    {
+      "id": "rs_ui_draft_isolated_across_items_and_bots",
+      "ruling": "R5",
+      "authorityTier": 3,
+      "authorityRefs": [
+        "gen-ui:src/reader-state/index.ts#L25-L40"
+      ],
+      "description": "/ui drafts are scoped per (botId, itemKey, rev) and never bleed across items or bots.",
+      "kind": "reader_state",
+      "steps": [
+        { "op": "set_ui_draft", "botId": "bot-a", "itemKey": "item-1", "rev": 1, "ui": { "note": "A1" } },
+        { "op": "get_ui_draft", "botId": "bot-a", "itemKey": "item-1", "rev": 1, "expectValue": { "note": "A1" } },
+        { "op": "get_ui_draft", "botId": "bot-a", "itemKey": "item-2", "rev": 1, "expectAbsent": true },
+        { "op": "get_ui_draft", "botId": "bot-b", "itemKey": "item-1", "rev": 1, "expectAbsent": true }
+      ]
+    }
+  ]
+}

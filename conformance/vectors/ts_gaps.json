@@ -1,0 +1,97 @@
+{
+  "$schema": "./ts_gaps.schema.json",
+  "schemaVersion": "gen-ui.ts-gaps/v1",
+  "baselineCommit": "c576dcf066",
+  "note": "Explicitly recorded gaps between legacy TS (src/host/ & src/renderer/core/) and the adjudicated A2UI v1.0 / AdmissionPolicy target contract. Every listed vector still runs against TS and must reproduce its exact recorded observedTsOutcome; any unrecorded divergence or stale gap fails CI. Rust gen-ui-core (#63) and gen-ui-host (#65) ignore this file and MUST pass 100% of vectors with zero gaps.",
+  "gaps": [
+    {
+      "vectorId": "v1_r2_two_stage_batch_forward_ref_completed_accept",
+      "gapCode": "ts_missing_two_stage_batch_boundary",
+      "ruling": "R2",
+      "ownerIssue": "#63",
+      "expectedTargetOutcome": "accept",
+      "observedTsOutcome": "reject",
+      "observedTsErrorCode": "schema_invalid",
+      "observedTsMessageContains": "Dangling reference",
+      "reason": "src/host/admission/v1-validator.ts (L1228-L1233) runs strict validateSurfaceTopology per message inside #validateComponentsBatch rather than offering a two-stage batch commit boundary (a2ui_core.blueprint.md L959-L974), so message 0 fails on the forward reference before message 1 is processed."
+    },
+    {
+      "vectorId": "v1_r2_two_stage_batch_out_of_order_child_before_root_accept",
+      "gapCode": "ts_missing_two_stage_batch_boundary",
+      "ruling": "R2",
+      "ownerIssue": "#63",
+      "expectedTargetOutcome": "accept",
+      "observedTsOutcome": "reject",
+      "observedTsErrorCode": "schema_invalid",
+      "observedTsMessageContains": "Missing root component",
+      "reason": "src/host/admission/v1-validator.ts (L1228-L1233) runs strict validateSurfaceTopology per message without a two-stage batch commit boundary, so message 0 fails with Missing root component before message 1 supplies root."
+    },
+    {
+      "vectorId": "v1_r2_two_stage_batch_unresolved_dangling_at_boundary_reject",
+      "gapCode": "ts_missing_two_stage_batch_boundary",
+      "ruling": "R2",
+      "ownerIssue": "#63",
+      "expectedTargetOutcome": "reject",
+      "observedTsOutcome": "reject",
+      "observedTsErrorCode": "schema_invalid",
+      "observedTsMessageContains": "non-existent component 'present'",
+      "reason": "src/host/admission/v1-validator.ts (L1228-L1233) rejects message 0 prematurely with Dangling reference to 'present' (which message 1 supplies) instead of resolving 'present' across the batch and reporting only 'never_arrives' at the Stage 2 integrity boundary."
+    },
+    {
+      "vectorId": "v1_r2_two_stage_parent_rewrite_retains_prior_detached_accept",
+      "gapCode": "ts_missing_two_stage_boundary_changed_set",
+      "ruling": "R2",
+      "ownerIssue": "#63",
+      "expectedTargetOutcome": "accept",
+      "observedTsOutcome": "reject",
+      "observedTsErrorCode": "schema_invalid",
+      "observedTsMessageContains": "not reachable from 'root'",
+      "reason": "src/host/admission/topology.ts (L507-L519) checks reachability over all committed surface components instead of tracking components added or replaced since the previous completeness boundary (a2ui_core.blueprint.md L973), rejecting earlier committed components left detached by a parent rewrite."
+    },
+    {
+      "vectorId": "policy_excelrs_strict_rejects_duplicate_child_within_parent",
+      "gapCode": "ts_missing_admission_policy_strict_tree",
+      "ruling": "R1",
+      "ownerIssue": "#65",
+      "expectedTargetOutcome": "reject",
+      "observedTsOutcome": "accept",
+      "reason": "Legacy TS PresentationPolicy (src/host/presentation/types.ts) and admitModelSubmission (src/host/profile/admit.ts) do not implement the declarative AdmissionPolicy allowSharedChildren=false strict-tree restriction."
+    },
+    {
+      "vectorId": "policy_excelrs_strict_rejects_shared_child_across_parents",
+      "gapCode": "ts_missing_admission_policy_strict_tree",
+      "ruling": "R1",
+      "ownerIssue": "#65",
+      "expectedTargetOutcome": "reject",
+      "observedTsOutcome": "accept",
+      "reason": "Legacy TS PresentationPolicy (src/host/presentation/types.ts) and admitModelSubmission (src/host/profile/admit.ts) do not implement the declarative AdmissionPolicy allowSharedChildren=false strict-tree restriction."
+    },
+    {
+      "vectorId": "policy_excelrs_strict_rejects_max_text_bytes_exceeded",
+      "gapCode": "ts_missing_admission_policy_max_text_bytes",
+      "ruling": "R4",
+      "ownerIssue": "#65",
+      "expectedTargetOutcome": "reject",
+      "observedTsOutcome": "accept",
+      "reason": "Legacy TS PresentationLimits (src/host/presentation/types.ts L28-L58) supports maxPayloadBytes but has no declarative per-text-field maxTextBytes ceiling."
+    },
+    {
+      "vectorId": "policy_excelrs_strict_rejects_external_url_by_url_policy",
+      "gapCode": "ts_missing_admission_policy_url_ban",
+      "ruling": "R4",
+      "ownerIssue": "#65",
+      "expectedTargetOutcome": "reject",
+      "observedTsOutcome": "accept",
+      "reason": "Legacy TS PresentationPolicy (src/host/presentation/types.ts) can ban Link via allowedComponents, but has no declarative allowExternalUrls=false / allowedUrlSchemes check in UI-free admission."
+    },
+    {
+      "vectorId": "policy_excelrs_strict_one_shot_submit_lock_blocks_resubmit",
+      "gapCode": "ts_missing_admission_policy_one_shot_submit_lock",
+      "ruling": "R4",
+      "ownerIssue": "#65",
+      "expectedTargetOutcome": "reject",
+      "observedTsOutcome": "unimplemented_check",
+      "reason": "Legacy TS locks Form inputs only inside the NSH TSX component layer (catalogs/standard/nsh/catalog.tsx L378-L393 via acceptedActions) and has no UI-free declarative AdmissionPolicy oneShotSubmitLock state machine."
+    }
+  ]
+}

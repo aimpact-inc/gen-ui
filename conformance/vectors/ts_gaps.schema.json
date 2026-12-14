@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aimpact.dev/gen-ui/conformance/vectors/ts_gaps.schema.json",
+  "title": "gen-ui Legacy TypeScript Conformance Gap Registry",
+  "description": "Explicit, auditable registry of known gaps between the current TS implementation (main@c576dcf066) and the adjudicated A2UI v1.0 / AdmissionPolicy target contract. Rust gen-ui-core (#63) and gen-ui-host (#65) ignore this file and must pass 100% of vectors.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schemaVersion": {
+      "const": "gen-ui.ts-gaps/v1"
+    },
+    "baselineCommit": {
+      "type": "string",
+      "minLength": 7
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "vectorId": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "gapCode": {
+            "type": "string",
+            "enum": [
+              "ts_missing_two_stage_batch_boundary",
+              "ts_missing_two_stage_boundary_changed_set",
+              "ts_missing_admission_policy_strict_tree",
+              "ts_missing_admission_policy_max_text_bytes",
+              "ts_missing_admission_policy_url_ban",
+              "ts_missing_admission_policy_one_shot_submit_lock"
+            ]
+          },
+          "ruling": {
+            "type": "string",
+            "enum": ["R1", "R2", "R3", "R4", "R5"]
+          },
+          "ownerIssue": {
+            "type": "string",
+            "pattern": "^#[0-9]+$"
+          },
+          "expectedTargetOutcome": {
+            "type": "string",
+            "enum": ["accept", "reject"]
+          },
+          "observedTsOutcome": {
+            "type": "string",
+            "enum": ["accept", "reject", "unimplemented_check"]
+          },
+          "observedTsErrorCode": {
+            "type": "string",
+            "minLength": 1
+          },
+          "observedTsMessageContains": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "vectorId",
+          "gapCode",
+          "ruling",
+          "ownerIssue",
+          "expectedTargetOutcome",
+          "observedTsOutcome",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["schemaVersion", "baselineCommit", "note", "gaps"],
+  "additionalProperties": false
+}

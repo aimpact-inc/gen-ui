@@ -7,6 +7,8 @@ import { ensureAllUpstreams, REPO_ROOT } from "../../s0/setup-upstream.mjs";
 import { runAdmissionSuite } from "./admission-suite.ts";
 import { runUpstreamConformanceSuite } from "./upstream-conformance.ts";
 import { runHostlessAndTestkitSuite } from "./hostless-and-testkit.ts";
+import { loadSemanticVectorFixtures } from "./load-semantic-vectors.mjs";
+import { runSemanticVectorSuite } from "./semantic-vectors.ts";
 
 const upstreams = ensureAllUpstreams();
 const loadJson = (p) => JSON.parse(readFileSync(p, "utf8"));
@@ -28,6 +30,7 @@ const validatorCases = loadYaml(resolve(upstreams.a2ui, "conformance/core/valida
 const messageProcessorCases = loadYaml(
   resolve(upstreams.a2ui, "conformance/core/message_processor_v1_0.yaml"),
 );
+const semanticVectorFixtures = loadSemanticVectorFixtures(REPO_ROOT, upstreams.a2ui);
 
 const catalogsByRelPath = {
   "catalogs/basic/v1/catalog.json": basicCatalog,
@@ -94,8 +97,8 @@ console.log(
   `[workerd] Bundled src/host/index.ts verified zero external/Node/NSH/DOM deps (${Buffer.byteLength(hostEntryCode, "utf8")} bytes)`,
 );
 
-// 2. Build the full admission + upstream conformance test worker and run it inside real workerd
-//    with NO nodejs_compat and NO runtime code generation.
+// 2. Build the full admission + upstream conformance + semantic vectors test worker and run it
+//    inside real workerd with NO nodejs_compat and NO runtime code generation.
 writeFileSync(
   resolve(outDir, "fixtures.json"),
   JSON.stringify({
@@ -120,6 +123,7 @@ writeFileSync(
       baziUiCatalog,
       testkitValidCatalog,
     },
+    semanticVectors: semanticVectorFixtures,
   }),
 );
 
@@ -129,6 +133,7 @@ import * as hostEntry from "./host-entry.mjs";
 import { runAdmissionSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/admission/admission-suite.ts"))};
 import { runUpstreamConformanceSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/admission/upstream-conformance.ts"))};
 import { runHostlessAndTestkitSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/admission/hostless-and-testkit.ts"))};
+import { runSemanticVectorSuite } from ${JSON.stringify(resolve(REPO_ROOT, "tests/host/admission/semantic-vectors.ts"))};
 
 export default {
   async test() {
@@ -152,8 +157,14 @@ export default {
     const admissionReport = await runAdmissionSuite("workerd", fixtures.admission);
     const conformanceReport = runUpstreamConformanceSuite("workerd", fixtures.conformance);
     const hostlessTestkitReport = runHostlessAndTestkitSuite("workerd", fixtures.hostlessTestkit);
+    const semanticVectorReport = runSemanticVectorSuite("workerd", fixtures.semanticVectors);
 
-    for (const r of [...admissionReport.results, ...conformanceReport.results, ...hostlessTestkitReport.results]) {
+    for (const r of [
+      ...admissionReport.results,
+      ...conformanceReport.results,
+      ...hostlessTestkitReport.results,
+      ...semanticVectorReport.results,
+    ]) {
       if (!r.passed) {
         console.log("[workerd] FAIL", r.name, r.error ?? "");
       }
@@ -162,20 +173,32 @@ export default {
     console.log("[workerd] Upstream Conformance:", conformanceReport.passed, "passed,", conformanceReport.failed, "failed");
     console.log("[workerd] Hostless + Testkit:", hostlessTestkitReport.passed, "passed,", hostlessTestkitReport.failed, "failed");
     console.log(
+      "[workerd] Semantic Vectors:",
+      semanticVectorReport.directPasses,
+      "passed,",
+      semanticVectorReport.recordedGapsVerified,
+      "recorded TS gaps verified,",
+      semanticVectorReport.failed,
+      "failed"
+    );
+    console.log(
       "WORKERD_PARITY:" +
         admissionReport.parityFingerprint +
         "||" +
         conformanceReport.parityFingerprint +
         "||" +
-        hostlessTestkitReport.parityFingerprint
+        hostlessTestkitReport.parityFingerprint +
+        "||" +
+        semanticVectorReport.parityFingerprint
     );
 
-    if (admissionReport.failed > 0 || conformanceReport.failed > 0 || hostlessTestkitReport.failed > 0) {
-      throw new Error(
-        "workerd host admission suite had " +
-          (admissionReport.failed + conformanceReport.failed + hostlessTestkitReport.failed) +
-          " failures"
-      );
+    const totalFailed =
+      admissionReport.failed +
+      conformanceReport.failed +
+      hostlessTestkitReport.failed +
+      semanticVectorReport.failed;
+    if (totalFailed > 0) {
+      throw new Error("workerd host admission suite had " + totalFailed + " failures");
     }
   }
 };
@@ -245,7 +268,8 @@ const nodeHostlessTestkit = runHostlessAndTestkitSuite(`node@${process.version}`
   baziUiCatalog,
   testkitValidCatalog,
 });
-const nodeParity = `${nodeAdmission.parityFingerprint}||${nodeConformance.parityFingerprint}||${nodeHostlessTestkit.parityFingerprint}`;
+const nodeSemanticVectors = runSemanticVectorSuite(`node@${process.version}`, semanticVectorFixtures);
+const nodeParity = `${nodeAdmission.parityFingerprint}||${nodeConformance.parityFingerprint}||${nodeHostlessTestkit.parityFingerprint}||${nodeSemanticVectors.parityFingerprint}`;
 
 const parityMatch = output.match(/^WORKERD_PARITY:(.*)$/m);
 if (!parityMatch) {
@@ -257,5 +281,5 @@ if (parityMatch[1] !== nodeParity) {
   );
 }
 console.log(
-  `[workerd] Cross-runtime parity with Node verified: ${nodeAdmission.passed + nodeConformance.passed + nodeHostlessTestkit.passed} cases passed, 0 failed`,
+  `[workerd] Cross-runtime parity with Node verified: ${nodeAdmission.passed + nodeConformance.passed + nodeHostlessTestkit.passed + nodeSemanticVectors.passed} cases passed, 0 failed`,
 );
