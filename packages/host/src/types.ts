@@ -349,6 +349,13 @@ export interface RegisterCatalogOptions {
   readonly profileEnabled?: boolean;
 }
 
+export interface RegistrationFinding {
+  readonly check: "registration";
+  readonly code: AdmissionErrorCode;
+  readonly pointer: string;
+  readonly message: string;
+}
+
 export type Presentation = "card" | "report";
 
 export type BindingSourceRef = Readonly<Record<string, unknown>>;

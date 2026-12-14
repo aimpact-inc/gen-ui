@@ -12,9 +12,9 @@
 
 All Host admission, D3 Host-binding profile, `markdown-subset` text parser, presentation policies & `TurnQuotaTracker`, upgrade projection (`UpgradeRequired`), citations, `filter_empty_container`, revisioned `HostSurfaceItem` (`create`/`edit`/`retryBlock`/`record`/`restore`), and generic `NumberComparator` semantics execute in `#![forbid(unsafe_code)]` Rust:
 
-- **Combined `gen_ui_wasm_bg.wasm` (`gen-ui-core` + `gen-ui-host`, `wasm-opt -Oz --strip-debug`)**: **1,193,200 B (1,165.2 KiB / 1.14 MiB)** uncompressed, **452,895 B (442.3 KiB)** gzip, **346,847 B (338.7 KiB)** brotli.
-- **Standalone Worker bundle (`prod-worker.mjs` + `.wasm`)**: **1,204,399 B (1,176.2 KiB / 1.15 MiB)** uncompressed (**38.3%** of Cloudflare Workers 3 MiB Free limit, **11.5%** of 10 MiB Paid limit), **349,213 B (341.0 KiB)** brotli.
-- **Published `@aimpact-inc/gen-ui-host` tarball (`npm pack`, shipping dual `index.mjs` + `workerd.mjs` + shared `host-core.mjs` + `gen_ui_wasm_bg.wasm` + pure-ES2023 `types/*.d.ts` + `catalogs/standard/catalog.json`)**: **495,751 B (484.1 KiB)** compressed (**1,461,687 B** unpacked).
+- **Combined `gen_ui_wasm_bg.wasm` (`gen-ui-core` + `gen-ui-host`, `wasm-opt -Oz --strip-debug`)**: **1,199,208 B (1,171.1 KiB / 1.14 MiB)** uncompressed, **454,638 B (444.0 KiB)** gzip, **348,046 B (339.9 KiB)** brotli.
+- **Standalone Worker bundle (`prod-worker.mjs` + `.wasm`)**: **1,210,459 B (1,182.1 KiB / 1.15 MiB)** uncompressed (**38.5%** of Cloudflare Workers 3 MiB Free limit, **11.5%** of 10 MiB Paid limit), **457,338 B (446.6 KiB)** gzip, **350,311 B (342.1 KiB)** brotli.
+- **Published `@aimpact-inc/gen-ui-host` tarball (`npm pack`, shipping dual `index.mjs` + `workerd.mjs` + shared `host-core.mjs` + `gen_ui_wasm_bg.wasm` + pure-ES2023 `types/*.d.ts` + `catalogs/standard/catalog.json`)**: **497,740 B (486.1 KiB)** compressed (**1,469,652 B** unpacked).
 - **Cross-runtime parity**: 100% pass and bit-for-bit identical `ParityFingerprint` across Node, Bun, and real `workerd` on all suites:
   - Host admission + upstream conformance + hostless/testkit + differential + P0 vectors: **279/279** (Node & Bun), **244/244** (`workerd`, Node === Bun === `workerd`).
   - Host report + presentation + upgrade + 91 ported `byok-sdk` `NumberComparator` goldens + moved S0 gates: **118/118** (Node, Bun, `workerd`, Node === Bun === `workerd`).
@@ -25,21 +25,21 @@ All Host admission, D3 Host-binding profile, `markdown-subset` text parser, pres
 
 | Artifact | Uncompressed | Gzip (level 9) | Brotli (quality 11) |
 | :--- | ---: | ---: | ---: |
-| `gen_ui_wasm_bg.wasm` (raw `wasm-bindgen`, with debug info) | 2,783,421 B (2,718.2 KiB) | — | — |
-| `gen_ui_wasm_bg.wasm` (`wasm-opt -Oz --strip-debug`) | **1,193,200 B (1,165.2 KiB)** | 452,895 B (442.3 KiB) | 346,847 B (338.7 KiB) |
-| `prod-worker.mjs` (P1 gate Worker glue, minified) | 11,251 B (11.0 KiB) | — | 2,435 B (2.4 KiB) |
-| **Standalone Worker Bundle (`prod-worker.mjs` + `.wasm`)** | **1,204,399 B (1,176.2 KiB)** | **455,718 B (445.0 KiB)** | **349,213 B (341.0 KiB)** |
-| Staged `@aimpact-inc/gen-ui-host` JS (`host-core.mjs` + `workerd.mjs` + `index.mjs`) | 172,784 B (168.7 KiB) | — | — |
-| Packed `@aimpact-inc/gen-ui-host@0.2.0.tgz` (full npm tarball) | 1,461,687 B unpacked | **495,751 B (484.1 KiB) `.tgz`** | — |
+| `gen_ui_wasm_bg.wasm` (raw `wasm-bindgen`, with debug info) | 2,801,762 B (2,736.1 KiB) | — | — |
+| `gen_ui_wasm_bg.wasm` (`wasm-opt -Oz --strip-debug`) | **1,199,208 B (1,171.1 KiB)** | 454,638 B (444.0 KiB) | 348,046 B (339.9 KiB) |
+| `prod-worker.mjs` (P1 gate Worker glue, minified) | 11,251 B (11.0 KiB) | — | 2,436 B (2.4 KiB) |
+| **Standalone Worker Bundle (`prod-worker.mjs` + `.wasm`)** | **1,210,459 B (1,182.1 KiB)** | **457,338 B (446.6 KiB)** | **350,311 B (342.1 KiB)** |
+| Staged `@aimpact-inc/gen-ui-host` JS (`host-core.mjs` + `workerd.mjs` + `index.mjs`) | 174,256 B (170.2 KiB) | — | — |
+| Packed `@aimpact-inc/gen-ui-host@0.2.0.tgz` (full npm tarball) | 1,469,652 B unpacked | **497,740 B (486.1 KiB) `.tgz`** | — |
 
 ## 3. Latency Measurements (`tests/p1-wasm-gate/run-wasm-gate.mjs`)
 
 | Metric | Node (`v24.18.0`) | Bun (`1.4.5`) | Real `workerd` (`1.20261207.1`) |
 | :--- | ---: | ---: | ---: |
-| Cold-start + first validation | **7.644 ms** | **20.512 ms** | **13 ms** |
-| Warm interactive validation (median / p95) | 0.265 ms / 0.528 ms | 0.222 ms / 0.274 ms | <1 ms (`0` / `1` ms) |
-| Large 200-component `default_a2ui` (median / p95) | **3.452 ms** / 4.561 ms | **2.786 ms** / 5.673 ms | **3 ms** / 5 ms |
-| Large 200-component `excelrs_strict` (median / p95) | **3.720 ms** / 4.638 ms | **3.124 ms** / 4.205 ms | **4 ms** / 4 ms |
+| Cold-start + first validation | **9.781 ms** | **19.812 ms** | **12 ms** |
+| Warm interactive validation (median / p95) | 0.291 ms / 0.395 ms | 0.233 ms / 0.288 ms | <1 ms (`0` / `1` ms) |
+| Large 200-component `default_a2ui` (median / p95) | **3.423 ms** / 4.752 ms | **2.731 ms** / 5.822 ms | **3 ms** / 5 ms |
+| Large 200-component `excelrs_strict` (median / p95) | **3.748 ms** / 4.440 ms | **3.143 ms** / 4.215 ms | **4 ms** / 5 ms |
 | Dynamic codegen (`eval` / `new Function`) | N/A | N/A | **Verified blocked** |
 
 ## 4. `gen-ui-host` Dependency Audit & Modular `report` Feature
@@ -65,7 +65,8 @@ Zero `nsh_*`, zero full `regex` / `regex-automata`, zero `schemars`, zero `wasm-
 Retired and deleted in this PR (14 files):
 - `src/host/report/**` (7 files), `src/host/presentation/**` (4 files), `src/host/upgrade/**` (3 files), plus their re-exports in `src/host/index.ts`.
 
-Remaining internal QuickJS-only legacy files (NOT exported by `package.json` `./host`, retained strictly for legacy `src/renderer/**`, `tests/renderer/**`, `tests/s0/nsh/**`, and `spike/host/**` until P6 `#66` removes the legacy TS renderer):
+Remaining internal QuickJS-only legacy files (NOT exported by `package.json` `./host`, retained strictly for legacy `src/renderer/**`, `tests/renderer/**`, `tests/s0/nsh/**`, `tests/catalogs/standard/nsh/**`, `spike/host/**`, and root `cargo package` self-containment until P6 `#66` removes the legacy TS renderer):
 - `src/host/admission/{catalog-registry,common-types,index,pointer,schema-interpreter,topology,types,uax31,v1-validator}.ts`
 - `src/host/profile/{admit,bindings,channel,index,registration,text,types}.ts`
 - `src/host/hostless.ts`, `src/host/index.ts`
+- `testkit/registration.ts` (Host/workerd registration testkit suites use `checkCatalogRegistration` / `assertCatalogRegistration` exported directly from `packages/host/src/api.ts`)

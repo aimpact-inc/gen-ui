@@ -2508,9 +2508,18 @@ pub fn host_item_drop_retry_begin(begin_id: u32) {
 }
 
 #[wasm_bindgen]
+pub fn host_catalog_free(handle: u32) {
+    STORE.with(|s| {
+        s.borrow_mut().catalogs.remove(&handle);
+    });
+}
+
+#[wasm_bindgen]
 pub fn host_validator_free(handle: u32) {
     STORE.with(|s| {
-        s.borrow_mut().validators.remove(&handle);
+        let mut st = s.borrow_mut();
+        st.validators.remove(&handle);
+        st.prepared.retain(|_, (vh, _)| *vh != handle);
     });
 }
 

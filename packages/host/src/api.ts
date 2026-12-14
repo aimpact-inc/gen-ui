@@ -67,6 +67,7 @@ import {
   type RegisteredCatalog,
   type RegisteredComponent,
   type RegisteredFunction,
+  type RegistrationFinding,
   type RendererReadEnvelope,
   type ReportAdmitOptions,
   type ReportAdmitResult,
@@ -102,16 +103,25 @@ export * from "./types.ts";
 const CATALOG_HANDLES = new WeakMap<RegisteredCatalog, number>();
 const QUOTA_HANDLES = new WeakMap<TurnQuotaTrackerLike, number>();
 
-type FinalizerKind = "validator" | "quota" | "comparator" | "item";
+type FinalizerKind = "catalog" | "validator" | "prepared" | "quota" | "comparator" | "item";
 
 const HANDLE_FINALIZER:
-  | { register(target: object, heldValue: readonly [FinalizerKind, number]): void }
+  | {
+      register(
+        target: object,
+        heldValue: readonly [FinalizerKind, number],
+        unregisterToken?: object,
+      ): void;
+      unregister(unregisterToken: object): boolean;
+    }
   | undefined =
   typeof FinalizationRegistry === "function"
     ? new FinalizationRegistry(([kind, handle]: readonly [FinalizerKind, number]) => {
         try {
           const w = getWasm();
-          if (kind === "validator") w.host_validator_free(handle);
+          if (kind === "catalog") w.host_catalog_free(handle);
+          else if (kind === "validator") w.host_validator_free(handle);
+          else if (kind === "prepared") w.host_validator_discard_prepared(handle);
           else if (kind === "quota") w.host_quota_free(handle);
           else if (kind === "comparator") w.host_comparator_free(handle);
           else if (kind === "item") w.host_item_free(handle);
@@ -121,8 +131,17 @@ const HANDLE_FINALIZER:
       })
     : undefined;
 
-function registerFinalizer(target: object, kind: FinalizerKind, handle: number): void {
-  HANDLE_FINALIZER?.register(target, [kind, handle]);
+function registerFinalizer(
+  target: object,
+  kind: FinalizerKind,
+  handle: number,
+  unregisterToken?: object,
+): void {
+  HANDLE_FINALIZER?.register(target, [kind, handle], unregisterToken);
+}
+
+function unregisterFinalizer(token: object): void {
+  HANDLE_FINALIZER?.unregister(token);
 }
 
 // --- Pure JS value/pointer helpers ----------------------------------------------------------
@@ -395,6 +414,7 @@ function hydrateRegisteredCatalog(
     functions,
   };
   CATALOG_HANDLES.set(catalog, parsed.handle);
+  registerFinalizer(catalog, "catalog", parsed.handle);
   return catalog;
 }
 
@@ -497,6 +517,30 @@ export function registerCatalog(
     | { ok: false; errors: AdmissionError[] };
   if (!parsed.ok) return { ok: false, errors: parsed.errors };
   return { ok: true, catalog: hydrateRegisteredCatalog(rawCatalog, parsed) };
+}
+
+export function checkCatalogRegistration(
+  catalog: unknown,
+  options?: RegisterCatalogOptions,
+): RegistrationFinding[] {
+  const res = registerCatalog(catalog, options);
+  if (res.ok) return [];
+  return res.errors.map((err) => ({
+    check: "registration",
+    code: err.code,
+    pointer: err.pointer,
+    message: err.message,
+  }));
+}
+
+export function assertCatalogRegistration(
+  catalog: unknown,
+  options?: RegisterCatalogOptions,
+): RegisteredCatalog {
+  const res = registerCatalog(catalog, options);
+  if (res.ok) return res.catalog;
+  const detail = res.errors.map((e) => `${e.code} at "${e.pointer}": ${e.message}`).join("; ");
+  throw new Error(`Catalog registration failed: ${detail}`);
 }
 
 export function validateSupportedSchemaSubset(
@@ -782,19 +826,24 @@ export class A2uiV1MessageValidator {
       | { ok: false; errors: A2uiMessageValidationError[] };
     if (!parsed.ok) return { ok: false, errors: parsed.errors };
     let settled = false;
-    return {
-      ok: true,
+    const token = {};
+    const outcome = {
+      ok: true as const,
       commit: () => {
         if (settled) return;
         settled = true;
+        unregisterFinalizer(token);
         getWasm().host_validator_commit_prepared(parsed.prepareId);
       },
       discard: () => {
         if (settled) return;
         settled = true;
+        unregisterFinalizer(token);
         getWasm().host_validator_discard_prepared(parsed.prepareId);
       },
     };
+    registerFinalizer(outcome, "prepared", parsed.prepareId, token);
+    return outcome;
   }
 
   validateMessages(

@@ -1,5 +1,7 @@
 import {
   admitModelSubmission,
+  assertCatalogRegistration,
+  checkCatalogRegistration,
   createHostlessRuntime,
   HostlessAdmission,
   registerCatalog,
@@ -7,10 +9,6 @@ import {
   type HostlessDiagnostic,
   type HostlessRuntimeTarget,
 } from "../../../packages/host/src/index.ts";
-import {
-  assertCatalogRegistration,
-  checkCatalogRegistration,
-} from "../../../testkit/registration.ts";
 import type { SuiteReport, TestCaseResult } from "./admission-suite.ts";
 
 export interface HostlessAndTestkitFixtures {

@@ -9,6 +9,7 @@ import * as wasmBindings from "../wasm/gen_ui_wasm.js";
 export interface HostWasmExports {
   host_register_v1_catalog(raw_json: string): string;
   host_register_catalog(raw_json: string, profile_enabled: boolean): string;
+  host_catalog_free(handle: number): void;
   host_is_valid_uax31_identifier(name: string, allow_leading_at: boolean): boolean;
   host_canonical_json(value_json: string): string;
   host_snapshot_digest(value_json: string): string;
