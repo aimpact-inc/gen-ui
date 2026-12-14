@@ -280,7 +280,7 @@ npm run test:conformance
 
 All publishable Rust manifests (`crates/gen-ui-core/Cargo.toml`, `crates/gen-ui-host/Cargo.toml`, `crates/gen-ui-nsh/Cargo.toml`, root `Cargo.toml`), `nsh.json`, and `packages/nsh/package.json` share one version (for example `0.3.0`; `crates/gen-ui-wasm` stays `publish = false`).
 
-`.github/workflows/release.yml` publishes `@aimpact-inc/gen-ui-host` through npm trusted publishing: npm refuses tokens that bypass 2FA, so the publish job holds no npm token and authenticates with its GitHub OIDC identity. This needs a one-time trusted publisher on npmjs.com (package settings of `@aimpact-inc/gen-ui-host`: GitHub Actions, organization `aimpact-inc`, repository `gen-ui`, workflow `release.yml`, environment `npm-publish`, direct `npm publish` allowed).
+`@aimpact-inc/gen-ui-host` is published to npm from an owner's machine, approved in the browser (npm web auth). `.github/workflows/release.yml` only builds and checks the tarball: always dispatch it with `dry_run=true`. Its `publish` and `verify` jobs are not used, so npm shows no provenance attestation for the package.
 
 `nsh.json` `version` is the release version for `release.yml`; the workflow has no version input. Publish in strict topological order:
 
@@ -303,11 +303,15 @@ All publishable Rust manifests (`crates/gen-ui-core/Cargo.toml`, `crates/gen-ui-
    cargo publish -p nsh-gen-ui
    ```
 
-4. **Optionally dry-run `release.yml`** with `dry_run=true`. A dry run builds the WASM Host bundle, runs the Host admission and report suites on Node, Bun, and `workerd`, packs the tarball, and type-checks and runs both Node and `workerd` consumers of the tarball (no tag required).
-5. **Tag the release commit on `main`** as `v<nsh.json version>` (for example `v0.3.0`) and push the tag.
-6. **Dispatch `release.yml` from `main`** with `dry_run=false`. The build job refuses to publish unless the tag exists and points at the commit it builds, so land nothing on `main` between steps 5 and 6. The publish job resolves the tag on origin again right before `npm publish --provenance` and refuses if it was moved or deleted in the meantime; `verify` reads back the published tarball, SHA-256, and SLSA provenance attestation.
+4. **Tag the release commit on `main`** as `v<nsh.json version>` (for example `v0.3.0`) and push the tag.
+5. **Dispatch `release.yml` from the tagged commit on `main`** with `dry_run=true`. It builds the WASM Host bundle, runs the Host admission and report suites on Node, Bun, and `workerd`, packs the tarball, and type-checks and runs both Node and `workerd` consumers of it. The run summary shows the tarball's SHA-256; the artifact is kept for one day. Run it once before step 1 too, so a broken tarball stops the release before any crate is published.
+6. **Publish that tarball to npm.** Download the artifact, compare its SHA-256 with the run summary, then publish the file and approve it in the browser:
 
-As an owner option, a tag ruleset on `v*` that blocks updates and deletions keeps the tag from moving at all after step 5.
+   ```sh
+   npm publish ./aimpact-inc-gen-ui-host-0.3.0.tgz --access public --auth-type=web
+   ```
+
+As an owner option, a tag ruleset on `v*` that blocks updates and deletions keeps the tag from moving at all after step 4.
 
 ## License
 
