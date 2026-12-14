@@ -575,6 +575,9 @@ impl NodeRenderCtx {
         let mut focus = self.env.input_focus.borrow_mut();
         let restored = focus.restore.as_deref() == Some(self.test_id.as_str());
         if restored {
+            // Recorded now, not on the focus event: `surface` and `projection` often change one
+            // after the other, and the second rebuild runs before that event arrives.
+            focus.focused = Some((self.env.build_id, self.test_id.clone()));
             focus.restore = None;
         }
         restored
