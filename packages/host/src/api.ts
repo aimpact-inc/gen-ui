@@ -15,7 +15,6 @@ import {
 import {
   DEFAULT_REPORT_ROLE_SETS,
   DEFAULT_STANDARD_CATALOG_ID,
-  FORBIDDEN_DATA_PATH_SEGMENTS,
   MAX_GLOBAL_DEPTH,
   type A2uiMessageValidationError,
   type AdmissionError,
@@ -215,43 +214,8 @@ export function unescapePointerToken(token: string): string {
   return token.replaceAll("~1", "/").replaceAll("~0", "~");
 }
 
-const LOCAL_DEFS_PREFIX = "#/$defs/";
-const POINTER_TOKEN_RE = /^(?:[^~/]|~[01])*$/;
-const STRICT_NON_EMPTY_POINTER_RE = /^(\/([^~/]|~[01])*)+$/;
-const RELAXED_DATA_PATH_RE =
-  /^(?:(?:\/(?:[^~/]|~[01])*)*|(?:[^~/]|~[01])+(?:\/(?:[^~/]|~[01])*)*)$/;
-
-export function localDefName(ref: string): string | null {
-  if (!ref.startsWith(LOCAL_DEFS_PREFIX)) return null;
-  const token = ref.slice(LOCAL_DEFS_PREFIX.length);
-  return POINTER_TOKEN_RE.test(token) ? unescapePointerToken(token) : null;
-}
-
 export function joinPointer(base: string, token: string | number): string {
   return `${base}/${escapePointerToken(String(token))}`;
-}
-
-export function isStrictJsonPointer(
-  path: string,
-  options: { readonly allowEmpty?: boolean } = {},
-): boolean {
-  if (path === "") return options.allowEmpty ?? false;
-  return STRICT_NON_EMPTY_POINTER_RE.test(path);
-}
-
-export function isRelaxedDataPath(path: string): boolean {
-  return RELAXED_DATA_PATH_RE.test(path);
-}
-
-export function findForbiddenDataPathSegment(path: string): string | null {
-  for (const rawSegment of path.split("/")) {
-    if (rawSegment.length === 0) continue;
-    const decoded = rawSegment.replace(/~([01])/g, (_, g: string) => (g === "1" ? "/" : "~"));
-    if (FORBIDDEN_DATA_PATH_SEGMENTS.has(decoded)) {
-      return decoded;
-    }
-  }
-  return null;
 }
 
 export function jsonDeepEqual(a: unknown, b: unknown): boolean {

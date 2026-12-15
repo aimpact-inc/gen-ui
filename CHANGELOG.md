@@ -5,6 +5,15 @@ All notable changes to `gen-ui` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Removed
+
+- **Breaking (npm):** `@aimpact-inc/gen-ui-host` no longer exports `localDefName`,
+  `isStrictJsonPointer`, `isRelaxedDataPath`, `findForbiddenDataPathSegment` and
+  `FORBIDDEN_DATA_PATH_SEGMENTS`. Nothing in the package called them, and `gen-ui-core`
+  owns these path rules (#66).
+
 ## [0.5.0] - 2026-12-15
 
 `<GenUiSurface>` gets a `Confirm` cancel event and a send gate that leaves inputs editable
