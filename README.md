@@ -304,7 +304,7 @@ All publishable Rust manifests (`crates/gen-ui-core/Cargo.toml`, `crates/gen-ui-
    cargo publish -p nsh-gen-ui
    ```
 
-4. **Tag the release commit on `main`** as `v<nsh.json version>` (for example `v0.5.0`) and push the tag.
+4. **Tag the release commit on `main`** as `v<nsh.json version>` (for example `v0.5.0`) and push the tag. The tag push runs the `consumer-crates-io` CI job, which installs that version of `nsh-gen-ui` from crates.io into a copy of `tests/consumer` outside the checkout and runs `nsh build`, `nsh check` and `nsh test`.
 5. **Dispatch `release.yml` from the tagged commit on `main`** with `dry_run=true`. It builds the WASM Host bundle, runs the Host admission and report suites on Node, Bun, and `workerd`, packs the tarball, and type-checks and runs both Node and `workerd` consumers of it. The run summary shows the tarball's SHA-256; the artifact is kept for one day. Run it once before step 1 too, so a broken tarball stops the release before any crate is published.
 6. **Publish that tarball to npm.** Download the artifact, compare its SHA-256 with the run summary, then publish the file and approve it in the browser:
 

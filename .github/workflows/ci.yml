@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 concurrency:
@@ -600,6 +601,79 @@ jobs:
             grep -qF "\"$entry\"" "$log" || fail "nsh build without exports[\"$entry\"] did not name it"
             echo "nsh build fails without exports[\"$entry\"]"
           done
+
+  consumer-crates-io:
+    name: Published consumer app (nsh-gen-ui from crates.io, nsh build, check and test)
+    # The published crates must exist, so this runs only on a release tag (pushed after the crates,
+    # as README "Releasing" orders it) or on a manual dispatch.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux libclang for NSH QuickJS test runner
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
+      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+        run: |
+          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          mkdir -p "$NSH_DIR"
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
+          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
+          NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
+          test -x "$NSH_BIN"
+          "$NSH_BIN" --version
+          echo "$(dirname "$NSH_BIN")" >> "$GITHUB_PATH"
+      # Outside the checkout, the root package.json self-reference cannot resolve `nsh-gen-ui`,
+      # so the only source is the crates.io release pinned below.
+      - name: Copy the consumer app out of the checkout and pin nsh-gen-ui to the nsh.json version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version nsh.json)"
+          pre_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          version_re="^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-$pre_id(\\.$pre_id)*)?\$"
+          if ! [[ "$version" =~ $version_re ]]; then
+            echo "::error::nsh.json version is not a semver version without build metadata"
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match nsh.json version $version"
+            exit 1
+          fi
+          app="$RUNNER_TEMP/consumer"
+          mkdir -p "$app"
+          cp tests/consumer/App.tsx tests/consumer/consumer.test.tsx tests/consumer/tsconfig.json "$app/"
+          jq --arg v "=$version" '.dependencies["nsh-gen-ui"] = $v' tests/consumer/nsh.json > "$app/nsh.json"
+          jq -e --arg v "=$version" '.dependencies["nsh-gen-ui"] == $v' "$app/nsh.json"
+          echo "CONSUMER_APP=$app" >> "$GITHUB_ENV"
+          echo "GEN_UI_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build, check and test the consumer app with 0 nsh warnings
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$CONSUMER_APP"
+          for cmd in build check test; do
+            log="$RUNNER_TEMP/consumer-crates-io-$cmd.log"
+            nsh "$cmd" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$log"
+            # grep exits 1 for no match; any other non-zero status means the log was not read.
+            status=0
+            grep -E '^warn' "$log" || status=$?
+            if [ "$status" -eq 0 ]; then
+              echo "::error::nsh $cmd in the crates.io consumer printed warnings."
+              exit 1
+            elif [ "$status" -gt 1 ]; then
+              echo "::error::could not read the nsh $cmd log"
+              exit 1
+            fi
+          done
+          test -d "$HOME/.nsh/nshms/nsh-gen-ui/$GEN_UI_VERSION" || {
+            echo "::error::nsh-gen-ui $GEN_UI_VERSION was not installed from crates.io"
+            exit 1
+          }
 
   s0-gates:
     name: ADR-068 S0 Gates
