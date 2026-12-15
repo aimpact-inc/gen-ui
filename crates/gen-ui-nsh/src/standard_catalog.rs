@@ -21,13 +21,9 @@ use nsh_core::geometry::Axis;
 use nsh_core::{AccessibilityValue, JsonValue, LiveRegion, ResizeMode, prelude::*};
 use serde_json::Value;
 
-use crate::model_text::{
-    CITATION_NODE_NAME, parse_model_text_with_citations, text_format_of,
-};
+use crate::model_text::{CITATION_NODE_NAME, parse_model_text_with_citations, text_format_of};
 use crate::surface::NodeRenderCtx;
-use crate::types::{
-    DiagnosticKind, LeafAccessibility, StandardStrings, SurfaceDiagnosticEvent,
-};
+use crate::types::{DiagnosticKind, LeafAccessibility, StandardStrings, SurfaceDiagnosticEvent};
 
 /// Tone symbols placed beside text so color is never the sole semantic signal.
 fn tone_symbol(tone: Option<&str>) -> &'static str {
@@ -156,8 +152,7 @@ fn apply_align(el: View, align: Option<&str>) -> View {
 }
 
 fn model_line(value: &str, semibold: bool, small: bool) -> nsh_core::element::Text {
-    let mut t = text(SharedString::from(value.to_owned()))
-        .text_color(model_text_color);
+    let mut t = text(SharedString::from(value.to_owned())).text_color(model_text_color);
     t = if small { t.text_xs() } else { t.text_sm() };
     if semibold {
         t = t.font_weight(FontWeight::SEMIBOLD);
@@ -353,16 +348,13 @@ fn render_card(cx: &NodeRenderCtx) -> AnyElement {
     let card_style_prop = cx.card_style_prop();
     let design_prop = cx.design_recipe_prop();
     let effective_card_class = move || -> Option<SharedString> {
-        card_class_prop
-            .get()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                design_prop.with(|d| {
-                    d.as_ref()
-                        .and_then(|r| r.card_class.clone())
-                        .filter(|s| !s.is_empty())
-                })
+        card_class_prop.get().filter(|s| !s.is_empty()).or_else(|| {
+            design_prop.with(|d| {
+                d.as_ref()
+                    .and_then(|r| r.card_class.clone())
+                    .filter(|s| !s.is_empty())
             })
+        })
     };
     let has_card_class = effective_card_class;
     let radius = control_radius(cx);
@@ -425,10 +417,7 @@ fn render_tabs(cx: &NodeRenderCtx) -> AnyElement {
         if count == 0 {
             return 0;
         }
-        match cx_for_active
-            .read_reader_value()
-            .and_then(|v| v.as_u64())
-        {
+        match cx_for_active.read_reader_value().and_then(|v| v.as_u64()) {
             Some(idx) if (idx as usize) < count => idx as usize,
             _ => 0,
         }
@@ -510,11 +499,7 @@ fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
         .unwrap_or_default();
     let body = str_prop(&cx.props, "text").unwrap_or("");
     let header_text = if with_tone {
-        format!(
-            "{} {}",
-            tone_symbol(tone),
-            cx.strings.ai_interpretation
-        )
+        format!("{} {}", tone_symbol(tone), cx.strings.ai_interpretation)
     } else {
         cx.strings.ai_interpretation.to_string()
     };
@@ -796,7 +781,11 @@ fn render_progress(cx: &NodeRenderCtx) -> AnyElement {
                 .or_else(|| Some(SharedString::new_static("h-2 rounded bg-primary")))
         });
 
-    let mut el = outer_box(cx, None, None).flex_col().w_full().gap(px(4.0)).child(bar);
+    let mut el = outer_box(cx, None, None)
+        .flex_col()
+        .w_full()
+        .gap(px(4.0))
+        .child(bar);
     if let Some(l) = label {
         el = el.child(model_line(l, false, true));
     }
@@ -932,11 +921,7 @@ fn render_choice_picker(cx: &NodeRenderCtx) -> AnyElement {
                         r.button_primary_class
                             .clone()
                             .filter(|s| !s.is_empty())
-                            .or_else(|| {
-                                r.button_secondary_class
-                                    .clone()
-                                    .filter(|s| !s.is_empty())
-                            })
+                            .or_else(|| r.button_secondary_class.clone().filter(|s| !s.is_empty()))
                     } else {
                         r.button_secondary_class.clone().filter(|s| !s.is_empty())
                     }
@@ -1065,11 +1050,7 @@ fn render_text_field(cx: &NodeRenderCtx) -> AnyElement {
         field = field.placeholder(ph);
     }
 
-    let mut wrapper = view()
-        .test_id(&cx.test_id)
-        .flex_col()
-        .w_full()
-        .gap(px(4.0));
+    let mut wrapper = view().test_id(&cx.test_id).flex_col().w_full().gap(px(4.0));
 
     if cx.has_dynamic_accessibility() {
         let fallback_label = SharedString::from(label.to_owned());
@@ -1103,7 +1084,9 @@ fn render_text_field(cx: &NodeRenderCtx) -> AnyElement {
                     _ => LiveRegion::None,
                 }
             })
-            .accessibility_elements_hidden(move || cx_hid_field.resolve_accessibility_reactive().hidden);
+            .accessibility_elements_hidden(move || {
+                cx_hid_field.resolve_accessibility_reactive().hidden
+            });
         wrapper = wrapper.accessibility_elements_hidden(move || {
             cx_hid_wrap.resolve_accessibility_reactive().hidden
         });
@@ -1114,10 +1097,7 @@ fn render_text_field(cx: &NodeRenderCtx) -> AnyElement {
         }
     }
 
-    wrapper
-        .child(muted_line(label))
-        .child(field)
-        .into_element()
+    wrapper.child(muted_line(label)).child(field).into_element()
 }
 
 fn render_form(cx: &NodeRenderCtx) -> AnyElement {
@@ -1208,7 +1188,9 @@ fn render_confirm(cx: &NodeRenderCtx) -> AnyElement {
     when(
         move || {
             cx_cond.track_reader_state();
-            cx_cond.read_reader_value().and_then(|v| v.as_str().map(str::to_owned))
+            cx_cond
+                .read_reader_value()
+                .and_then(|v| v.as_str().map(str::to_owned))
                 != Some("cancelled".to_owned())
         },
         move || {
@@ -1298,14 +1280,13 @@ fn render_confirm(cx: &NodeRenderCtx) -> AnyElement {
             if let Some(t) = title {
                 el = el.child(model_line(t, true, false));
             }
-            el.child(model_line(message, false, false))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(confirm_btn)
-                        .child(cancel_btn),
-                )
+            el.child(model_line(message, false, false)).child(
+                view()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(confirm_btn)
+                    .child(cancel_btn),
+            )
         },
     )
     .into_element()
@@ -1386,9 +1367,7 @@ fn render_filter_bar(cx: &NodeRenderCtx) -> AnyElement {
                                 .clone()
                                 .filter(|s| !s.is_empty())
                                 .or_else(|| {
-                                    r.button_secondary_class
-                                        .clone()
-                                        .filter(|s| !s.is_empty())
+                                    r.button_secondary_class.clone().filter(|s| !s.is_empty())
                                 })
                         } else {
                             r.button_secondary_class.clone().filter(|s| !s.is_empty())
@@ -1428,8 +1407,8 @@ fn render_filter_bar(cx: &NodeRenderCtx) -> AnyElement {
 }
 
 fn render_upgrade_required(cx: &NodeRenderCtx) -> AnyElement {
-    let detail = str_prop(&cx.props, "missingCatalogId")
-        .or_else(|| str_prop(&cx.props, "missingComponent"));
+    let detail =
+        str_prop(&cx.props, "missingCatalogId").or_else(|| str_prop(&cx.props, "missingComponent"));
     outer_box(cx, None, None)
         .child(upgrade_notice_view(&cx.strings, detail, None))
         .into_element()

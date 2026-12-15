@@ -162,10 +162,17 @@ Key helpers exported by `gen_ui_nsh`:
 
 - `RustCatalogRegistry::register_native_catalog(&definition_json, renderers)` — validates
   the catalog definition with `gen-ui-core` and checks exact component-set parity.
-- `NativeComponentRenderer` (`Arc<dyn Fn(&NativeRenderContext<'_>) -> AnyElement + Send + Sync>`) —
+- `NativeComponentRenderer` (`Arc<dyn Fn(&NativeRenderContext<'_>) -> Result<AnyElement, String> + Send + Sync>`) —
   receives pre-evaluated `ctx.props`, pre-resolved `ctx.accessibility`, `ctx.strings`,
   `ctx.test_id`, two-way binding writes (`ctx.write_binding_prop`), action dispatch
-  (`ctx.dispatch_action`), and link activation (`ctx.open_link`).
+  (`ctx.dispatch_action`), link activation (`ctx.open_link`), and diagnostics
+  (`ctx.emit_diagnostic`). The last three are `Rc`s: clone one into a press handler, as in
+  `let open = Rc::clone(&ctx.open_link); button().on_press(move || open(&url))`, so the
+  press reaches the surface's `on_open_link`. Return `Err(message)` when the component cannot
+  render, for example when its snapshot does not decode: the surface draws its component
+  fallback (`render_fallback`) in place of this component only and emits a `COMPONENT_ERROR`
+  diagnostic, the same as a TSX leaf's `ctx.reportError`. Do not panic for this: the web build
+  aborts on panic.
 - `value_text_view(test_id, value, label, no_value, headline)` and `value_text()` (`ValueText`) —
   missing-value primitives (pass `class` on `value_text()` such as `"text-lg font-semibold text-foreground"`
   when rendering verified Host-bound values; `value_text_view` defaults to `ai-narrative-foreground`).
@@ -190,8 +197,11 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 use serde_json::Value;
 
-fn render_example_block(ctx: &NativeRenderContext<'_>) -> AnyElement {
-    let snapshot = ctx.props.get("snapshot").unwrap_or(&Value::Null);
+fn render_example_block(ctx: &NativeRenderContext<'_>) -> Result<AnyElement, String> {
+    let snapshot = ctx
+        .props
+        .get("snapshot")
+        .ok_or_else(|| "snapshot is missing".to_owned())?;
     let label = snapshot.get("label").and_then(Value::as_str).unwrap_or("");
     let value = snapshot.get("value").and_then(Value::as_str);
     let value_tid = format!("{}-value", ctx.test_id);
@@ -228,7 +238,7 @@ fn render_example_block(ctx: &NativeRenderContext<'_>) -> AnyElement {
                 .text_color(|| theme().muted_foreground),
         );
     }
-    root.into_element()
+    Ok(root.into_element())
 }
 
 let mut registry = RustCatalogRegistry::with_standard();

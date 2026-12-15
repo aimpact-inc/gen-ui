@@ -111,8 +111,12 @@ impl GenUiSelect {
         if vw_val.is_null() {
             return Ok(true);
         }
-        let rule = validate_visible_when(&vw_val, "/visibleWhen")
-            .map_err(|errs| errs.into_iter().map(|e| e.message).collect::<Vec<_>>().join("; "))?;
+        let rule = validate_visible_when(&vw_val, "/visibleWhen").map_err(|errs| {
+            errs.into_iter()
+                .map(|e| e.message)
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
         Ok(core_is_visible(Some(&rule), &sel_map))
     }
 
@@ -273,10 +277,9 @@ fn parse_selection(val: &Value) -> Result<FilterSelection, String> {
     if let Some(entries) = val.as_array() {
         let mut map = FilterSelection::new();
         for (idx, entry) in entries.iter().enumerate() {
-            let pair = entry
-                .as_array()
-                .filter(|p| p.len() == 2)
-                .ok_or_else(|| format!("selection entry [{idx}] must be a [filterId, value] pair"))?;
+            let pair = entry.as_array().filter(|p| p.len() == 2).ok_or_else(|| {
+                format!("selection entry [{idx}] must be a [filterId, value] pair")
+            })?;
             let key = pair[0]
                 .as_str()
                 .ok_or_else(|| format!("selection entry [{idx}] key must be a string"))?;
@@ -303,10 +306,9 @@ fn parse_stored_by_id(val: Option<&Value>) -> Result<BTreeMap<String, Value>, St
     if let Some(entries) = raw.as_array() {
         let mut map = BTreeMap::new();
         for (idx, entry) in entries.iter().enumerate() {
-            let pair = entry
-                .as_array()
-                .filter(|p| p.len() == 2)
-                .ok_or_else(|| format!("storedById entry [{idx}] must be a [componentId, value] pair"))?;
+            let pair = entry.as_array().filter(|p| p.len() == 2).ok_or_else(|| {
+                format!("storedById entry [{idx}] must be a [componentId, value] pair")
+            })?;
             let id = pair[0]
                 .as_str()
                 .ok_or_else(|| format!("storedById entry [{idx}] key must be a string"))?;
@@ -317,7 +319,9 @@ fn parse_stored_by_id(val: Option<&Value>) -> Result<BTreeMap<String, Value>, St
     Err("storedById must be a JSON object, pairs array, or null".to_owned())
 }
 
-fn parse_child_ids_by_id(val: Option<&Value>) -> Result<Option<BTreeMap<String, Vec<String>>>, String> {
+fn parse_child_ids_by_id(
+    val: Option<&Value>,
+) -> Result<Option<BTreeMap<String, Vec<String>>>, String> {
     let Some(raw) = val else {
         return Ok(None);
     };
@@ -347,10 +351,9 @@ fn parse_child_ids_by_id(val: Option<&Value>) -> Result<Option<BTreeMap<String, 
     if let Some(entries) = raw.as_array() {
         let mut map = BTreeMap::new();
         for (idx, entry) in entries.iter().enumerate() {
-            let pair = entry
-                .as_array()
-                .filter(|p| p.len() == 2)
-                .ok_or_else(|| format!("childIdsById entry [{idx}] must be a [componentId, ids] pair"))?;
+            let pair = entry.as_array().filter(|p| p.len() == 2).ok_or_else(|| {
+                format!("childIdsById entry [{idx}] must be a [componentId, ids] pair")
+            })?;
             let id = pair[0]
                 .as_str()
                 .ok_or_else(|| format!("childIdsById entry [{idx}] key must be a string"))?;
@@ -422,8 +425,12 @@ mod tests {
 
         // `is_visible` returns expected booleans for string selections and fails closed on non-string values.
         let rule = json!({ "filter": "period", "in": ["annual"] });
-        assert!(GenUiSelect::is_visible(Some(rule.clone()), json!({ "period": "annual" })).unwrap());
-        assert!(!GenUiSelect::is_visible(Some(rule.clone()), json!({ "period": "quarterly" })).unwrap());
+        assert!(
+            GenUiSelect::is_visible(Some(rule.clone()), json!({ "period": "annual" })).unwrap()
+        );
+        assert!(
+            !GenUiSelect::is_visible(Some(rule.clone()), json!({ "period": "quarterly" })).unwrap()
+        );
         let err = GenUiSelect::is_visible(Some(rule), json!({ "period": 42 }))
             .expect_err("non-string selection value must fail closed");
         assert!(err.contains("must be a string"));
@@ -443,19 +450,27 @@ mod tests {
         });
 
         assert_eq!(
-            GenUiSelect::filter_value_of(bar.clone(), None).unwrap().as_str(),
+            GenUiSelect::filter_value_of(bar.clone(), None)
+                .unwrap()
+                .as_str(),
             "annual"
         );
         assert_eq!(
-            GenUiSelect::filter_value_of(bar.clone(), Some(Value::Null)).unwrap().as_str(),
+            GenUiSelect::filter_value_of(bar.clone(), Some(Value::Null))
+                .unwrap()
+                .as_str(),
             "annual"
         );
         assert_eq!(
-            GenUiSelect::filter_value_of(bar.clone(), Some(json!("quarterly"))).unwrap().as_str(),
+            GenUiSelect::filter_value_of(bar.clone(), Some(json!("quarterly")))
+                .unwrap()
+                .as_str(),
             "quarterly"
         );
         assert_eq!(
-            GenUiSelect::filter_value_of(bar.clone(), Some(json!("stale"))).unwrap().as_str(),
+            GenUiSelect::filter_value_of(bar.clone(), Some(json!("stale")))
+                .unwrap()
+                .as_str(),
             "annual"
         );
 
@@ -467,11 +482,9 @@ mod tests {
         ]);
 
         // `selection_of` returns __proto__-safe pairs array.
-        let sel_pairs = GenUiSelect::selection_of(
-            components.clone(),
-            Some(json!([["flt", "quarterly"]])),
-        )
-        .expect("selection_of");
+        let sel_pairs =
+            GenUiSelect::selection_of(components.clone(), Some(json!([["flt", "quarterly"]])))
+                .expect("selection_of");
         assert_eq!(sel_pairs, json!([["__proto__", "quarterly"]]));
 
         // `visible_ids` accepts pairs array selection and custom `child_ids_by_id`.
@@ -498,10 +511,7 @@ mod tests {
         let combos = GenUiSelect::enumerate_selections(filters).expect("enumerate_selections");
         assert_eq!(
             combos,
-            json!([
-                [["__proto__", "annual"]],
-                [["__proto__", "quarterly"]]
-            ])
+            json!([[["__proto__", "annual"]], [["__proto__", "quarterly"]]])
         );
 
         // Multi-filter Cartesian product order matches legacy select.

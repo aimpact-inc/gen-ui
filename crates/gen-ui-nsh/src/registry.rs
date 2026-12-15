@@ -9,6 +9,7 @@
 //!   `AnyElement` with zero JS overhead.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -19,9 +20,7 @@ use gen_ui_core::{
 use nsh_core::{JsonValue, element::Style, prelude::*};
 use serde_json::Value;
 
-use crate::types::{
-    DesignRecipe, LeafAccessibility, StandardStrings, SurfaceDiagnosticEvent,
-};
+use crate::types::{DesignRecipe, LeafAccessibility, StandardStrings, SurfaceDiagnosticEvent};
 
 /// Canonical catalog ID of the `gen-ui` standard catalog.
 pub const STANDARD_CATALOG_ID: &str = "aimpact-inc/gen-ui/standard/v1";
@@ -83,17 +82,25 @@ pub struct NativeRenderContext<'a> {
     /// Write a two-way bound prop (`@path`) into the surface Data Model and `/ui` draft.
     pub write_binding_prop: &'a dyn Fn(&str, Value) -> bool,
     /// Dispatch a component action (`action` prop name or explicit event name + context).
-    pub dispatch_action: &'a dyn Fn(&str),
-    /// Open an external link via host `onOpenLink` event.
-    pub open_link: &'a dyn Fn(&str),
-    /// Emit a diagnostic event (`onDiagnostic`).
-    pub emit_diagnostic: &'a dyn Fn(SurfaceDiagnosticEvent),
+    /// Owned, so a clone can move into a press handler.
+    pub dispatch_action: Rc<dyn Fn(&str)>,
+    /// Open an external link via host `onOpenLink` event. Owned, so a clone can move into a
+    /// press handler.
+    pub open_link: Rc<dyn Fn(&str)>,
+    /// Emit a diagnostic event (`onDiagnostic`). Owned, so a clone can move into a press handler.
+    pub emit_diagnostic: Rc<dyn Fn(SurfaceDiagnosticEvent)>,
     /// Whether this component has already been accepted by the Host (in `projection.acceptedActions`).
     pub is_accepted: &'a dyn Fn() -> bool,
 }
 
 /// Native Rust component renderer closure (zero JS).
-pub type NativeComponentRenderer = Arc<dyn Fn(&NativeRenderContext<'_>) -> AnyElement + Send + Sync>;
+///
+/// `Err(message)` draws the surface's component fallback (`render_fallback`, or the default
+/// failed line) in place of this component alone, with the same `ComponentFallbackProps` and
+/// `COMPONENT_ERROR` diagnostic as a TSX leaf's `ctx.reportError`. The next render that returns
+/// `Ok` replaces the fallback.
+pub type NativeComponentRenderer =
+    Arc<dyn Fn(&NativeRenderContext<'_>) -> Result<AnyElement, String> + Send + Sync>;
 
 /// How a registered catalog component is rendered.
 #[derive(Clone)]
@@ -527,8 +534,8 @@ mod tests {
 
     #[test]
     fn embedded_standard_catalog_matches_repo_truth() {
-        let repo_catalog = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../catalogs/standard/catalog.json");
+        let repo_catalog =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalogs/standard/catalog.json");
         if repo_catalog.exists() {
             let truth = std::fs::read_to_string(&repo_catalog).expect("read repo catalog.json");
             assert_eq!(
@@ -536,7 +543,10 @@ mod tests {
                 "crates/gen-ui-nsh/assets/standard.catalog.json drifted from catalogs/standard/catalog.json"
             );
         }
-        assert_eq!(standard_catalog_definition().catalog_id, STANDARD_CATALOG_ID);
+        assert_eq!(
+            standard_catalog_definition().catalog_id,
+            STANDARD_CATALOG_ID
+        );
         assert_eq!(standard_catalog_definition().components.len(), 24);
     }
 
@@ -596,7 +606,9 @@ mod tests {
         for unknown in ["a2ui_default", "excelrs", "unknown_profile"] {
             let err = reg
                 .set_policy_profile(SharedString::from(unknown))
-                .expect_err(&format!("non-canonical profile '{unknown}' must fail closed"));
+                .expect_err(&format!(
+                    "non-canonical profile '{unknown}' must fail closed"
+                ));
             assert!(err.contains("Unknown AdmissionPolicy profile"));
         }
     }

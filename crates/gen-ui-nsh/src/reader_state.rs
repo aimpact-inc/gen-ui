@@ -14,8 +14,9 @@ use nsh_core::{JsonValue, prelude::*};
 
 static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(1);
 
-static STORE_REGISTRY: LazyLock<Mutex<BTreeMap<String, Arc<Mutex<gen_ui_core::ReaderStateStore>>>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+static STORE_REGISTRY: LazyLock<
+    Mutex<BTreeMap<String, Arc<Mutex<gen_ui_core::ReaderStateStore>>>>,
+> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 type SubscriberList = Vec<(u64, Signal<u64>)>;
 
@@ -47,9 +48,7 @@ fn remove_store(id: &str) {
 
 /// Looks up the underlying `gen_ui_core::ReaderStateStore` for opaque `store_id`.
 #[must_use]
-pub(crate) fn lookup_store(
-    store_id: &str,
-) -> Option<Arc<Mutex<gen_ui_core::ReaderStateStore>>> {
+pub(crate) fn lookup_store(store_id: &str) -> Option<Arc<Mutex<gen_ui_core::ReaderStateStore>>> {
     STORE_REGISTRY.lock().ok()?.get(store_id).cloned()
 }
 
@@ -186,12 +185,7 @@ impl ReaderStateHandle {
     }
 
     /// Revalidates stored component state against `components` on a revision change.
-    pub fn revalidate_components(
-        &self,
-        bot_id: &str,
-        item_key: &str,
-        components: &[JsonValue],
-    ) {
+    pub fn revalidate_components(&self, bot_id: &str, item_key: &str, components: &[JsonValue]) {
         if let Ok(mut store) = self.inner.store.lock() {
             store.revalidate_components(bot_id, item_key, components);
         }

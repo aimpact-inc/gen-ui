@@ -85,6 +85,16 @@ describe("gen-ui-nsh root nsh-gen-ui package, standard primitives, select parity
     // Component-level error fallback renders DataView fallback with resolved props snapshot.
     await app.waitFor("id:dataview-fallback-broken_chart");
     expect(app.shows("text:DataView fallback (2 rows): webgl unavailable")).toBe(true);
+    expect(
+      app.host
+        .posts()
+        .some(
+          (p) =>
+            p.name === "diagnostic" &&
+            (p.data as { code?: string }).code === "COMPONENT_ERROR" &&
+            (p.data as { componentId?: string }).componentId === "broken_chart",
+        ),
+    ).toBe(true);
 
     // Unknown component emits UnknownComponent diagnostic and takes no layout.
     expect(app.shows("id:a2ui-item1-unknown_x")).toBe(false);

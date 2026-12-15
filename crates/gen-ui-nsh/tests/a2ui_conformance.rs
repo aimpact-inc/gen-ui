@@ -287,10 +287,10 @@ fn keyed_template_repeater_preserves_row_identity_across_insert_reorder_and_dele
                 .entry(ctx.data_path.to_owned())
                 .or_insert(0) += 1;
             let child_id = ctx.raw.get("child").and_then(Value::as_str).unwrap_or("");
-            view()
+            Ok(view()
                 .test_id(ctx.test_id)
                 .child((ctx.render_child)(child_id, ctx.data_path, None))
-                .into_element()
+                .into_element())
         }),
     );
     registry
