@@ -7,19 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- `gen-ui-nsh`: a `ChoicePicker` or `FilterBar` option, a `Form` submit and a `Confirm` button no
-  longer draw past a narrow surface when the model writes a long label. Each button is at most as
-  wide as its container, and the `Confirm` buttons wrap to a second line. Hosts no longer need a
-  `max-width` in `DesignRecipe` button styles for this.
-
 ### Removed
 
 - **Breaking (npm):** `@aimpact-inc/gen-ui-host` no longer exports `localDefName`,
   `isStrictJsonPointer`, `isRelaxedDataPath`, `findForbiddenDataPathSegment` and
   `FORBIDDEN_DATA_PATH_SEGMENTS`. Nothing in the package called them, and `gen-ui-core`
   owns these path rules (#66).
+
+## [0.5.1] - 2026-12-15
+
+Crates only. `@aimpact-inc/gen-ui-host` stays at 0.5.0 on npm: the npm export removal above
+is in this tag too, and it ships with the next minor npm version.
+
+### Fixed
+
+- `gen-ui-nsh`: a `ChoicePicker` or `FilterBar` option, a `Form` submit and a `Confirm` button no
+  longer draw past a narrow surface when the model writes a long label. Each button is at most as
+  wide as its container, and the `Confirm` buttons wrap to a second line. Hosts no longer need a
+  `max-width` in `DesignRecipe` button styles for this.
 
 ## [0.5.0] - 2026-12-15
 
