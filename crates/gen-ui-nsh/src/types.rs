@@ -36,6 +36,18 @@ pub struct SurfaceActionEvent {
     pub context: JsonValue,
 }
 
+/// Reader cancel of a `Confirm`, emitted by `<GenUiSurface>` (`onDismiss`).
+///
+/// Cancel is local: nothing reaches the Host as an action.
+#[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
+pub struct SurfaceDismissEvent {
+    pub bot_id: SharedString,
+    pub item_key: SharedString,
+    pub rev: u64,
+    pub surface_id: SharedString,
+    pub source_component_id: SharedString,
+}
+
 /// Block retry request emitted by `<GenUiSurface>` (`onRetry`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
 pub struct SurfaceRetryEvent {

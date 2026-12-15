@@ -5,6 +5,23 @@ All notable changes to `gen-ui` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `actionsEnabled` prop on `<GenUiSurface>` (`actions_enabled` in Rust, default `true`). While
+  it is `false`, every action is refused and the `Form` submit and `Confirm` confirm buttons
+  are disabled. Inputs and `Confirm` cancel stay enabled, and toggling it does not remount the
+  surface. `NativeRenderContext` carries it as `actions_enabled` (#76).
+- `onDismiss` event (`GenUiSurfaceEvent::Dismiss(SurfaceDismissEvent)`), emitted once when the
+  reader cancels a `Confirm` (#76).
+
+### Changed
+
+- **Breaking (Rust):** `GenUiSurfaceEvent` has a new `Dismiss` variant, and
+  `NativeRenderContext` has a new `actions_enabled` field. An exhaustive `match` or a struct
+  literal must handle them, so the next release is `0.5.0`.
+
 ## [0.4.0] - 2026-12-15
 
 `gen-ui-host` now admits catalogs and messages through `gen-ui-core`, so the Host and the
