@@ -634,6 +634,12 @@ jobs:
         run: |
           set -euo pipefail
           version="$(jq -r .version nsh.json)"
+          pre_id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          version_re="^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-$pre_id(\\.$pre_id)*)?\$"
+          if ! [[ "$version" =~ $version_re ]]; then
+            echo "::error::nsh.json version is not a semver version without build metadata"
+            exit 1
+          fi
           if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match nsh.json version $version"
             exit 1
@@ -653,8 +659,14 @@ jobs:
           for cmd in build check test; do
             log="$RUNNER_TEMP/consumer-crates-io-$cmd.log"
             nsh "$cmd" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$log"
-            if grep -E '^warn' "$log"; then
+            # grep exits 1 for no match; any other non-zero status means the log was not read.
+            status=0
+            grep -E '^warn' "$log" || status=$?
+            if [ "$status" -eq 0 ]; then
               echo "::error::nsh $cmd in the crates.io consumer printed warnings."
+              exit 1
+            elif [ "$status" -gt 1 ]; then
+              echo "::error::could not read the nsh $cmd log"
               exit 1
             fi
           done
