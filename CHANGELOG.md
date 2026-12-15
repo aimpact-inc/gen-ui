@@ -5,7 +5,11 @@ All notable changes to `gen-ui` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-15
+
+`<GenUiSurface>` gets a `Confirm` cancel event and a send gate that leaves inputs editable
+(#76), and native catalog renderers reach the component fallback through `Result` instead of a
+panic. This is a minor release because both change the public Rust API of `gen-ui-nsh`.
 
 ### Added
 
@@ -23,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking (Rust):** `GenUiSurfaceEvent` has a new `Dismiss` variant, and
   `NativeRenderContext` has a new `actions_enabled` field. An exhaustive `match` or a struct
-  literal must handle them, so the next release is `0.5.0`.
+  literal must handle them.
 - **Breaking: `gen-ui-nsh` native renderers return `Result<AnyElement, String>`.** An `Err`
   draws the surface's component fallback (`render_fallback`, or the default failed line) for
   that component alone, with the same `ComponentFallbackProps` a TSX leaf gets from
