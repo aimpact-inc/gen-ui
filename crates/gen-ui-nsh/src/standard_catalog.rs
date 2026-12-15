@@ -902,6 +902,7 @@ fn render_choice_picker(cx: &NodeRenderCtx) -> AnyElement {
                 let arr = Value::Array(current.into_iter().map(Value::String).collect());
                 let _ = cx_press.write_binding_value(b, arr);
             })
+            .max_w(relative(1.0))
             .rounded(radius.clone())
             .px(px(8.0))
             .py(px(4.0))
@@ -1157,6 +1158,7 @@ fn render_form(cx: &NodeRenderCtx) -> AnyElement {
         })
         .self_start()
         .rounded(radius)
+        .max_w(relative(1.0))
         .px(px(12.0))
         .py(px(6.0))
         .bg(move || theme().primary)
@@ -1222,6 +1224,7 @@ fn render_confirm(cx: &NodeRenderCtx) -> AnyElement {
                 .on_press(move || {
                     cx_confirm.dispatch_component_action("action");
                 })
+                .max_w(relative(1.0))
                 .rounded(radius.clone())
                 .px(px(12.0))
                 .py(px(6.0))
@@ -1251,6 +1254,7 @@ fn render_confirm(cx: &NodeRenderCtx) -> AnyElement {
                     cx_cancel.write_reader_value(Value::String("cancelled".to_owned()));
                     cx_cancel.emit_dismiss();
                 })
+                .max_w(relative(1.0))
                 .rounded(radius.clone())
                 .px(px(12.0))
                 .py(px(6.0))
@@ -1283,6 +1287,7 @@ fn render_confirm(cx: &NodeRenderCtx) -> AnyElement {
             el.child(model_line(message, false, false)).child(
                 view()
                     .flex_row()
+                    .flex_wrap()
                     .gap(px(8.0))
                     .child(confirm_btn)
                     .child(cancel_btn),
@@ -1348,6 +1353,7 @@ fn render_filter_bar(cx: &NodeRenderCtx) -> AnyElement {
                 .on_press(move || {
                     cx_press.write_reader_value(Value::String(v_press.clone()));
                 })
+                .max_w(relative(1.0))
                 .rounded(radius.clone())
                 .px(px(8.0))
                 .py(px(4.0))
