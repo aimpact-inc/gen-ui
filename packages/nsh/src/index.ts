@@ -49,6 +49,7 @@ export {
   type StandardStringsInput,
   type SurfaceActionEvent,
   type SurfaceDiagnosticEvent,
+  type SurfaceDismissEvent,
   type SurfaceOpenLinkEvent,
   type SurfaceRead,
   type SurfaceRetryEvent,

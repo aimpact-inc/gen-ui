@@ -1161,8 +1161,11 @@ fn render_form(cx: &NodeRenderCtx) -> AnyElement {
         }
     }
 
-    let locked_btn = Rc::clone(&form_locked);
-    let locked_op = Rc::clone(&form_locked);
+    let cx_gate = cx.clone();
+    let send_held: Rc<dyn Fn() -> bool> =
+        Rc::new(move || form_locked() || !cx_gate.actions_enabled());
+    let locked_btn = Rc::clone(&send_held);
+    let locked_op = send_held;
     let cx_submit = cx.clone();
     let design_btn_cls = cx.design_recipe_prop();
     let design_btn_st = cx.design_recipe_prop();
@@ -1231,7 +1234,9 @@ fn render_confirm(cx: &NodeRenderCtx) -> AnyElement {
 
             let confirm_btn = button()
                 .test_id(&format!("{}-confirm", cx.test_id))
-                .disabled(move || cx_sent1.is_component_locked(&comp_id1))
+                .disabled(move || {
+                    cx_sent1.is_component_locked(&comp_id1) || !cx_sent1.actions_enabled()
+                })
                 .on_press(move || {
                     cx_confirm.dispatch_component_action("action");
                 })
@@ -1262,6 +1267,7 @@ fn render_confirm(cx: &NodeRenderCtx) -> AnyElement {
                 .disabled(move || cx_sent2.is_component_locked(&comp_id2))
                 .on_press(move || {
                     cx_cancel.write_reader_value(Value::String("cancelled".to_owned()));
+                    cx_cancel.emit_dismiss();
                 })
                 .rounded(radius.clone())
                 .px(px(12.0))

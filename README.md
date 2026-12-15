@@ -137,6 +137,8 @@ mount(() => (
     onAction={(ev) => myHost.act(ev)}
     onRetry={(ev) => myHost.retry(ev.itemKey, ev.componentId)}
     onOpenLink={(ev) => openLink(ev.url)}
+    onDismiss={(ev) => myHost.dismiss(ev.itemKey, ev.sourceComponentId)}
+    actionsEnabled={!myHost.turnRunning()}
     onDiagnostic={(d) => console.error(d)}
   />
 ));

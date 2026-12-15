@@ -328,6 +328,11 @@ as props to `<GenUiSurface>` (`nsh-gen-ui` / `gen-ui-nsh`):
   synchronously inside the press and opens nothing itself. The app checks its allow-list
   and calls NSH `openUrl` from its own link module, which keeps the user activation, and
   grants `openUrl` in `nsh.json` `capabilities`. A URL it refuses does not open;
+- the send gate (`actionsEnabled`, default `true`). While it is `false`, for example during an
+  agent turn, every action is refused and the `Form` submit and `Confirm` confirm buttons are
+  disabled. Inputs and `Confirm` cancel stay enabled, and the drafts survive the toggle;
+- the cancel handler (`onDismiss`). `Confirm` cancel hides the `Confirm`, sends no action, and
+  emits `{ botId, itemKey, rev, surfaceId, sourceComponentId }` once;
 - export hooks for CSV and print. Print follows the reader's current filter selection
   (`filterSelection` and `selectVisibleIds`, or `selectionOf` and `visibleIds`, from
   `nsh-gen-ui/select` in NSH apps or `@aimpact-inc/gen-ui-host` / `gen-ui-core::visibility`

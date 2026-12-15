@@ -68,6 +68,8 @@ pub struct NativeRenderContext<'a> {
     pub card_class: Prop<Option<SharedString>>,
     /// Live `<GenUiSurface cardStyle={...} />` (same reactivity as `design_recipe`).
     pub card_style: Prop<Style>,
+    /// Host `actionsEnabled` prop; when `false`, `dispatch_action` is refused.
+    pub actions_enabled: Prop<bool>,
     /// Component schema from the registered catalog (for `textFormat` etc.).
     pub schema: Option<&'a Value>,
     /// Render a single child component ID (recursive native container helper).

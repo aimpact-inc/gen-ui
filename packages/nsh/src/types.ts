@@ -59,6 +59,15 @@ export interface SurfaceActionEvent {
   readonly context: Readonly<Record<string, unknown>>;
 }
 
+/** `Confirm` cancel emitted by `<GenUiSurface onDismiss={...} />`. */
+export interface SurfaceDismissEvent {
+  readonly botId: string;
+  readonly itemKey: string;
+  readonly rev: number;
+  readonly surfaceId: string;
+  readonly sourceComponentId: string;
+}
+
 /** Block retry request emitted by `<GenUiSurface onRetry={...} />`. */
 export interface SurfaceRetryEvent {
   readonly botId: string;
