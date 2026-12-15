@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex};
 use gen_ui_nsh::{
     AcceptedAction, CatalogRegistryHandle, ComponentFallbackProps, DesignRecipe, DiagnosticKind,
     NativeComponentRenderer, ReaderStateHandle, StandardStrings, SurfaceActionEvent,
-    SurfaceDiagnosticEvent, SurfaceOpenLinkEvent, SurfaceProjection, SurfaceRetryEvent,
-    compute_visible_ids, data_as_of, gen_ui_surface, upgrade_notice, value_text, value_text_view,
+    SurfaceDiagnosticEvent, SurfaceDismissEvent, SurfaceOpenLinkEvent, SurfaceProjection,
+    SurfaceRetryEvent, compute_visible_ids, data_as_of, gen_ui_surface, upgrade_notice, value_text,
+    value_text_view,
 };
 use nsh_base::button;
 use nsh_core::element::EngineContext;
@@ -49,6 +50,7 @@ where
 struct FullCatalogHarness {
     actions: Arc<Mutex<Vec<SurfaceActionEvent>>>,
     links: Arc<Mutex<Vec<SurfaceOpenLinkEvent>>>,
+    dismissals: Arc<Mutex<Vec<SurfaceDismissEvent>>>,
     diagnostics: Arc<Mutex<Vec<SurfaceDiagnosticEvent>>>,
     store: ReaderStateHandle,
 }
@@ -65,6 +67,7 @@ impl Component for FullCatalogApp {
             .as_ref()
             .clone();
         let accepted = signal(Vec::<AcceptedAction>::new());
+        let actions_enabled = signal(true);
 
         let components = json!([
             {
@@ -208,6 +211,7 @@ impl Component for FullCatalogApp {
 
         let actions_out = Arc::clone(&harness.actions);
         let links_out = Arc::clone(&harness.links);
+        let dismissals_out = Arc::clone(&harness.dismissals);
         let diags_out = Arc::clone(&harness.diagnostics);
         let store_id = harness.store.id();
 
@@ -226,6 +230,12 @@ impl Component for FullCatalogApp {
                     .child(text("Accept feedback")),
             )
             .child(
+                button()
+                    .test_id("toggle-actions")
+                    .on_press(move || actions_enabled.update(|on| *on = !*on))
+                    .child(text("Toggle actions")),
+            )
+            .child(
                 data_as_of()
                     .test_id("as-of-line")
                     .snapshot(Some(json!({ "asOf": "2026-12-14" })))
@@ -242,6 +252,7 @@ impl Component for FullCatalogApp {
                             accepted_actions: accepted.get(),
                         })
                     })
+                    .actions_enabled(move || actions_enabled.get())
                     .reader_state_id(Some(store_id))
                     .strings(Some(StandardStrings::default()))
                     .design_recipe(Some(DesignRecipe {
@@ -253,6 +264,9 @@ impl Component for FullCatalogApp {
                     })
                     .on_open_link(move |ev: &SurfaceOpenLinkEvent| {
                         links_out.lock().expect("links").push(ev.clone());
+                    })
+                    .on_dismiss(move |ev: &SurfaceDismissEvent| {
+                        dismissals_out.lock().expect("dismissals").push(ev.clone());
                     })
                     .on_diagnostic(move |ev: &SurfaceDiagnosticEvent| {
                         diags_out.lock().expect("diags").push(ev.clone());
@@ -313,6 +327,28 @@ fn rust_only_renders_all_standard_and_dg2_components() {
             .expect("input text"),
         Some("looks great")
     );
+
+    // A held send disables only the send buttons, and the drafts survive the toggle.
+    app.press("id:toggle-actions").expect("hold actions");
+    let enabled = |app: &Headless, id: &str| app.screen().enabled(id).unwrap();
+    assert!(!enabled(&app, "id:a2ui-cat-form-submit"));
+    assert!(!enabled(&app, "id:a2ui-cat-confirm-confirm"));
+    assert!(enabled(&app, "id:a2ui-cat-confirm-cancel"));
+    assert!(enabled(&app, "id:a2ui-cat-note-input"));
+    let _ = app.press("id:a2ui-cat-form-submit");
+    assert!(harness.actions.lock().expect("actions").is_empty());
+    app.type_text("id:a2ui-cat-note-input", "!")
+        .expect("type while held");
+    app.press("id:toggle-actions").expect("release actions");
+    assert!(enabled(&app, "id:a2ui-cat-form-submit"));
+    assert!(enabled(&app, "id:a2ui-cat-confirm-confirm"));
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:a2ui-cat-note-input")
+            .expect("input text"),
+        Some("looks great!")
+    );
+
     app.press("id:a2ui-cat-form-submit").expect("submit form");
     app.press("id:a2ui-cat-confirm-confirm")
         .expect("confirm action");
@@ -324,7 +360,7 @@ fn rust_only_renders_all_standard_and_dg2_components() {
         assert_eq!(actions[0].source_component_id.as_str(), "form");
         assert_eq!(
             actions[0].context,
-            json!({ "frequency": "monthly", "note": "looks great" })
+            json!({ "frequency": "monthly", "note": "looks great!" })
         );
         assert_eq!(actions[1].name.as_str(), "refresh");
         assert_eq!(actions[1].source_component_id.as_str(), "confirm");
@@ -350,10 +386,21 @@ fn rust_only_renders_all_standard_and_dg2_components() {
         assert_eq!(diags[0].component_id.as_deref(), Some("fn_confirm"));
     }
 
-    // Confirm cancel folds away via ReaderStateStore.
+    // Confirm cancel folds away via ReaderStateStore and tells the host once.
     app.press("id:a2ui-cat-confirm-cancel")
         .expect("cancel confirm");
     assert!(!app.shows("Run the refresh?"));
+    assert_eq!(
+        *harness.dismissals.lock().expect("dismissals"),
+        [SurfaceDismissEvent {
+            bot_id: SharedString::new_static("bot1"),
+            item_key: SharedString::new_static("cat"),
+            rev: 1,
+            surface_id: SharedString::new_static("cat.r1"),
+            source_component_id: SharedString::new_static("confirm"),
+        }]
+    );
+    assert_eq!(harness.actions.lock().expect("actions").len(), 2);
 }
 
 // --- Test 2: External ReaderStateStore survival across unmount/remount & rev revalidation ---

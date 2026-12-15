@@ -7,8 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `actionsEnabled` prop on `<GenUiSurface>` (`actions_enabled` in Rust, default `true`). While
+  it is `false`, every action is refused and the `Form` submit and `Confirm` confirm buttons
+  are disabled. Inputs and `Confirm` cancel stay enabled, and toggling it does not remount the
+  surface. `NativeRenderContext` carries it as `actions_enabled` (#76).
+- `onDismiss` event (`GenUiSurfaceEvent::Dismiss(SurfaceDismissEvent)`), emitted once when the
+  reader cancels a `Confirm` (#76).
+- A component fallback emits one `a2ui_error` diagnostic with code `COMPONENT_ERROR`, the
+  component's id and type, and the error message, for a native `Err`, a TSX
+  `ctx.reportError`, and a render panic alike.
+
 ### Changed
 
+- **Breaking (Rust):** `GenUiSurfaceEvent` has a new `Dismiss` variant, and
+  `NativeRenderContext` has a new `actions_enabled` field. An exhaustive `match` or a struct
+  literal must handle them, so the next release is `0.5.0`.
 - **Breaking: `gen-ui-nsh` native renderers return `Result<AnyElement, String>`.** An `Err`
   draws the surface's component fallback (`render_fallback`, or the default failed line) for
   that component alone, with the same `ComponentFallbackProps` a TSX leaf gets from
@@ -17,12 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: `NativeRenderContext::dispatch_action`, `open_link` and `emit_diagnostic` are
   `Rc<dyn Fn ...>`.** Clone one into a press handler to dispatch an action, reach the surface's
   `on_open_link`, or emit a diagnostic after render. Call sites stay `(ctx.open_link)(url)`.
-
-### Added
-
-- A component fallback emits one `a2ui_error` diagnostic with code `COMPONENT_ERROR`, the
-  component's id and type, and the error message, for a native `Err`, a TSX
-  `ctx.reportError`, and a render panic alike.
 
 ## [0.4.0] - 2026-12-15
 

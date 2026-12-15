@@ -40,7 +40,8 @@ use crate::standard_catalog::{render_standard_component, upgrade_notice_view, wr
 use crate::types::{
     BlockStatusInfo, ComponentFallbackProps, DesignRecipe, DiagnosticKind, LeafAccessibility,
     LeafRenderProps, StandardStrings, SurfaceActionEvent, SurfaceDiagnosticEvent,
-    SurfaceOpenLinkEvent, SurfaceProjection, SurfaceRetryEvent, UpgradeRequiredInfo,
+    SurfaceDismissEvent, SurfaceOpenLinkEvent, SurfaceProjection, SurfaceRetryEvent,
+    UpgradeRequiredInfo,
 };
 
 // --- Active Surface Bridge (engine-thread-local for TSX leaf writes/actions) -
@@ -192,6 +193,11 @@ pub struct GenUiSurfaceProps {
     /// Independent item projection (`rev` and `acceptedActions`). Updating `acceptedActions`
     /// locks accepted forms without remounting the surface.
     pub projection: Prop<Option<SurfaceProjection>>,
+    /// When `false`, every action dispatch is refused and the `Form` submit and `Confirm`
+    /// confirm buttons are disabled. Inputs and `Confirm` cancel stay enabled, and toggling
+    /// it keeps the mounted surface and its drafts.
+    #[prop(default = true)]
+    pub actions_enabled: Prop<bool>,
     /// Opaque handle ID from `ReaderStateStore.id()` (or `ReaderStateHandle::id()`).
     pub reader_state_id: Prop<Option<SharedString>>,
     /// Opaque handle ID from `NativeCatalogRegistry.id()` (or `CatalogRegistryHandle::id()`).
@@ -235,6 +241,8 @@ pub enum GenUiSurfaceEvent {
     Diagnostic(SurfaceDiagnosticEvent),
     /// Emitted when the reader activates a `Link` (host enforces its external URL allow-list).
     OpenLink(SurfaceOpenLinkEvent),
+    /// Emitted when the reader cancels a `Confirm`.
+    Dismiss(SurfaceDismissEvent),
 }
 
 // --- Parsed Surface Snapshot ------------------------------------------------
@@ -308,6 +316,7 @@ struct SurfaceEnv {
     reader_tick: Signal<u64>,
     component_errors: Signal<BTreeMap<String, String>>,
     projection: Prop<Option<SurfaceProjection>>,
+    actions_enabled: Prop<bool>,
     strings: StandardStrings,
     design_recipe: Prop<Option<DesignRecipe>>,
     card_class: Prop<Option<SharedString>>,
@@ -319,6 +328,7 @@ struct SurfaceEnv {
     emit_retry: Rc<dyn Fn(SurfaceRetryEvent)>,
     emit_diagnostic: Rc<dyn Fn(SurfaceDiagnosticEvent)>,
     emit_open_link: Rc<dyn Fn(SurfaceOpenLinkEvent)>,
+    emit_dismiss: Rc<dyn Fn(SurfaceDismissEvent)>,
     reported_unknowns: Rc<RefCell<BTreeSet<String>>>,
     reported_cycles: Rc<RefCell<BTreeSet<String>>>,
     /// `component_id|error` pairs already sent as `COMPONENT_ERROR`; a fallback re-renders with
@@ -441,7 +451,7 @@ impl SurfaceEnv {
     }
 
     fn dispatch_resolved_action(&self, component_id: &str, name: &str, context: Value) {
-        if self.is_component_locked(component_id) {
+        if !self.actions_enabled.get_untracked() || self.is_component_locked(component_id) {
             return;
         }
         let policy = self.registry.policy();
@@ -710,6 +720,21 @@ impl NodeRenderCtx {
 
     pub(crate) fn emit_diagnostic(&self, diag: SurfaceDiagnosticEvent) {
         (self.env.emit_diagnostic)(diag);
+    }
+
+    /// Reactive read of the `actions_enabled` prop.
+    pub(crate) fn actions_enabled(&self) -> bool {
+        self.env.actions_enabled.get()
+    }
+
+    pub(crate) fn emit_dismiss(&self) {
+        (self.env.emit_dismiss)(SurfaceDismissEvent {
+            bot_id: SharedString::from(self.env.bot_id.clone()),
+            item_key: SharedString::from(self.env.item_key.clone()),
+            rev: self.env.rev,
+            surface_id: SharedString::from(self.surface_id.clone()),
+            source_component_id: SharedString::from(self.component_id.clone()),
+        });
     }
 
     pub(crate) fn emit_open_link(&self, url: &str) {
@@ -1348,6 +1373,7 @@ fn render_visible_component(
                                 design_recipe: env_n.design_recipe,
                                 card_class: env_n.card_class,
                                 card_style: env_n.card_style,
+                                actions_enabled: env_n.actions_enabled,
                                 schema: schema_n.as_ref(),
                                 render_child: &render_child_fn,
                                 render_child_list: &render_child_list_fn,
@@ -1579,7 +1605,7 @@ fn build_node_ctx(
 ///
 /// Renders committed `surface` snapshots natively in Rust using `gen-ui-core` for expressions,
 /// `@path` bindings, `visibleWhen`, and external `ReaderStateStore` persistence, emitting only
-/// `onAction`, `onRetry`, `onDiagnostic`, and `onOpenLink` events.
+/// `onAction`, `onRetry`, `onDiagnostic`, `onOpenLink`, and `onDismiss` events.
 #[component]
 pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> impl IntoElement {
     let fallback_store = Rc::new(ReaderStateHandle::new());
@@ -1597,6 +1623,9 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
     });
     let emit_open_link: Rc<dyn Fn(SurfaceOpenLinkEvent)> = Rc::new(move |ev| {
         cx.emit(GenUiSurfaceEvent::OpenLink(ev));
+    });
+    let emit_dismiss: Rc<dyn Fn(SurfaceDismissEvent)> = Rc::new(move |ev| {
+        cx.emit(GenUiSurfaceEvent::Dismiss(ev));
     });
 
     // Subscribe to the active external `ReaderStateStore` handle (re-subscribes if handle ID changes).
@@ -1714,6 +1743,7 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             reader_tick,
             component_errors: signal_with(BTreeMap::new(), SignalEquals::Never),
             projection: props.projection,
+            actions_enabled: props.actions_enabled,
             strings,
             design_recipe: props.design_recipe,
             card_class: props.card_class,
@@ -1725,6 +1755,7 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             emit_retry: Rc::clone(&emit_retry),
             emit_diagnostic: Rc::clone(&emit_diagnostic),
             emit_open_link: Rc::clone(&emit_open_link),
+            emit_dismiss: Rc::clone(&emit_dismiss),
             reported_unknowns: Rc::new(RefCell::new(BTreeSet::new())),
             reported_cycles: Rc::new(RefCell::new(BTreeSet::new())),
             reported_component_errors: Rc::new(RefCell::new(BTreeSet::new())),

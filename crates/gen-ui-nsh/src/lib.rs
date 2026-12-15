@@ -46,6 +46,6 @@ pub use surface::{
 pub use types::{
     AcceptedAction, BlockStatusInfo, ComponentFallbackProps, DesignRecipe, DiagnosticKind,
     LeafAccessibility, LeafRenderProps, StandardStatusStrings, StandardStrings, SurfaceActionEvent,
-    SurfaceDiagnosticEvent, SurfaceOpenLinkEvent, SurfaceProjection, SurfaceRetryEvent,
-    UpgradeRequiredInfo,
+    SurfaceDiagnosticEvent, SurfaceDismissEvent, SurfaceOpenLinkEvent, SurfaceProjection,
+    SurfaceRetryEvent, UpgradeRequiredInfo,
 };

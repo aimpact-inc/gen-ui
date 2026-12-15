@@ -15,6 +15,7 @@ import {
   type StandardStringsInput,
   type SurfaceActionEvent,
   type SurfaceDiagnosticEvent,
+  type SurfaceDismissEvent,
   type SurfaceOpenLinkEvent,
   type SurfaceRetryEvent,
   type UpgradeRequiredInfo,
@@ -27,6 +28,11 @@ export interface GenUiSurfaceProps {
   readonly surface?: CreateSurfaceMessage | Readonly<Record<string, unknown>> | null;
   /** Independent item projection (`rev` + `acceptedActions`). */
   readonly projection?: ItemProjection | null;
+  /**
+   * When `false`, actions are refused and the `Form` submit and `Confirm` confirm buttons are
+   * disabled. Inputs and `Confirm` cancel stay enabled; drafts survive the toggle. Default `true`.
+   */
+  readonly actionsEnabled?: boolean;
   /** External `ReaderStateStore` instance (survives unmount/remount across `List` virtualization). */
   readonly readerState?: ReaderStateStore | null;
   /** Raw opaque store ID override (used when caller already holds `store.id()`). */
@@ -65,6 +71,8 @@ export interface GenUiSurfaceProps {
   readonly onDiagnostic?: (event: SurfaceDiagnosticEvent) => void;
   /** Pure output event: external link activation (host enforces its URL allow-list). */
   readonly onOpenLink?: (event: SurfaceOpenLinkEvent) => void;
+  /** Pure output event: the reader cancelled a `Confirm` (nothing is sent as an action). */
+  readonly onDismiss?: (event: SurfaceDismissEvent) => void;
 }
 
 /**
@@ -92,6 +100,7 @@ export function GenUiSurface(props: GenUiSurfaceProps): JSX.Element {
             }
           : undefined
       }
+      actionsEnabled={props.actionsEnabled ?? true}
       readerStateId={readerStateId()}
       catalogRegistryId={catalogRegistryId()}
       profile={props.profile ?? true}
@@ -111,6 +120,7 @@ export function GenUiSurface(props: GenUiSurfaceProps): JSX.Element {
         props.onDiagnostic ? (ev) => props.onDiagnostic?.(ev.value as SurfaceDiagnosticEvent) : undefined
       }
       onOpenLink={props.onOpenLink ? (ev) => props.onOpenLink?.(ev.value) : undefined}
+      onDismiss={props.onDismiss ? (ev) => props.onDismiss?.(ev.value) : undefined}
     />
   );
 }
