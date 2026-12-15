@@ -19,9 +19,7 @@ use gen_ui_core::{
 use nsh_core::{JsonValue, element::Style, prelude::*};
 use serde_json::Value;
 
-use crate::types::{
-    DesignRecipe, LeafAccessibility, StandardStrings, SurfaceDiagnosticEvent,
-};
+use crate::types::{DesignRecipe, LeafAccessibility, StandardStrings, SurfaceDiagnosticEvent};
 
 /// Canonical catalog ID of the `gen-ui` standard catalog.
 pub const STANDARD_CATALOG_ID: &str = "aimpact-inc/gen-ui/standard/v1";
@@ -91,7 +89,8 @@ pub struct NativeRenderContext<'a> {
 }
 
 /// Native Rust component renderer closure (zero JS).
-pub type NativeComponentRenderer = Arc<dyn Fn(&NativeRenderContext<'_>) -> AnyElement + Send + Sync>;
+pub type NativeComponentRenderer =
+    Arc<dyn Fn(&NativeRenderContext<'_>) -> AnyElement + Send + Sync>;
 
 /// How a registered catalog component is rendered.
 #[derive(Clone)]
@@ -525,8 +524,8 @@ mod tests {
 
     #[test]
     fn embedded_standard_catalog_matches_repo_truth() {
-        let repo_catalog = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../catalogs/standard/catalog.json");
+        let repo_catalog =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalogs/standard/catalog.json");
         if repo_catalog.exists() {
             let truth = std::fs::read_to_string(&repo_catalog).expect("read repo catalog.json");
             assert_eq!(
@@ -534,7 +533,10 @@ mod tests {
                 "crates/gen-ui-nsh/assets/standard.catalog.json drifted from catalogs/standard/catalog.json"
             );
         }
-        assert_eq!(standard_catalog_definition().catalog_id, STANDARD_CATALOG_ID);
+        assert_eq!(
+            standard_catalog_definition().catalog_id,
+            STANDARD_CATALOG_ID
+        );
         assert_eq!(standard_catalog_definition().components.len(), 24);
     }
 
@@ -594,7 +596,9 @@ mod tests {
         for unknown in ["a2ui_default", "excelrs", "unknown_profile"] {
             let err = reg
                 .set_policy_profile(SharedString::from(unknown))
-                .expect_err(&format!("non-canonical profile '{unknown}' must fail closed"));
+                .expect_err(&format!(
+                    "non-canonical profile '{unknown}' must fail closed"
+                ));
             assert!(err.contains("Unknown AdmissionPolicy profile"));
         }
     }

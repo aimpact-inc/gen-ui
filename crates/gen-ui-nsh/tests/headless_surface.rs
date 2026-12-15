@@ -266,9 +266,8 @@ fn rust_only_renders_all_standard_and_dg2_components() {
     let mut app = start_with_context::<FullCatalogApp, _>(harness.clone());
 
     app.wait_for("text:List item").expect("surface rendered");
-    let has_text = |app: &Headless, needle: &str| {
-        app.screen().texts().iter().any(|t| t.contains(needle))
-    };
+    let has_text =
+        |app: &Headless, needle: &str| app.screen().texts().iter().any(|t| t.contains(needle));
     assert!(app.shows("Data as of 2026-12-14"));
     assert!(app.shows("Inside the card"));
     assert!(has_text(&app, "Annual revenue rose 12%."));
@@ -287,8 +286,10 @@ fn rust_only_renders_all_standard_and_dg2_components() {
     assert!(!has_text(&app, "Annual revenue rose 12%."));
 
     // Tabs switch and persist to external ReaderStateHandle.
-    app.press("id:a2ui-cat-tabs-tab-1").expect("press second tab");
-    app.wait_for("text:Second tab body").expect("second tab shown");
+    app.press("id:a2ui-cat-tabs-tab-1")
+        .expect("press second tab");
+    app.wait_for("text:Second tab body")
+        .expect("second tab shown");
     assert_eq!(harness.store.get("bot1", "cat", "tabs"), Some(json!(1)));
 
     // Link emits on_open_link instead of calling open_url directly.
@@ -331,7 +332,11 @@ fn rust_only_renders_all_standard_and_dg2_components() {
     // Host acceptance locks ONLY `form`'s inputs, leaving `mode_form`'s submit button enabled.
     app.press("id:accept-feedback").expect("accept feedback");
     assert!(!app.screen().enabled("id:a2ui-cat-form-submit").unwrap());
-    assert!(app.screen().enabled("id:a2ui-cat-mode_form-submit").unwrap());
+    assert!(
+        app.screen()
+            .enabled("id:a2ui-cat-mode_form-submit")
+            .unwrap()
+    );
 
     // A `functionCall` action is not executed, and says so instead of failing silently.
     app.press("id:a2ui-cat-fn_confirm-confirm")
@@ -437,7 +442,13 @@ impl Component for LifecycleApp {
                         .bot_id(SharedString::new_static("bot"))
                         .item_key(SharedString::new_static("item1"))
                         .reader_state_id(Some(sid))
-                        .surface(move || Some(if rev.get() == 1 { s1.clone() } else { s2.clone() }))
+                        .surface(move || {
+                            Some(if rev.get() == 1 {
+                                s1.clone()
+                            } else {
+                                s2.clone()
+                            })
+                        })
                         .projection(move || {
                             Some(SurfaceProjection {
                                 rev: rev.get(),
@@ -457,8 +468,7 @@ fn external_reader_state_survives_unmount_remount_and_revalidates_across_rev() {
     app.wait_for("text:Panel Zero").expect("mounted rev 1");
     app.press("id:a2ui-item1-flt-option-quarterly")
         .expect("select quarterly");
-    app.press("id:a2ui-item1-tabs-tab-1")
-        .expect("select tab 1");
+    app.press("id:a2ui-item1-tabs-tab-1").expect("select tab 1");
     app.clear("id:a2ui-item1-note-input").expect("clear input");
     app.type_text("id:a2ui-item1-note-input", "edited-in-r1")
         .expect("type draft");
@@ -815,7 +825,9 @@ impl Component for ReactiveStyleApp {
                     })
                     .design_recipe(move || {
                         use_alt_style.get().then(|| DesignRecipe {
-                            button_secondary_class: Some(SharedString::new_static("bg-destructive")),
+                            button_secondary_class: Some(SharedString::new_static(
+                                "bg-destructive",
+                            )),
                             button_primary_class: Some(SharedString::new_static("bg-primary")),
                             radius: Some(10.0),
                             ..DesignRecipe::default()
@@ -935,4 +947,3 @@ fn reactive_style_updates_preserve_focus_without_remount_and_primitives_work() {
         Some("abc")
     );
 }
-

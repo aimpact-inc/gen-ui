@@ -13,14 +13,20 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gen_ui_core::binding::{DataBinding, SubmitLockTable, SubmitOutcome, read_binding, write_binding};
+use gen_ui_core::binding::{
+    DataBinding, SubmitLockTable, SubmitOutcome, read_binding, write_binding,
+};
 use gen_ui_core::data_model::DataModel;
 use gen_ui_core::expressions::{EvalContext, evaluate_dynamic_value};
 use gen_ui_core::pointer::{path_matches_prefix, resolve_data_path};
 use gen_ui_core::policy::AdmissionPolicy;
 use gen_ui_core::protocol::{A2uiMessage, CreateSurfacePayload, parse_message};
 use gen_ui_core::visibility::{is_visible, selection_of, validate_visible_when};
-use nsh_core::{JsonValue, element::{Renderer, Style}, prelude::*};
+use nsh_core::{
+    JsonValue,
+    element::{Renderer, Style},
+    prelude::*,
+};
 use serde_json::{Map, Value};
 
 use crate::reader_state::{
@@ -30,9 +36,7 @@ use crate::registry::{
     ComponentImplKind, NativeRenderContext, RustCatalogRegistry, STANDARD_CATALOG_ID,
     snapshot_registry,
 };
-use crate::standard_catalog::{
-    render_standard_component, upgrade_notice_view, wrap_block_status,
-};
+use crate::standard_catalog::{render_standard_component, upgrade_notice_view, wrap_block_status};
 use crate::types::{
     BlockStatusInfo, ComponentFallbackProps, DesignRecipe, DiagnosticKind, LeafAccessibility,
     LeafRenderProps, StandardStrings, SurfaceActionEvent, SurfaceDiagnosticEvent,
@@ -85,8 +89,11 @@ impl GenUiBridge {
         value: JsonValue,
         _cx: &mut ModuleCx,
     ) {
-        let cb = SURFACE_BRIDGES
-            .with(|b| b.borrow().get(surface_handle_id.as_str()).map(|c| Rc::clone(&c.write_path)));
+        let cb = SURFACE_BRIDGES.with(|b| {
+            b.borrow()
+                .get(surface_handle_id.as_str())
+                .map(|c| Rc::clone(&c.write_path))
+        });
         if let Some(cb) = cb {
             let _ = cb(&path, value);
         }
@@ -120,8 +127,11 @@ impl GenUiBridge {
         component_id: SharedString,
         _cx: &mut ModuleCx,
     ) {
-        let cb = SURFACE_BRIDGES
-            .with(|b| b.borrow().get(surface_handle_id.as_str()).map(|c| Rc::clone(&c.retry_block)));
+        let cb = SURFACE_BRIDGES.with(|b| {
+            b.borrow()
+                .get(surface_handle_id.as_str())
+                .map(|c| Rc::clone(&c.retry_block))
+        });
         if let Some(cb) = cb {
             cb(&component_id);
         }
@@ -254,7 +264,9 @@ fn parse_surface_input(raw: &Value) -> Result<ParsedSurface, String> {
     } else if raw.get("surfaceId").is_some() {
         serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?
     } else {
-        return Err("Surface prop must be an A2UI v1.0 createSurface message or payload".to_owned());
+        return Err(
+            "Surface prop must be an A2UI v1.0 createSurface message or payload".to_owned(),
+        );
     };
 
     let components_vec = payload.components.unwrap_or_default();
@@ -367,8 +379,8 @@ impl SurfaceEnv {
         let mut write_result: Result<String, String> = Ok(String::new());
         let mut updated_ui: Option<Value> = None;
 
-        self.data_model.update(|model| {
-            match write_binding(model, &binding, "/", value, policy) {
+        self.data_model.update(
+            |model| match write_binding(model, &binding, "/", value, policy) {
                 Ok(written_path) => {
                     if path_matches_prefix(&written_path, "/ui")
                         && let Ok(Some(ui_val)) = model.get("/ui")
@@ -380,8 +392,8 @@ impl SurfaceEnv {
                 Err(err) => {
                     write_result = Err(err.message);
                 }
-            }
-        });
+            },
+        );
 
         match write_result {
             Ok(_) => {
@@ -461,7 +473,9 @@ impl SurfaceEnv {
     fn read_reader_value(&self, component_id: &str) -> Option<Value> {
         let store = lookup_store(&self.store_id)?;
         let guard = store.lock().ok()?;
-        guard.get(&self.bot_id, &self.item_key, component_id).cloned()
+        guard
+            .get(&self.bot_id, &self.item_key, component_id)
+            .cloned()
     }
 
     fn write_reader_value(&self, component_id: &str, value: Value) {
@@ -648,14 +662,20 @@ impl NodeRenderCtx {
     }
 
     pub(crate) fn read_binding_reactive(&self, binding: &DataBinding) -> Option<Value> {
-        self.env
-            .data_model
-            .with(|m| read_binding(m, binding, &self.data_path).ok().flatten().cloned())
+        self.env.data_model.with(|m| {
+            read_binding(m, binding, &self.data_path)
+                .ok()
+                .flatten()
+                .cloned()
+        })
     }
 
     pub(crate) fn read_binding_untracked(&self, binding: &DataBinding) -> Option<Value> {
         self.env.data_model.with_untracked(|m| {
-            read_binding(m, binding, &self.data_path).ok().flatten().cloned()
+            read_binding(m, binding, &self.data_path)
+                .ok()
+                .flatten()
+                .cloned()
         })
     }
 
@@ -969,7 +989,10 @@ fn render_node(
     let Some(raw) = env.surface.components_by_id.get(component_id).cloned() else {
         return view().into_element();
     };
-    let Some(component_type) = raw.get("component").and_then(Value::as_str).map(str::to_owned)
+    let Some(component_type) = raw
+        .get("component")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
     else {
         return view().into_element();
     };
@@ -1258,7 +1281,8 @@ fn render_visible_component(
                                         idx.map(TemplateIndex::Static),
                                     )
                                 };
-                            let render_child_list_fn = |val: &Value| node_ctx.render_child_list(val);
+                            let render_child_list_fn =
+                                |val: &Value| node_ctx.render_child_list(val);
                             let reader_val_fn = || node_ctx.read_reader_value();
                             let set_reader_val_fn = |v: Value| node_ctx.write_reader_value(v);
                             let write_bind_fn = |prop_name: &str, v: Value| {
@@ -1416,9 +1440,7 @@ fn render_visible_component(
     };
 
     // Re-render when explicit component error map changes for this component.
-    if env.render_fallback.is_some()
-        || !matches!(impl_kind, ComponentImplKind::BuiltinStandard)
-    {
+    if env.render_fallback.is_some() || !matches!(impl_kind, ComponentImplKind::BuiltinStandard) {
         let env_err_watch = Rc::clone(&env);
         let cid_watch = component_id.to_owned();
         let err_memo = computed(move || {
@@ -1557,12 +1579,7 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
 
     // Memoize `projection.rev` so updating `acceptedActions` at the same `rev` never remounts
     // the surface, while advancing `rev` triggers revalidation and drops stale `/ui` drafts.
-    let active_rev = computed(move || {
-        props
-            .projection
-            .get()
-            .map_or(1, |proj| proj.rev.max(1))
-    });
+    let active_rev = computed(move || props.projection.get().map_or(1, |proj| proj.rev.max(1)));
 
     let input_focus = Rc::new(RefCell::new(InputFocus::default()));
     let body = dynamic(move || {
@@ -1572,7 +1589,9 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
 
         if let Some(upg) = props.upgrade_required.get() {
             if let Some(ref custom_upg) = props.render_upgrade_required.get() {
-                return custom_upg.render(format!("upgrade:{item_key}"), upg).into_element();
+                return custom_upg
+                    .render(format!("upgrade:{item_key}"), upg)
+                    .into_element();
             }
             let detail = upg
                 .missing_catalog_id

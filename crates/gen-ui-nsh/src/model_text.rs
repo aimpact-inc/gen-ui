@@ -229,7 +229,10 @@ mod tests {
             &parsed.document.blocks[3],
             Block::List { ordered: true, start: 3, items, .. } if items.len() == 2
         ));
-        assert_eq!(project_plain_text(&parsed.document.blocks), parsed.plain_text);
+        assert_eq!(
+            project_plain_text(&parsed.document.blocks),
+            parsed.plain_text
+        );
         assert!(
             parsed
                 .plain_text
@@ -242,7 +245,10 @@ mod tests {
     #[test]
     fn text_format_of_is_strict_and_fails_closed() {
         assert_eq!(text_format_of(None, "text"), Ok(TextFormat::Plain));
-        assert_eq!(text_format_of(Some(&json!({})), "text"), Ok(TextFormat::Plain));
+        assert_eq!(
+            text_format_of(Some(&json!({})), "text"),
+            Ok(TextFormat::Plain)
+        );
 
         let valid = json!({
             "metadata": {
