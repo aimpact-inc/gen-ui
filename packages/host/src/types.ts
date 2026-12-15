@@ -222,12 +222,6 @@ export const STRICT_VALIDATION_CONFIG: Readonly<Required<ValidationConfig>> = Ob
 
 export const MAX_GLOBAL_DEPTH = 50;
 
-export const FORBIDDEN_DATA_PATH_SEGMENTS: ReadonlySet<string> = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-]);
-
 export interface DepthOrPathViolation {
   readonly code: "schema_invalid";
   readonly category: "RecursionError" | "ValidationError";
