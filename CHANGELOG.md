@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `gen-ui-nsh`: a `ChoicePicker` or `FilterBar` option, a `Form` submit and a `Confirm` button no
+  longer draw past a narrow surface when the model writes a long label. Each button is at most as
+  wide as its container, and the `Confirm` buttons wrap to a second line. Hosts no longer need a
+  `max-width` in `DesignRecipe` button styles for this.
+
 ### Removed
 
 - **Breaking (npm):** `@aimpact-inc/gen-ui-host` no longer exports `localDefName`,

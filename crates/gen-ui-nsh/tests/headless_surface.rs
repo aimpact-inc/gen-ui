@@ -1081,3 +1081,112 @@ fn reactive_style_updates_preserve_focus_without_remount_and_primitives_work() {
         Some("abc")
     );
 }
+
+// --- Test 5: Buttons with long model labels stay inside a narrow surface ---
+
+struct NarrowApp;
+
+impl Component for NarrowApp {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _cx: Scope<NoEvent>) -> impl IntoElement {
+        let long = "a very long label that the model wrote for this button and that cannot fit";
+        let surface = create_surface(
+            "narrow.r1",
+            json!([
+                { "id": "root", "component": "Column", "children": ["flt", "form", "confirm"] },
+                {
+                    "id": "flt",
+                    "component": "FilterBar",
+                    "filterId": "period",
+                    "label": "Period",
+                    "defaultValue": "long",
+                    "options": [{ "label": long, "value": "long" }]
+                },
+                {
+                    "id": "form",
+                    "component": "Form",
+                    "children": ["choice"],
+                    "submitLabel": long,
+                    "action": { "event": { "name": "pick", "context": { "pick": { "@path": "/ui/pick" } } } }
+                },
+                {
+                    "id": "choice",
+                    "component": "ChoicePicker",
+                    "label": "Pick",
+                    "options": [{ "label": long, "value": "long" }],
+                    "value": { "@path": "/ui/pick" }
+                },
+                {
+                    "id": "confirm",
+                    "component": "Confirm",
+                    "message": "Go?",
+                    "confirmLabel": long,
+                    "cancelLabel": long,
+                    "action": { "event": { "name": "go" } }
+                }
+            ]),
+            json!({ "ui": { "pick": "long" } }),
+        );
+        view().test_id("narrow-host").w(px(220.0)).child(
+            gen_ui_surface()
+                .bot_id(SharedString::new_static("bot"))
+                .item_key(SharedString::new_static("narrow"))
+                .surface(Some(surface))
+                .projection(Some(SurfaceProjection {
+                    rev: 1,
+                    accepted_actions: Vec::new(),
+                })),
+        )
+    }
+}
+
+#[test]
+fn buttons_with_long_model_labels_stay_inside_a_narrow_surface() {
+    let mut app = start_with_context::<NarrowApp, _>(());
+    app.wait_for("text:Go?").expect("narrow surface mounted");
+    let nodes = app.screen().layout_nodes();
+    let right_edge = |id: &str| {
+        let b = nodes
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("{id} rendered"))
+            .bounds;
+        b.origin.x.0 + b.size.width.0
+    };
+    let host = right_edge("narrow-host");
+    for id in [
+        "a2ui-narrow-flt-option-long",
+        "a2ui-narrow-choice-option-long",
+        "a2ui-narrow-form-submit",
+        "a2ui-narrow-confirm-confirm",
+        "a2ui-narrow-confirm-cancel",
+    ] {
+        assert!(right_edge(id) <= host + 0.5, "{id} drew past the surface");
+    }
+    // The label text inside each button wraps too: nothing under the host draws past it.
+    let host_id = nodes
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("narrow-host"))
+        .expect("host")
+        .id;
+    let under_host = |start: &nsh_testing::LayoutNode| {
+        let mut parent = start.parent;
+        while let Some(p) = nodes.iter().find(|p| p.id == parent) {
+            if p.id == host_id {
+                return true;
+            }
+            parent = p.parent;
+        }
+        false
+    };
+    for n in nodes.iter().filter(|n| under_host(n)) {
+        assert!(
+            n.bounds.origin.x.0 + n.bounds.size.width.0 <= host + 0.5,
+            "{:?} drew past the surface: {:?}",
+            n.test_id,
+            n.bounds
+        );
+    }
+}
