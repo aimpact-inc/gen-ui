@@ -792,6 +792,10 @@ fn native_rust_domain_catalog_fallback_block_retry_and_unknown_component() {
                 && d.component_id.as_deref() == Some("mystery")
                 && d.component_type.as_deref() == Some("NoSuchWidget")
         }));
+        assert!(diags.iter().any(|d| {
+            d.code.as_deref() == Some("COMPONENT_ERROR")
+                && d.component_id.as_deref() == Some("broken_viz")
+        }));
     }
 }
 
