@@ -2,6 +2,7 @@
 //! Pure-Rust headless NSH 0.9 integration tests for `gen-ui-nsh` (Zero QuickJS).
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use gen_ui_nsh::{
@@ -534,6 +535,7 @@ struct DomainHarness {
     actions: Arc<Mutex<Vec<SurfaceActionEvent>>>,
     retries: Arc<Mutex<Vec<SurfaceRetryEvent>>>,
     diagnostics: Arc<Mutex<Vec<SurfaceDiagnosticEvent>>>,
+    links: Arc<Mutex<Vec<SurfaceOpenLinkEvent>>>,
 }
 
 struct DomainApp;
@@ -551,7 +553,7 @@ impl Component for DomainApp {
         let surface = create_surface(
             "dom.r1",
             json!([
-                { "id": "root", "component": "Column", "children": ["ok_tile", "broken_viz", "failed_blk", "degraded_blk", "mystery"] },
+                { "id": "root", "component": "Column", "children": ["ok_tile", "broken_viz", "bad_snapshot", "src_link", "failed_blk", "degraded_blk", "mystery"] },
                 {
                     "id": "ok_tile",
                     "component": "KpiBanner",
@@ -560,6 +562,8 @@ impl Component for DomainApp {
                     "action": { "event": { "name": "ack_kpi", "context": {} } }
                 },
                 { "id": "broken_viz", "component": "BrokenViz", "@catalogId": "example.org/fin-rust/v1", "rows": { "@path": "/bindings/rows" } },
+                { "id": "bad_snapshot", "component": "BadSnapshot", "@catalogId": "example.org/fin-rust/v1" },
+                { "id": "src_link", "component": "SourceLink", "@catalogId": "example.org/fin-rust/v1", "url": "https://example.org/filing" },
                 { "id": "failed_blk", "component": "Text", "text": "Hidden when failed" },
                 { "id": "degraded_blk", "component": "Text", "text": "Partial data" },
                 { "id": "mystery", "component": "NoSuchWidget" }
@@ -574,6 +578,7 @@ impl Component for DomainApp {
         let actions_out = Arc::clone(&harness.actions);
         let retries_out = Arc::clone(&harness.retries);
         let diags_out = Arc::clone(&harness.diagnostics);
+        let links_out = Arc::clone(&harness.links);
 
         gen_ui_surface()
             .bot_id(SharedString::new_static("bot"))
@@ -609,6 +614,9 @@ impl Component for DomainApp {
             .on_diagnostic(move |ev: &SurfaceDiagnosticEvent| {
                 diags_out.lock().expect("diags").push(ev.clone());
             })
+            .on_open_link(move |ev: &SurfaceOpenLinkEvent| {
+                links_out.lock().expect("links").push(ev.clone());
+            })
     }
 }
 
@@ -635,10 +643,44 @@ fn native_rust_domain_catalog_fallback_block_retry_and_unknown_component() {
                     "rows": { "type": "array" }
                 },
                 "required": ["component"]
+            },
+            "BadSnapshot": {
+                "type": "object",
+                "properties": { "component": { "const": "BadSnapshot" } },
+                "required": ["component"]
+            },
+            "SourceLink": {
+                "type": "object",
+                "properties": {
+                    "component": { "const": "SourceLink" },
+                    "url": { "type": "string" }
+                },
+                "required": ["component", "url"]
             }
         }
     });
     let mut renderers: BTreeMap<String, NativeComponentRenderer> = BTreeMap::new();
+    renderers.insert(
+        "BadSnapshot".to_owned(),
+        Arc::new(|_ctx| Err("snapshot did not decode".to_owned())),
+    );
+    renderers.insert(
+        "SourceLink".to_owned(),
+        Arc::new(|ctx| {
+            let url = ctx
+                .props
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let open_link = Rc::clone(&ctx.open_link);
+            Ok(button()
+                .test_id(&format!("{}-open", ctx.test_id))
+                .on_press(move || open_link(&url))
+                .child(text("Open filing"))
+                .into_element())
+        }),
+    );
     renderers.insert(
         "KpiBanner".to_owned(),
         Arc::new(|ctx| {
@@ -649,10 +691,10 @@ fn native_rust_domain_catalog_fallback_block_retry_and_unknown_component() {
                 .unwrap_or("");
             // Attempt to dispatch an action for a component already accepted in `projection.accepted_actions`.
             (ctx.dispatch_action)("action");
-            view()
+            Ok(view()
                 .test_id(ctx.test_id)
                 .child(text(SharedString::from(format!("NATIVE: {headline}"))))
-                .into_element()
+                .into_element())
         }),
     );
     renderers.insert(
@@ -670,6 +712,7 @@ fn native_rust_domain_catalog_fallback_block_retry_and_unknown_component() {
         actions: Arc::new(Mutex::new(Vec::new())),
         retries: Arc::new(Mutex::new(Vec::new())),
         diagnostics: Arc::new(Mutex::new(Vec::new())),
+        links: Arc::new(Mutex::new(Vec::new())),
     };
     let mut app = start_with_context::<DomainApp, _>(harness.clone());
 
@@ -685,6 +728,46 @@ fn native_rust_domain_catalog_fallback_block_retry_and_unknown_component() {
     app.wait_for("id:dataview-fallback-broken_viz")
         .expect("fallback rendered");
     assert!(app.shows("DataView fallback (2 rows): simulated visualization renderer failure"));
+
+    // A native renderer's `Err` draws the fallback slot for its own block only, once diagnosed.
+    app.wait_for("id:dataview-fallback-bad_snapshot")
+        .expect("native error fallback rendered");
+    assert!(app.shows("DataView fallback (0 rows): snapshot did not decode"));
+    assert!(app.shows("NATIVE: FY26 ARR $42M"));
+    assert!(app.shows("Open filing"));
+    for sibling in ["ok_tile", "src_link"] {
+        assert!(
+            !app.screen()
+                .matches(&format!("id:dataview-fallback-{sibling}"))
+                .unwrap()
+        );
+    }
+    {
+        let diags = harness.diagnostics.lock().expect("diags");
+        let reported: Vec<_> = diags
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("COMPONENT_ERROR"))
+            .filter(|d| d.component_id.as_deref() == Some("bad_snapshot"))
+            .collect();
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].kind, DiagnosticKind::A2uiError);
+        assert_eq!(reported[0].component_type.as_deref(), Some("BadSnapshot"));
+        assert_eq!(
+            reported[0].message.as_deref(),
+            Some("snapshot did not decode")
+        );
+    }
+
+    // A press handler holding a clone of `ctx.open_link` reaches the surface's `on_open_link`.
+    app.press("id:a2ui-dom-src_link-open")
+        .expect("press native link");
+    assert!(app.screen().opened_urls().is_empty());
+    {
+        let links = harness.links.lock().expect("links");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].component_id.as_str(), "src_link");
+        assert_eq!(links[0].url.as_str(), "https://example.org/filing");
+    }
 
     // Failed block shows failed chrome + retry button; degraded block shows content + degraded notice.
     assert!(app.shows("⚠ This block could not be loaded"));
@@ -863,17 +946,17 @@ fn reactive_style_updates_preserve_focus_without_remount_and_primitives_work() {
         "MountProbe".to_owned(),
         Arc::new(move |ctx| {
             *mounts_cb.lock().expect("mounts") += 1;
-            view()
+            Ok(view()
                 .test_id(ctx.test_id)
                 .child(text("Probe mounted"))
-                .into_element()
+                .into_element())
         }),
     );
     renderers.insert(
         "RecipeProbe".to_owned(),
         Arc::new(|ctx| {
             let radius = ctx.design_recipe.get().and_then(|r| r.radius);
-            text(SharedString::from(format!("recipe radius {radius:?}"))).into_element()
+            Ok(text(SharedString::from(format!("recipe radius {radius:?}"))).into_element())
         }),
     );
     registry

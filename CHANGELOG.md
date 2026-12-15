@@ -5,6 +5,25 @@ All notable changes to `gen-ui` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking: `gen-ui-nsh` native renderers return `Result<AnyElement, String>`.** An `Err`
+  draws the surface's component fallback (`render_fallback`, or the default failed line) for
+  that component alone, with the same `ComponentFallbackProps` a TSX leaf gets from
+  `ctx.reportError`. A later render that returns `Ok` replaces the fallback. Wrap existing
+  renderers' return value in `Ok(...)`.
+- **Breaking: `NativeRenderContext::dispatch_action`, `open_link` and `emit_diagnostic` are
+  `Rc<dyn Fn ...>`.** Clone one into a press handler to dispatch an action, reach the surface's
+  `on_open_link`, or emit a diagnostic after render. Call sites stay `(ctx.open_link)(url)`.
+
+### Added
+
+- A component fallback emits one `a2ui_error` diagnostic with code `COMPONENT_ERROR`, the
+  component's id and type, and the error message, for a native `Err`, a TSX
+  `ctx.reportError`, and a render panic alike.
+
 ## [0.4.0] - 2026-12-15
 
 `gen-ui-host` now admits catalogs and messages through `gen-ui-core`, so the Host and the

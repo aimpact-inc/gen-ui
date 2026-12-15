@@ -321,6 +321,9 @@ struct SurfaceEnv {
     emit_open_link: Rc<dyn Fn(SurfaceOpenLinkEvent)>,
     reported_unknowns: Rc<RefCell<BTreeSet<String>>>,
     reported_cycles: Rc<RefCell<BTreeSet<String>>>,
+    /// `component_id|error` pairs already sent as `COMPONENT_ERROR`; a fallback re-renders with
+    /// its reactive scope.
+    reported_component_errors: Rc<RefCell<BTreeSet<String>>>,
     input_focus: Rc<RefCell<InputFocus>>,
     /// Identifies this build of the component tree in `InputFocus::focused`.
     build_id: u64,
@@ -511,6 +514,23 @@ impl SurfaceEnv {
                 message: Some(SharedString::from(format!(
                     "Unknown component type '{component_type}' for component '{component_id}'"
                 ))),
+                path: None,
+                prop: None,
+                offset: None,
+                component_type: Some(SharedString::from(component_type.to_owned())),
+            });
+        }
+    }
+
+    fn emit_component_error_once(&self, component_id: &str, component_type: &str, error: &str) {
+        let key = format!("{component_id}|{error}");
+        if self.reported_component_errors.borrow_mut().insert(key) {
+            (self.emit_diagnostic)(SurfaceDiagnosticEvent {
+                kind: DiagnosticKind::A2uiError,
+                surface_id: Some(SharedString::from(self.surface_id.clone())),
+                component_id: Some(SharedString::from(component_id.to_owned())),
+                code: Some(SharedString::new_static("COMPONENT_ERROR")),
+                message: Some(SharedString::from(error.to_owned())),
                 path: None,
                 prop: None,
                 offset: None,
@@ -1259,7 +1279,7 @@ fn render_visible_component(
                             let resolved_props =
                                 resolve_component_props(&raw_n, &model, &dp_n, idx);
                             let a11y = resolve_accessibility(&raw_n, &model, &dp_n, idx);
-                            let node_ctx = build_node_ctx(
+                            let node_ctx = Rc::new(build_node_ctx(
                                 Rc::clone(&env_n),
                                 &cid_n,
                                 &ctype_n,
@@ -1272,7 +1292,7 @@ fn render_visible_component(
                                 a11y.clone(),
                                 Rc::clone(&fl_n),
                                 Rc::clone(&anc_n),
-                            );
+                            ));
                             let render_child_fn =
                                 |child_id: &str, path: &str, idx: Option<usize>| {
                                     node_ctx.render_child(
@@ -1293,10 +1313,22 @@ fn render_visible_component(
                                     })
                                     .is_some_and(|b| node_ctx.write_binding_value(&b, v))
                             };
-                            let dispatch_fn =
-                                |action_prop: &str| node_ctx.dispatch_component_action(action_prop);
-                            let open_link_fn = |url: &str| node_ctx.emit_open_link(url);
-                            let diag_fn = |d: SurfaceDiagnosticEvent| node_ctx.emit_diagnostic(d);
+                            let dispatch_fn: Rc<dyn Fn(&str)> = {
+                                let node_ctx = Rc::clone(&node_ctx);
+                                Rc::new(move |action_prop: &str| {
+                                    node_ctx.dispatch_component_action(action_prop);
+                                })
+                            };
+                            let open_link_fn: Rc<dyn Fn(&str)> = {
+                                let node_ctx = Rc::clone(&node_ctx);
+                                Rc::new(move |url: &str| node_ctx.emit_open_link(url))
+                            };
+                            let diag_fn: Rc<dyn Fn(SurfaceDiagnosticEvent)> = {
+                                let node_ctx = Rc::clone(&node_ctx);
+                                Rc::new(move |d: SurfaceDiagnosticEvent| {
+                                    node_ctx.emit_diagnostic(d)
+                                })
+                            };
                             let accepted_fn = || node_ctx.is_component_locked(&cid_n);
 
                             let native_cx = NativeRenderContext {
@@ -1322,12 +1354,25 @@ fn render_visible_component(
                                 reader_value: &reader_val_fn,
                                 set_reader_value: &set_reader_val_fn,
                                 write_binding_prop: &write_bind_fn,
-                                dispatch_action: &dispatch_fn,
-                                open_link: &open_link_fn,
-                                emit_diagnostic: &diag_fn,
+                                dispatch_action: dispatch_fn,
+                                open_link: open_link_fn,
+                                emit_diagnostic: diag_fn,
                                 is_accepted: &accepted_fn,
                             };
-                            renderer_fn(&native_cx)
+                            let rendered = renderer_fn(&native_cx);
+                            drop(native_cx);
+                            match rendered {
+                                Ok(el) => el,
+                                Err(message) => render_component_fallback(
+                                    &env_n,
+                                    &cat_n,
+                                    &ctype_n,
+                                    &cid_n,
+                                    &tid_n,
+                                    &message,
+                                    resolved_props,
+                                ),
+                            }
                         };
                         // Always its own reactive scope: a static component still re-renders when its
                         // renderer reads a live style prop, and one that reads none never does.
@@ -1466,6 +1511,7 @@ fn render_component_fallback(
     error: &str,
     props: Value,
 ) -> AnyElement {
+    env.emit_component_error_once(component_id, component_type, error);
     if let Some(ref fallback) = env.render_fallback {
         let payload = ComponentFallbackProps {
             catalog_id: SharedString::from(catalog_id.to_owned()),
@@ -1681,6 +1727,7 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             emit_open_link: Rc::clone(&emit_open_link),
             reported_unknowns: Rc::new(RefCell::new(BTreeSet::new())),
             reported_cycles: Rc::new(RefCell::new(BTreeSet::new())),
+            reported_component_errors: Rc::new(RefCell::new(BTreeSet::new())),
             input_focus: Rc::clone(&input_focus),
             build_id: input_focus.borrow_mut().begin_build(),
         });

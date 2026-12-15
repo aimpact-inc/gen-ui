@@ -9,6 +9,7 @@
 //!   `AnyElement` with zero JS overhead.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -79,18 +80,25 @@ pub struct NativeRenderContext<'a> {
     /// Write a two-way bound prop (`@path`) into the surface Data Model and `/ui` draft.
     pub write_binding_prop: &'a dyn Fn(&str, Value) -> bool,
     /// Dispatch a component action (`action` prop name or explicit event name + context).
-    pub dispatch_action: &'a dyn Fn(&str),
-    /// Open an external link via host `onOpenLink` event.
-    pub open_link: &'a dyn Fn(&str),
-    /// Emit a diagnostic event (`onDiagnostic`).
-    pub emit_diagnostic: &'a dyn Fn(SurfaceDiagnosticEvent),
+    /// Owned, so a clone can move into a press handler.
+    pub dispatch_action: Rc<dyn Fn(&str)>,
+    /// Open an external link via host `onOpenLink` event. Owned, so a clone can move into a
+    /// press handler.
+    pub open_link: Rc<dyn Fn(&str)>,
+    /// Emit a diagnostic event (`onDiagnostic`). Owned, so a clone can move into a press handler.
+    pub emit_diagnostic: Rc<dyn Fn(SurfaceDiagnosticEvent)>,
     /// Whether this component has already been accepted by the Host (in `projection.acceptedActions`).
     pub is_accepted: &'a dyn Fn() -> bool,
 }
 
 /// Native Rust component renderer closure (zero JS).
+///
+/// `Err(message)` draws the surface's component fallback (`render_fallback`, or the default
+/// failed line) in place of this component alone, with the same `ComponentFallbackProps` and
+/// `COMPONENT_ERROR` diagnostic as a TSX leaf's `ctx.reportError`. The next render that returns
+/// `Ok` replaces the fallback.
 pub type NativeComponentRenderer =
-    Arc<dyn Fn(&NativeRenderContext<'_>) -> AnyElement + Send + Sync>;
+    Arc<dyn Fn(&NativeRenderContext<'_>) -> Result<AnyElement, String> + Send + Sync>;
 
 /// How a registered catalog component is rendered.
 #[derive(Clone)]
