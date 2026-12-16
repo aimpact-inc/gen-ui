@@ -7,12 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-17
+
+Upgrades the native Rust NSH renderer (`gen-ui-nsh`) and hybrid NSH package (`nsh-gen-ui`) from
+NSH 0.9 to NSH 0.10.0 (`nsh >= 0.10`, single `nsh-core` per build). All publishable workspace
+crates (`gen-ui-core`, `gen-ui-host`, `gen-ui-nsh`, `nsh-gen-ui`), `nsh.json`, and
+`packages/nsh/package.json` move to `0.6.0` together.
+
+### Changed
+
+- **Breaking (Rust / NSH):** `gen-ui-nsh` and `nsh-gen-ui` now require `nsh-core = "0.10"`,
+  `nsh-base = { version = "0.10", default-features = false }`, and `nsh >= 0.10` (`nsh.json`).
+  - Adapted `ValueText` / `value_text_view` `AccessibilityValue` construction for NSH 0.10.0's
+    added `text_selection` / `text_selection_rects` fields via `..Default::default()`.
+  - Updated S0 NSH inline citation assertion for NSH 0.10.0 `TextView`'s `__render_inline`
+    custom inline span rendering (`"Annual revenue rose 12%.[1]"`).
+  - Pinned CI NSH CLI workflows to `v0.10.0` (`138a434`).
+
 ### Removed
 
 - **Breaking (npm):** `@aimpact-inc/gen-ui-host` no longer exports `localDefName`,
   `isStrictJsonPointer`, `isRelaxedDataPath`, `findForbiddenDataPathSegment` and
   `FORBIDDEN_DATA_PATH_SEGMENTS`. Nothing in the package called them, and `gen-ui-core`
-  owns these path rules (#66).
+  owns these path rules (#66, #80).
 
 ## [0.5.1] - 2026-12-15
 

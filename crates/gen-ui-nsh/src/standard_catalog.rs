@@ -182,10 +182,8 @@ pub fn value_text_view(
         .min_w(px(16.0))
         .label(SharedString::from(label.to_owned()))
         .accessibility_value(Some(AccessibilityValue {
-            min: None,
-            max: None,
-            now: None,
             text: Some(a11y_text),
+            ..Default::default()
         }));
     if let Some(tid) = test_id.filter(|s| !s.is_empty()) {
         slot = slot.test_id(tid);
@@ -1663,10 +1661,8 @@ pub fn ValueText(props: ValueTextProps, _cx: Scope<NoEvent>) -> impl IntoElement
                 None => std::sync::Arc::from(no_value.get().as_str()),
             };
             Some(AccessibilityValue {
-                min: None,
-                max: None,
-                now: None,
                 text: Some(a11y_text),
+                ..Default::default()
             })
         })
         .child(when(
