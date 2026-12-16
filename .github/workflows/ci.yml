@@ -594,9 +594,18 @@ jobs:
             echo "nsh check fails without exports[\"$entry\"]"
           done
           # App.tsx imports these three as values, so nsh build must fail too.
+          # NSH 0.10.0 runs tsc inside `nsh build` and logs `warn type errors above ...`
+          # for the removed export before the bundler fails, so reject only other warnings.
           for entry in nsh-gen-ui nsh-gen-ui/standard nsh-gen-ui/select; do
             jq --arg e "$entry" 'del(.exports[$e])' "$full" > ../../nsh.json
-            nsh_run "$log" build && fail "nsh build passed without exports[\"$entry\"]"
+            status=0
+            nsh build 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee "$log" || status=$?
+            if [ "$status" -eq 0 ]; then
+              fail "nsh build passed without exports[\"$entry\"]"
+            fi
+            if grep -E '^warn' "$log" | grep -vF 'warn type errors above'; then
+              fail "nsh build without exports[\"$entry\"] printed unexpected warnings"
+            fi
             grep -qF "Package subpath is not defined by exports" "$log" || fail "nsh build without exports[\"$entry\"] failed for another reason"
             grep -qF "\"$entry\"" "$log" || fail "nsh build without exports[\"$entry\"] did not name it"
             echo "nsh build fails without exports[\"$entry\"]"
