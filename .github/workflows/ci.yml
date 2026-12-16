@@ -138,12 +138,12 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
       - name: Install Python conformance verifier dependencies
         run: python3 -m pip install --quiet pyyaml jsonschema
-      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+      - name: Install pinned NSH CLI v0.10.0 (138a434)
         run: |
-          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          NSH_DIR="$RUNNER_TEMP/nsh-0.10.0"
           mkdir -p "$NSH_DIR"
-          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
-          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.10.0/nsh-linux-x86_64.tar.gz"
+          echo "e3cf02629ba3efc781f76a60a29b7a85d89c5fba700dc868f346136f987e7f01  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
           tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
           NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
           test -x "$NSH_BIN"
@@ -157,8 +157,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             conformance/target
-          key: nsh-conformance-linux-v0.9.0-${{ hashFiles('conformance/rust/Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'conformance/nsh.json') }}
-          restore-keys: nsh-conformance-linux-v0.9.0-
+          key: nsh-conformance-linux-v0.10.0-${{ hashFiles('conformance/rust/Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'conformance/nsh.json') }}
+          restore-keys: nsh-conformance-linux-v0.10.0-
       - name: Install dependencies
         run: bun install
       - name: Run cargo clippy on conformance/rust
@@ -226,12 +226,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux libclang for NSH QuickJS test runner
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
-      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+      - name: Install pinned NSH CLI v0.10.0 (138a434)
         run: |
-          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          NSH_DIR="$RUNNER_TEMP/nsh-0.10.0"
           mkdir -p "$NSH_DIR"
-          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
-          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.10.0/nsh-linux-x86_64.tar.gz"
+          echo "e3cf02629ba3efc781f76a60a29b7a85d89c5fba700dc868f346136f987e7f01  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
           tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
           NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
           test -x "$NSH_BIN"
@@ -245,8 +245,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             tests/renderer/target
-          key: nsh-linux-v0.9.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/s0/nsh/nsh.json', 'tests/renderer/nsh.json', 'tests/renderer/o2-app/nsh.json', 'package.json') }}
-          restore-keys: nsh-linux-v0.9.0-
+          key: nsh-linux-v0.10.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/s0/nsh/nsh.json', 'tests/renderer/nsh.json', 'tests/renderer/o2-app/nsh.json', 'package.json') }}
+          restore-keys: nsh-linux-v0.10.0-
       - name: Install dependencies
         run: bun install
       - name: Fetch pinned upstreams (a2ui@5086aa3, bazi@063e941)
@@ -312,12 +312,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux libclang for NSH QuickJS test runner
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
-      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+      - name: Install pinned NSH CLI v0.10.0 (138a434)
         run: |
-          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          NSH_DIR="$RUNNER_TEMP/nsh-0.10.0"
           mkdir -p "$NSH_DIR"
-          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
-          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.10.0/nsh-linux-x86_64.tar.gz"
+          echo "e3cf02629ba3efc781f76a60a29b7a85d89c5fba700dc868f346136f987e7f01  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
           tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
           NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
           test -x "$NSH_BIN"
@@ -331,8 +331,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             tests/catalogs/standard/nsh/target
-          key: nsh-standard-linux-v0.9.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/catalogs/standard/nsh/nsh.json', 'package.json') }}
-          restore-keys: nsh-standard-linux-v0.9.0-
+          key: nsh-standard-linux-v0.10.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/catalogs/standard/nsh/nsh.json', 'package.json') }}
+          restore-keys: nsh-standard-linux-v0.10.0-
       - name: Install dependencies
         run: bun install
       - name: Type check the standard catalog, test kit and test app with 0 nsh warnings (nsh check)
@@ -480,12 +480,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux libclang for NSH QuickJS test runner
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
-      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+      - name: Install pinned NSH CLI v0.10.0 (138a434)
         run: |
-          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          NSH_DIR="$RUNNER_TEMP/nsh-0.10.0"
           mkdir -p "$NSH_DIR"
-          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
-          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.10.0/nsh-linux-x86_64.tar.gz"
+          echo "e3cf02629ba3efc781f76a60a29b7a85d89c5fba700dc868f346136f987e7f01  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
           tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
           NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
           test -x "$NSH_BIN"
@@ -500,8 +500,8 @@ jobs:
             ~/.cargo/git/db
             target
             tests/consumer/target
-          key: nsh-consumer-linux-v0.9.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-host/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/consumer/nsh.json') }}
-          restore-keys: nsh-consumer-linux-v0.9.0-
+          key: nsh-consumer-linux-v0.10.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-host/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/consumer/nsh.json') }}
+          restore-keys: nsh-consumer-linux-v0.10.0-
       # No `bun install`: the consumer resolves nsh-gen-ui through nsh.json "dependencies" and "exports", and inside
       # this checkout also through the root package.json self-reference, which the negative check drops.
       - name: Require a checkout with no node_modules
@@ -614,12 +614,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux libclang for NSH QuickJS test runner
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
-      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+      - name: Install pinned NSH CLI v0.10.0 (138a434)
         run: |
-          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          NSH_DIR="$RUNNER_TEMP/nsh-0.10.0"
           mkdir -p "$NSH_DIR"
-          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
-          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.10.0/nsh-linux-x86_64.tar.gz"
+          echo "e3cf02629ba3efc781f76a60a29b7a85d89c5fba700dc868f346136f987e7f01  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
           tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
           NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
           test -x "$NSH_BIN"
@@ -774,7 +774,7 @@ jobs:
         run: node tests/p1-wasm-gate/run-wasm-gate.mjs
 
   rust-nsh-renderer-gate:
-    name: Rust NSH Renderer Gate (gen-ui-nsh, packages/nsh, nsh v0.9.0)
+    name: Rust NSH Renderer Gate (gen-ui-nsh, packages/nsh, nsh v0.10.0)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -788,12 +788,12 @@ jobs:
           components: clippy
       - name: Install Linux libclang for NSH QuickJS test runner
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev pkg-config
-      - name: Install pinned NSH CLI v0.9.0 (24aaed6)
+      - name: Install pinned NSH CLI v0.10.0 (138a434)
         run: |
-          NSH_DIR="$RUNNER_TEMP/nsh-0.9.0"
+          NSH_DIR="$RUNNER_TEMP/nsh-0.10.0"
           mkdir -p "$NSH_DIR"
-          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-linux-x86_64.tar.gz"
-          echo "d6fd87bed647299bafbe81da9b1f5d65a035e4c8af420a237c285cbd632cd200  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
+          curl -fsSLo "$NSH_DIR/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v0.10.0/nsh-linux-x86_64.tar.gz"
+          echo "e3cf02629ba3efc781f76a60a29b7a85d89c5fba700dc868f346136f987e7f01  $NSH_DIR/nsh.tar.gz" | sha256sum -c -
           tar -xzf "$NSH_DIR/nsh.tar.gz" -C "$NSH_DIR"
           NSH_BIN="$(find "$NSH_DIR" -maxdepth 3 -type f -name nsh | head -n 1)"
           test -x "$NSH_BIN"
@@ -808,8 +808,8 @@ jobs:
             ~/.cargo/git/db
             target
             tests/nsh-renderer/target
-          key: rust-p2-nsh-v0.9.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/nsh-renderer/nsh.json') }}
-          restore-keys: rust-p2-nsh-v0.9.0-
+          key: rust-p2-nsh-v0.10.0-${{ hashFiles('Cargo.toml', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml', 'nsh.json', 'tests/nsh-renderer/nsh.json') }}
+          restore-keys: rust-p2-nsh-v0.10.0-
       - name: Audit gen-ui-nsh and nsh-gen-ui dependency trees (nsh-base minimal, zero editor/term/QuickJS/nsh-design)
         run: |
           for pkg in gen-ui-nsh nsh-gen-ui; do

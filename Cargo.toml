@@ -1,6 +1,6 @@
 [package]
 name = "nsh-gen-ui"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "A2UI v1.0 generative UI renderer and catalogs for Native Shell (NSH) apps in Rust and TSX"
@@ -25,8 +25,8 @@ include = [
 ]
 
 [dependencies]
-gen-ui-nsh = { path = "crates/gen-ui-nsh", version = "0.5.1" }
-nsh-core = "0.9"
+gen-ui-nsh = { path = "crates/gen-ui-nsh", version = "0.6.0" }
+nsh-core = "0.10"
 
 [workspace]
 resolver = "3"

@@ -87,7 +87,7 @@ describe("ADR-068 D8 S0 NSH Gates on Rust-backed nsh-gen-ui (hardened QuickJS)",
     const app = await open("./App.tsx", DESKTOP);
     await app.host.send("scene", "filter");
     await app.waitUntil(() => app.texts().some((t) => t.includes("Annual revenue rose 12%.")));
-    expect(app.texts()).toContain("[1]");
+    expect(app.texts()).toContain("Annual revenue rose 12%.[1]");
     expect(app.texts().some((t) => t.includes("Quarterly revenue rose 3%."))).toBe(false);
 
     await app.press("id:a2ui-filter1-flt-option-quarterly");
