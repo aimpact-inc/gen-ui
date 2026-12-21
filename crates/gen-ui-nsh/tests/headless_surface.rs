@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use gen_ui_nsh::{
     AcceptedAction, CatalogRegistryHandle, ComponentFallbackProps, DesignRecipe, DiagnosticKind,
-    NativeComponentRenderer, ReaderStateHandle, StandardStrings, SurfaceActionEvent,
-    SurfaceDiagnosticEvent, SurfaceDismissEvent, SurfaceOpenLinkEvent, SurfaceProjection,
-    SurfaceRetryEvent, compute_visible_ids, data_as_of, gen_ui_surface, upgrade_notice, value_text,
-    value_text_view,
+    NarrativePreview, NativeComponentRenderer, ReaderStateHandle, StandardStrings,
+    SurfaceActionEvent, SurfaceDiagnosticEvent, SurfaceDismissEvent, SurfaceOpenLinkEvent,
+    SurfaceProjection, SurfaceRetryEvent, compute_visible_ids, data_as_of, gen_ui_surface,
+    upgrade_notice, value_text, value_text_view,
 };
 use nsh_base::button;
 use nsh_core::element::EngineContext;
@@ -867,11 +867,14 @@ impl Component for ReactiveStyleApp {
             .clone();
         let use_alt_style = signal(false);
         let value_present = signal(false);
+        let preview_step = signal(0_u8);
 
         let surface = create_surface(
             "style.r1",
             json!([
-                { "id": "root", "component": "Column", "children": ["probe", "recipe", "card", "flt", "choice", "note"] },
+                { "id": "root", "component": "Column", "children": ["probe", "recipe", "card", "flt", "choice", "note", "summary", "alert"] },
+                { "id": "summary", "component": "Narrative", "text": "**Reported** results", "citations": ["card_txt"] },
+                { "id": "alert", "component": "Callout", "tone": "warning", "text": "Keep this callout" },
                 { "id": "probe", "component": "MountProbe", "@catalogId": "example.org/probe/v1" },
                 { "id": "recipe", "component": "RecipeProbe", "@catalogId": "example.org/probe/v1" },
                 { "id": "card", "component": "Card", "title": "Live card", "child": "card_txt" },
@@ -913,6 +916,12 @@ impl Component for ReactiveStyleApp {
             )
             .child(
                 button()
+                    .test_id("next-preview")
+                    .on_press(move || preview_step.update(|step| *step += 1))
+                    .child(text("Next preview")),
+            )
+            .child(
+                button()
                     .test_id("toggle-val")
                     .on_press(move || value_present.update(|v| *v = !*v))
                     .child(text("Toggle val")),
@@ -951,6 +960,24 @@ impl Component for ReactiveStyleApp {
                     .bot_id(SharedString::new_static("bot"))
                     .item_key(SharedString::new_static("live"))
                     .surface(Some(surface))
+                    .narrative_preview(move || {
+                        let (surface_id, component_id, text) = match preview_step.get() {
+                            1 => ("other", "summary", "Wrong surface"),
+                            2 => ("style.r1", "alert", "Wrong component"),
+                            3 => ("style.r1", "summary", "**partial"),
+                            4 => (
+                                "style.r1",
+                                "summary",
+                                "**partial** [link](https://example.org)",
+                            ),
+                            _ => return None,
+                        };
+                        Some(NarrativePreview {
+                            surface_id: SharedString::new_static(surface_id),
+                            component_id: SharedString::new_static(component_id),
+                            text: SharedString::new_static(text),
+                        })
+                    })
                     .catalog_registry_id(Some(harness.registry.id()))
                     .card_class(move || {
                         use_alt_style
@@ -971,8 +998,7 @@ impl Component for ReactiveStyleApp {
     }
 }
 
-#[test]
-fn reactive_style_updates_preserve_focus_without_remount_and_primitives_work() {
+fn reactive_style_harness() -> ReactiveStyleHarness {
     let mounts = Arc::new(Mutex::new(0usize));
     let mounts_cb = Arc::clone(&mounts);
     let registry = CatalogRegistryHandle::with_standard();
@@ -1014,10 +1040,38 @@ fn reactive_style_updates_preserve_focus_without_remount_and_primitives_work() {
         .with_mut(|r| r.register_native_catalog(&probe_def, renderers))
         .expect("register probe");
 
-    let harness = ReactiveStyleHarness {
+    ReactiveStyleHarness {
         native_mounts: mounts,
         registry,
-    };
+    }
+}
+
+#[test]
+fn narrative_prefix_is_literal_scoped_and_clears_without_remounting() {
+    let harness = reactive_style_harness();
+    let mut app = start_with_context::<ReactiveStyleApp, _>(harness.clone());
+    let has =
+        |app: &Headless, needle: &str| app.screen().texts().iter().any(|t| t.contains(needle));
+    app.wait_for("text:Inside live card").unwrap();
+    for _ in 0..2 {
+        app.press("id:next-preview").unwrap();
+        assert!(has(&app, "Reported results") && has(&app, "Keep this callout"));
+        assert!(!has(&app, "Wrong"));
+    }
+    app.press("id:next-preview").unwrap();
+    assert!(app.shows("**partial"));
+    assert!(!has(&app, "Reported results") && !has(&app, "[1]"));
+    app.press("id:next-preview").unwrap();
+    assert!(app.shows("**partial** [link](https://example.org)"));
+    app.press("id:next-preview").unwrap();
+    assert!(!has(&app, "partial"));
+    assert!(has(&app, "Reported results") && has(&app, "[1]"));
+    assert_eq!(*harness.native_mounts.lock().unwrap(), 1);
+}
+
+#[test]
+fn reactive_style_updates_preserve_focus_without_remount_and_primitives_work() {
+    let harness = reactive_style_harness();
     let mut app = start_with_context::<ReactiveStyleApp, _>(harness.clone());
 
     app.wait_for("text:Inside live card")

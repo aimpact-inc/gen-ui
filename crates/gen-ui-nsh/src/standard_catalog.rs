@@ -483,8 +483,7 @@ fn render_text(cx: &NodeRenderCtx) -> AnyElement {
         .into_element()
 }
 
-fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
-    let tone = str_prop(&cx.props, "tone");
+fn admitted_narrative_body(cx: &NodeRenderCtx) -> AnyElement {
     let citations: Vec<String> = cx
         .props
         .get("citations")
@@ -496,6 +495,11 @@ fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
         })
         .unwrap_or_default();
     let body = str_prop(&cx.props, "text").unwrap_or("");
+    render_model_text(cx, "text", body, &citations, false)
+}
+
+fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
+    let tone = str_prop(&cx.props, "tone");
     let header_text = if with_tone {
         format!("{} {}", tone_symbol(tone), cx.strings.ai_interpretation)
     } else {
@@ -512,7 +516,26 @@ fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
     if let Some(title) = str_prop(&cx.props, "title") {
         inner = inner.child(model_line(title, true, false));
     }
-    inner = inner.child(render_model_text(cx, "text", body, &citations, false));
+    if with_tone {
+        inner = inner.child(admitted_narrative_body(cx));
+    } else {
+        let prefix = cx.narrative_prefix();
+        let admitted = cx.clone();
+        // Only a change of target swaps branches. An unfinished prefix is a
+        // single bound text node, never input to the Markdown or citation parser.
+        inner = inner.child(
+            when(
+                move || prefix.with(Option::is_some),
+                move || {
+                    text(move || prefix.get().unwrap_or_default())
+                        .w_full()
+                        .text_sm()
+                        .text_color(model_text_color)
+                },
+            )
+            .otherwise(move || admitted_narrative_body(&admitted)),
+        );
+    }
 
     let radius = control_radius(cx);
     let design_cls = cx.design_recipe_prop();
