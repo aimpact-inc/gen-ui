@@ -47,7 +47,9 @@ does not introduce playback delays or switch to simulated data on error.
 
 **取消** stops the child process and restores the last committed report. The same
 rollback applies to invalid messages, a 120-second timeout and provider failures.
-The previous report stays in memory only while the window is open.
+The previous report stays in memory only while the window is open. On replay,
+the first message must match the requested reset of every slot. A partial
+reset is rejected before it can show new labels next to old analysis.
 
 ### Check a live run
 

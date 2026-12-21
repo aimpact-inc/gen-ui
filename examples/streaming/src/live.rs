@@ -51,7 +51,7 @@ fn validator() -> SurfaceValidator {
     )
 }
 
-fn prompt(replay: bool) -> String {
+fn initial_message(replay: bool) -> Value {
     // Replay must replace all slots so a previous report cannot bleed into a new draft.
     let mut components = vec![
         json!({"id":"root","component":"Column","children":["title","metrics","q1","q2","q3","summary","watch","note"]}),
@@ -63,18 +63,31 @@ fn prompt(replay: bool) -> String {
     ] {
         components.push(json!({"id":id,"component":"Column","children":[]}));
     }
-    let first = if replay {
+    if replay {
         json!({"version":"1.0","updateComponents":{"surfaceId":REPORT,"components":components}})
     } else {
         json!({"version":"1.0","createSurface":{"surfaceId":REPORT,"catalogId":STANDARD_CATALOG_ID,"components":components}})
-    };
-    include_str!("report-prompt.txt").replace("FIRST_MESSAGE", &first.to_string())
+    }
+}
+
+fn stage(
+    session: &mut StreamingSurfaceSession,
+    reset: Option<Value>,
+    message: Value,
+) -> Result<(), String> {
+    if reset.is_some_and(|expected| message != expected) {
+        return Err("首条消息未重置整个报告".into());
+    }
+    session
+        .push_message(message)
+        .map_err(|errors| format!("A2UI 校验失败 · {:?}", errors[0].code))
 }
 
 struct Run {
     source: PiStream,
     decoder: ToolArguments,
     session: StreamingSurfaceSession,
+    pending_reset: Option<Value>,
     started: Instant,
     deltas: usize,
     messages: usize,
@@ -88,9 +101,13 @@ impl Run {
             return Err("请设置 GEN_UI_MODEL 为 Pi 的模型名称".into());
         }
         let started = Instant::now();
-        let source = PiStream::start(model, &prompt(validator.has_surface(REPORT)))?;
+        let replay = validator.has_surface(REPORT);
+        let first = initial_message(replay);
+        let prompt = include_str!("report-prompt.txt").replace("FIRST_MESSAGE", &first.to_string());
+        let source = PiStream::start(model, &prompt)?;
         Ok(Self {
             source,
+            pending_reset: replay.then_some(first),
             decoder: ToolArguments::default(),
             session: StreamingSurfaceSession::new(validator, REPORT),
             started,
@@ -113,9 +130,7 @@ impl Run {
                     }
                     self.deltas += 1;
                     for message in self.decoder.push(&delta)? {
-                        self.session
-                            .push_message(message)
-                            .map_err(|errors| format!("A2UI 校验失败 · {:?}", errors[0].code))?;
+                        stage(&mut self.session, self.pending_reset.take(), message)?;
                         self.messages += 1;
                     }
                 }
@@ -283,4 +298,42 @@ pub fn panel(model: String) -> impl IntoElement {
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_only_replay_cannot_expose_previous_analysis() {
+        let mut live = validator();
+        let mut first = StreamingSurfaceSession::new(&live, REPORT);
+        first.push_message(initial_message(false)).unwrap();
+        let update = |id: &str, text: &str| {
+            json!({
+                "version":"1.0","updateComponents":{"surfaceId":REPORT,
+                    "components":[{"id":id,"component":"Text","text":text}]}
+            })
+        };
+        first.push_message(update("summary", "旧分析")).unwrap();
+        first.finish(&mut live).unwrap();
+        let mut draft = StreamingSurfaceSession::new(&live, REPORT);
+        let reset = initial_message(true);
+        assert!(stage(&mut draft, Some(reset.clone()), update("title", "新标题")).is_err());
+        assert!(draft.preview().is_none());
+        let mut fresh = StreamingSurfaceSession::new(&live, REPORT);
+        stage(&mut fresh, Some(reset.clone()), reset).unwrap();
+        assert_eq!(
+            fresh.preview().unwrap().components["summary"]
+                .component
+                .component,
+            "Column"
+        );
+        assert_eq!(
+            live.surface(REPORT).unwrap().components["summary"]
+                .component
+                .raw["text"],
+            "旧分析"
+        );
+    }
 }
