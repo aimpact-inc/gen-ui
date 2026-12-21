@@ -4,13 +4,13 @@ use std::time::Instant;
 use gen_ui_core::{
     AdmissionPolicy, CatalogRegistry, StreamingSurfaceSession, SurfaceValidator, ValidationConfig,
 };
-use gen_ui_nsh::{STANDARD_CATALOG_ID, standard_catalog_definition};
+use gen_ui_nsh::{NarrativePreview, STANDARD_CATALOG_ID, standard_catalog_definition};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 
 use crate::{
-    arguments::ToolArguments,
+    arguments::{NarrativeEvent, ToolArguments},
     control,
     pi::{Event, PiStream},
     playback::snapshot,
@@ -18,6 +18,8 @@ use crate::{
 };
 
 const REPORT: &str = "report";
+const SUMMARY: &str = "summary";
+const MAX_TEXT_BYTES: usize = 8192;
 
 fn validator() -> SurfaceValidator {
     let mut catalogs = CatalogRegistry::new();
@@ -43,7 +45,7 @@ fn validator() -> SurfaceValidator {
             allow_shared_children: false,
             max_depth: Some(6),
             max_components: Some(32),
-            max_text_bytes: Some(8192),
+            max_text_bytes: Some(MAX_TEXT_BYTES),
             max_messages: Some(32),
             disallow_media_and_urls: true,
             ..AdmissionPolicy::host_bound_genui()
@@ -57,9 +59,10 @@ fn initial_message(replay: bool) -> Value {
         json!({"id":"root","component":"Column","children":["title","metrics","q1","q2","q3","summary","watch","note"]}),
         json!({"id":"title","component":"Text","text":"星澜科技 · 2026 Q3 模拟财报"}),
         json!({"id":"metrics","component":"Row","children":["revenue","profit","margin"]}),
+        json!({"id":SUMMARY,"component":"Narrative","text":"等待经营解读…"}),
     ];
     for id in [
-        "revenue", "profit", "margin", "q1", "q2", "q3", "summary", "watch", "note",
+        "revenue", "profit", "margin", "q1", "q2", "q3", "watch", "note",
     ] {
         components.push(json!({"id":id,"component":"Column","children":[]}));
     }
@@ -83,6 +86,47 @@ fn stage(
         .map_err(|errors| format!("A2UI 校验失败 · {:?}", errors[0].code))
 }
 
+/// Kept outside the session. The server's complete message alone can replace a component.
+#[derive(Default)]
+struct Draft {
+    message: usize,
+    text: String,
+    closed: bool,
+    first_frame: Option<Instant>,
+}
+
+impl Draft {
+    fn append(
+        &mut self,
+        part: NarrativeEvent,
+        received: Instant,
+        started: Instant,
+    ) -> Result<(), String> {
+        if self.text.len() + part.text.len() > MAX_TEXT_BYTES {
+            return Err("经营解读超出文本长度限制".into());
+        }
+        self.text.push_str(&part.text);
+        self.closed = part.closed;
+        if part.closed {
+            let early = self.first_frame.is_some_and(|t| t < received);
+            eprintln!(
+                "ui_present narrative_close_ms={} chars={} preview_before_quote={early}",
+                (received - started).as_millis(),
+                self.text.chars().count()
+            );
+        }
+        Ok(())
+    }
+
+    fn preview(&self) -> NarrativePreview {
+        NarrativePreview {
+            surface_id: REPORT.into(),
+            component_id: SUMMARY.into(),
+            text: self.text.clone().into(),
+        }
+    }
+}
+
 struct Run {
     source: PiStream,
     decoder: ToolArguments,
@@ -93,6 +137,7 @@ struct Run {
     messages: usize,
     tool_end: Option<Instant>,
     first_frame: Option<Instant>,
+    draft: Option<Draft>,
 }
 
 impl Run {
@@ -115,7 +160,46 @@ impl Run {
             messages: 0,
             tool_end: None,
             first_frame: None,
+            draft: None,
         })
+    }
+
+    fn delta(&mut self, delta: &str, received: Instant) -> Result<(), String> {
+        let messages = self.decoder.push(delta)?;
+        let mut parts = self.decoder.take_narrative_events().into_iter().peekable();
+        // A Pi delta can contain the end of one message and the start of the next.
+        // Qualify each text prefix against the last complete tree before its message.
+        let mut messages = messages.into_iter();
+        loop {
+            while parts
+                .peek()
+                .is_some_and(|p| p.message_index == self.messages)
+            {
+                let part = parts.next().unwrap();
+                if part.surface_id != REPORT
+                    || part.component_id != SUMMARY
+                    || !self
+                        .session
+                        .preview()
+                        .and_then(|s| s.components.get(SUMMARY))
+                        .is_some_and(|c| c.component.component == "Narrative")
+                {
+                    continue;
+                }
+                let draft = self.draft.get_or_insert_with(|| Draft {
+                    message: self.messages,
+                    ..Draft::default()
+                });
+                draft.append(part, received, self.started)?;
+            }
+            let Some(message) = messages.next() else {
+                break;
+            };
+            stage(&mut self.session, self.pending_reset.take(), message)?;
+            self.draft = None;
+            self.messages += 1;
+        }
+        Ok(())
     }
 
     fn poll(&mut self) -> Result<bool, String> {
@@ -129,10 +213,7 @@ impl Run {
                         );
                     }
                     self.deltas += 1;
-                    for message in self.decoder.push(&delta)? {
-                        stage(&mut self.session, self.pending_reset.take(), message)?;
-                        self.messages += 1;
-                    }
+                    self.delta(&delta, received)?;
                 }
                 Event::ToolEnd(args, received) => {
                     self.tool_end = Some(received);
@@ -159,8 +240,10 @@ pub fn panel(model: String) -> impl IntoElement {
     let counts = signal((0usize, 0usize));
     let rev = signal(0u64);
     let surface = signal(None::<Value>);
+    let narrative = signal(None::<NarrativePreview>);
     let restore = move |reason: String| {
         run.with(|r| *r = None);
+        narrative.set(None);
         surface.set(committed.with(|v| v.surface(REPORT).map(snapshot)));
         running.set(false);
         status.set(if rev.get_untracked() > 0 {
@@ -172,6 +255,7 @@ pub fn panel(model: String) -> impl IntoElement {
     let label = format!("Pi · {model}");
     let start = move || {
         counts.set((0, 0));
+        narrative.set(None);
         match committed.with(|v| Run::start(&model, v)) {
             Ok(next) => {
                 run.with(|r| *r = Some(next));
@@ -198,19 +282,35 @@ pub fn panel(model: String) -> impl IntoElement {
                         active.first_frame = Some(now);
                         eprintln!("ui_present preview_frame_ms={}", (now - active.started).as_millis());
                     }
+                    if let Some(draft) = &mut active.draft
+                        && !draft.closed && draft.first_frame.is_none()
+                        && narrative.with_untracked(Option::is_some)
+                    {
+                        let now = Instant::now();
+                        draft.first_frame = Some(now);
+                        eprintln!("ui_present narrative_frame_ms={} chars={}",
+                            (now - active.started).as_millis(), draft.text.chars().count());
+                    }
                     let previous = active.messages;
+                    let previous_prefix = active.draft.as_ref().map(|d| (d.message, d.text.len()));
                     let done = active.poll()?;
                     counts.set((active.deltas, active.messages));
                     if !done {
                         if previous != active.messages {
                             surface.set(active.session.preview().map(snapshot));
                         }
-                        if active.deltas > 0 {
+                        if previous_prefix != active.draft.as_ref().map(|d| (d.message, d.text.len())) {
+                            narrative.set(active.draft.as_ref().filter(|d| !d.text.is_empty()).map(Draft::preview));
+                        }
+                        if let Some(draft) = &active.draft && !draft.closed {
+                            status.set(format!("正在生成经营解读 · {} 字", draft.text.chars().count()));
+                        } else if active.deltas > 0 {
                             status.set(if active.tool_end.is_some() { "校验最终结果" } else { "接收工具参数" }.into());
                         }
                         return Ok(false);
                     }
                     let finished = slot.take().expect("active request");
+                    narrative.set(None);
                     let version = committed.with(|v| finished.session.finish(v))
                         .map_err(|errors| format!("提交失败 · {:?}", errors[0].code))?;
                     let early = matches!((finished.first_frame, finished.tool_end), (Some(frame), Some(end)) if frame < end);
@@ -290,6 +390,7 @@ pub fn panel(model: String) -> impl IntoElement {
         computed(move || surface.get()),
         computed(move || rev.get()),
         move || running.get(),
+        move || narrative.get(),
         move || {
             if running.get() {
                 "等待首条完整的 UI 消息…"
@@ -303,6 +404,19 @@ pub fn panel(model: String) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_example_identifies_the_narrative_before_its_text_closes() {
+        let mut decoder = ToolArguments::default();
+        let wire = json!({"messages":[initial_message(true)]}).to_string();
+        let (before, _) = wire.split_once("等待经营解读…").unwrap();
+        assert!(decoder.push(&format!("{before}增长")).unwrap().is_empty());
+        let events = decoder.take_narrative_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].component_id, SUMMARY);
+        assert_eq!(events[0].text, "增长");
+        assert!(!events[0].closed);
+    }
 
     #[test]
     fn a_title_only_replay_cannot_expose_previous_analysis() {
@@ -323,12 +437,9 @@ mod tests {
         assert!(draft.preview().is_none());
         let mut fresh = StreamingSurfaceSession::new(&live, REPORT);
         stage(&mut fresh, Some(reset.clone()), reset).unwrap();
-        assert_eq!(
-            fresh.preview().unwrap().components["summary"]
-                .component
-                .component,
-            "Column"
-        );
+        let slot = &fresh.preview().unwrap().components[SUMMARY].component;
+        assert_eq!(slot.component, "Narrative");
+        assert_eq!(slot.raw["text"], "等待经营解读…");
         assert_eq!(
             live.surface(REPORT).unwrap().components["summary"]
                 .component
