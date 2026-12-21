@@ -1,4 +1,7 @@
-//! Desktop playback of an offline A2UI report.
+//! Desktop A2UI report, with offline playback or an opt-in Pi model.
+mod arguments;
+mod live;
+mod pi;
 mod playback;
 
 use std::time::Duration;
@@ -53,7 +56,12 @@ fn control(
 /// Native desktop window for the streaming report demo.
 #[component]
 pub fn App() -> impl IntoElement {
-    window().id("main").content(report_player)
+    window()
+        .id("main")
+        .content(|| match std::env::var_os("GEN_UI_MODEL") {
+            Some(model) => live::panel(model.to_string_lossy().into_owned()).into_element(),
+            None => report_player().into_element(),
+        })
 }
 
 fn report_player() -> impl IntoElement {
@@ -173,6 +181,22 @@ fn report_player() -> impl IntoElement {
                 .indicator_class(Some("h-1 rounded bg-primary".into())),
         );
 
+    report_window(
+        header,
+        surface,
+        rev,
+        preview,
+        || "暂无已提交的报告，点击「重新播放」开始。",
+    )
+}
+
+fn report_window(
+    header: impl IntoElement,
+    surface: Memo<Option<serde_json::Value>>,
+    rev: Memo<u64>,
+    preview: impl Fn() -> bool + Copy + 'static,
+    empty: impl Fn() -> &'static str + 'static,
+) -> impl IntoElement {
     let report = gen_ui_surface()
         .item_key(move || SharedString::new_static(if preview() { "preview" } else { "report" }))
         .projection(move || {
@@ -207,7 +231,7 @@ fn report_player() -> impl IntoElement {
                         .bg(move || theme().background)
                         .child(dynamic(move || {
                             if surface.with(Option::is_none) {
-                                text("暂无已提交的报告，点击「重新播放」开始。")
+                                text(empty())
                                     .text_sm()
                                     .text_color(move || theme().muted_foreground)
                                     .into_element()

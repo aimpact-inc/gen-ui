@@ -52,6 +52,8 @@ impl PiStream {
                 TOOL,
                 "--system-prompt",
                 "Use only ui_present to render the requested report. No other tasks.",
+                "--thinking",
+                "off",
                 "--model",
                 model,
                 prompt,

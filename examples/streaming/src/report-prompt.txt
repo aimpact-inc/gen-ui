@@ -1,0 +1,16 @@
+Call ui_present exactly once. Generate a short Chinese quarterly report for fictional 星澜科技, 2026 Q3. All numbers are illustrative. Q1/Q2/Q3 revenue was 8/10/12.8 亿元, Q3 net profit 1.92 亿元, gross margin 42.5%. Use these facts only. No prose outside the tool.
+
+The argument is {"messages":[...]} with six separate A2UI messages in order. The first message must be:
+FIRST_MESSAGE
+
+For each of the next five messages use exactly this envelope:
+{"version":"1.0","updateComponents":{"surfaceId":"report","components":[...]}}
+Replace the ... with component objects described here. Keep these exact ids. Omit every unlisted property.
+
+2. Three MetricTile components with ids revenue, profit, margin. Example: {"id":"revenue","component":"MetricTile","label":"营业收入","valueText":"12.8 亿元"}. Use the supplied Q3 figures for each metric.
+3. Three Progress bars with ids q1, q2, q3 in order. Use exactly the fractions 0.625, 0.78125, 1. Example: {"id":"q1","component":"Progress","label":"Q1 营收 8 亿元","fraction":0.625}.
+4. {"id":"summary","component":"Narrative","text":"..."} with your own two concise Chinese sentences comparing the revenue growth rates and profit margin. Do not give investment advice.
+5. {"id":"watch","component":"Callout","tone":"neutral","text":"..."} with one original question about future operating performance that the data cannot answer.
+6. {"id":"note","component":"Text","text":"虚构公司与模拟数据，仅供演示。"}
+
+Use literal values. No links, dataModel, bindings, actions or other components.

@@ -243,7 +243,7 @@ impl Playback {
     }
 }
 
-fn snapshot(state: &SurfaceState) -> Value {
+pub(crate) fn snapshot(state: &SurfaceState) -> Value {
     let components: Vec<_> = state
         .components
         .values()

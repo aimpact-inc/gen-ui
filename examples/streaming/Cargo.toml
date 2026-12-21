@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 gen-ui-core = { path = "../../crates/gen-ui-core" }
 gen-ui-nsh = { path = "../../crates/gen-ui-nsh" }
+serde = "1"
 serde_json = "1"
 nsh-core = "0.10.1"
 nsh-base = "0.10.1"

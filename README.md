@@ -8,7 +8,8 @@ Run `cargo run --manifest-path examples/streaming/Cargo.toml` from the repositor
 The [desktop example](examples/streaming/README.md) plays a fictional quarterly report
 through the Rust validator and the NSH renderer. Pause a preview, cancel a replay or
 inject a failed validation to see when a revision becomes visible and when it commits.
-The example needs no model account or runtime network connection.
+The default playback runs offline. To stream a real tool call, set `GEN_UI_MODEL`
+to a configured Pi model and follow the [live demo instructions](examples/streaming/README.md#live-model).
 
 ## Architecture (`0.6.0`)
 
