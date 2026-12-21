@@ -1,6 +1,10 @@
 //! Two-stage A2UI v1.0 message validator, surface state manager, and policy submit session.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+mod streaming;
+pub use streaming::StreamingSurfaceSession;
 
 use serde_json::{Map, Value};
 
@@ -74,7 +78,7 @@ pub struct StoredComponentEntry {
 pub struct PreparedBatch {
     surfaces: BTreeMap<String, SurfaceState>,
     next_rev: u64,
-    base_generation: u64,
+    base_generation: Arc<()>,
 }
 
 impl PreparedBatch {
@@ -108,8 +112,8 @@ pub struct SurfaceValidator {
     parse_options: ParseMessageOptions,
     surfaces: BTreeMap<String, SurfaceState>,
     last_rev: u64,
-    /// Counts every committed change, including submits, which keep `last_rev`.
-    generation: u64,
+    /// Snapshot identity also distinguishes independent stores or diverged clones at equal rev.
+    generation: Arc<()>,
 }
 
 impl SurfaceValidator {
@@ -126,7 +130,7 @@ impl SurfaceValidator {
             parse_options: ParseMessageOptions::strict(),
             surfaces: BTreeMap::new(),
             last_rev: 0,
-            generation: 0,
+            generation: Arc::new(()),
         }
     }
 
@@ -314,7 +318,7 @@ impl SurfaceValidator {
         Ok(PreparedBatch {
             surfaces: working,
             next_rev,
-            base_generation: self.generation,
+            base_generation: Arc::clone(&self.generation),
         })
     }
 
@@ -338,7 +342,7 @@ impl SurfaceValidator {
     /// [`ErrorCode::StaleRevision`] when this validator committed, submitted or dismissed
     /// anything after the prepare. The committed state then stays as it is.
     pub fn commit_prepared(&mut self, prepared: PreparedBatch) -> Result<u64, CoreError> {
-        if prepared.base_generation != self.generation {
+        if !Arc::ptr_eq(&prepared.base_generation, &self.generation) {
             return Err(CoreError::policy(
                 ErrorCode::StaleRevision,
                 "",
@@ -347,7 +351,7 @@ impl SurfaceValidator {
         }
         self.surfaces = prepared.surfaces;
         self.last_rev = prepared.next_rev;
-        self.generation += 1;
+        self.generation = Arc::new(());
         Ok(self.last_rev)
     }
 
@@ -475,7 +479,7 @@ impl SurfaceValidator {
                 .map_err(|e| vec![e.with_surface_id(surface_id)])?;
         }
 
-        self.generation += 1;
+        self.generation = Arc::new(());
         surface.data_model = candidate_model;
         surface
             .submit_locks
@@ -553,7 +557,7 @@ impl SurfaceValidator {
                 Some(surface_id),
             )
             .map_err(|e| vec![e])?;
-        self.generation += 1;
+        self.generation = Arc::new(());
 
         Ok(())
     }
@@ -2045,6 +2049,30 @@ mod tests {
             ValidationConfig::strict(),
             AdmissionPolicy::a2ui_default(),
         );
+        let mut live = two_stage.clone();
+        let mut stream = StreamingSurfaceSession::new(&live, "s_fwd");
+        stream.push_message(forward_ref_batch[0].clone()).unwrap();
+        assert!(stream.preview().is_none());
+        stream.push_message(forward_ref_batch[1].clone()).unwrap();
+        assert_eq!(stream.preview().unwrap().components.len(), 2);
+        assert!(!live.has_surface("s_fwd"));
+        assert_eq!(stream.finish(&mut live).unwrap(), 1);
+        assert_eq!(live.surface_component_ids("s_fwd"), ["c1", "root"]);
+
+        let mut incomplete = StreamingSurfaceSession::new(&live, "s_fwd");
+        incomplete
+            .push_message(json!({
+                "version": "1.0", "updateComponents": {"surfaceId": "s_fwd",
+                    "components": [{"id":"root", "component":"Column", "children":["c1","absent"]}]}
+            }))
+            .unwrap();
+        assert_eq!(
+            incomplete.finish(&mut live).unwrap_err()[0].code,
+            ErrorCode::DanglingReference
+        );
+        assert_eq!(live.last_rev(), 1);
+        live.check_integrity().unwrap();
+
         two_stage
             .process_batch(&forward_ref_batch, ValidationMode::TwoStage, true)
             .expect("TwoStage accepts same-batch forward ref");
@@ -2075,6 +2103,83 @@ mod tests {
                 .code,
             ErrorCode::MissingRoot
         );
+    }
+
+    #[test]
+    fn stream_rejects_empty_foreign_and_out_of_scope_messages() {
+        let mut live = SurfaceValidator::new(
+            test_catalogs(),
+            ValidationConfig::strict(),
+            AdmissionPolicy::a2ui_default(),
+        );
+        let mut stream = StreamingSurfaceSession::new(&live, "s");
+        stream.push_message(json!({
+            "version": "1.0", "createSurface": {"surfaceId": "s", "catalogId": "example.org/test/v1"}
+        })).unwrap();
+        assert!(stream.preview().is_none());
+        assert_eq!(
+            stream.finish(&mut live).unwrap_err()[0].code,
+            ErrorCode::MissingRoot
+        );
+
+        for invalid in [
+            json!({"version":"1.0","createSurface":{"surfaceId":"other","catalogId":"example.org/test/v1"}}),
+            json!({"version":"1.0","deleteSurface":{"surfaceId":"s"}}),
+        ] {
+            let mut stream = StreamingSurfaceSession::new(&live, "s");
+            assert!(stream.push_message(invalid).is_err());
+            assert!(stream.finish(&mut live).is_err());
+        }
+        assert_eq!(live.last_rev(), 0);
+    }
+
+    #[test]
+    fn stream_preserves_policy_and_rejects_stale_or_foreign_commits() {
+        let mut live = SurfaceValidator::new(
+            test_catalogs(),
+            ValidationConfig::strict(),
+            AdmissionPolicy {
+                max_messages: Some(1),
+                ..AdmissionPolicy::a2ui_default()
+            },
+        );
+        let start = || {
+            json!({"version":"1.0","createSurface":{
+                "surfaceId":"s", "catalogId":"example.org/test/v1",
+                "components":[{"id":"root","component":"Text","text":"draft"}]
+            }})
+        };
+        let mut limited = StreamingSurfaceSession::new(&live, "s");
+        limited.push_message(start()).unwrap();
+        assert_eq!(
+            limited.push_message(start()).unwrap_err()[0].code,
+            ErrorCode::MaxMessagesExceeded
+        );
+        assert!(limited.preview().is_none());
+        assert!(limited.finish(&mut live).is_err());
+
+        let mut foreign = SurfaceValidator::new(
+            test_catalogs(),
+            ValidationConfig::strict(),
+            AdmissionPolicy::a2ui_default(),
+        );
+        let mut stream = StreamingSurfaceSession::new(&live, "s");
+        stream.push_message(start()).unwrap();
+        assert_eq!(
+            stream.finish(&mut foreign).unwrap_err()[0].code,
+            ErrorCode::StaleRevision
+        );
+        assert!(!foreign.has_surface("s"));
+
+        let mut stale = StreamingSurfaceSession::new(&live, "s");
+        stale.push_message(start()).unwrap();
+        live.process_batch(&[start()], ValidationMode::TwoStage, true)
+            .unwrap();
+        assert_eq!(
+            stale.finish(&mut live).unwrap_err()[0].code,
+            ErrorCode::StaleRevision
+        );
+        assert_eq!(live.last_rev(), 1);
     }
 
     #[test]
