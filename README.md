@@ -2,6 +2,14 @@
 
 An open-source [A2UI v1.0](https://a2ui.org/) generative UI engine in Rust, UI-free Host library, and native [Native Shell (NSH)](https://github.com/longbridge/nsh) renderer, with pluggable Rust and TSX leaf domain catalogs, external reader state, surface lifecycle management, a standard component catalog, catalog authoring rules, a domain-catalog test kit, and executed-case conformance harnesses.
 
+## Try the native streaming demo
+
+Run `cargo run --manifest-path examples/streaming/Cargo.toml` from the repository root.
+The [desktop example](examples/streaming/README.md) plays a fictional quarterly report
+through the Rust validator and the NSH renderer. Pause a preview, cancel a replay or
+inject a failed validation to see when a revision becomes visible and when it commits.
+The example needs no model account or runtime network connection.
+
 ## Architecture (`0.6.0`)
 
 `gen-ui` keeps data-model evaluation, `visibleWhen` filtering, reader state, and model-text parsing in one Rust core (`gen-ui-core`) shared across native Rust NSH apps, hybrid TSX NSH apps, and JS/WASM Host runtimes (Node, Bun, and Cloudflare Workers `workerd`):

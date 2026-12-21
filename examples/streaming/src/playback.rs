@@ -73,18 +73,27 @@ fn report_frames(fail: bool) -> VecDeque<Frame> {
     let mut text = String::new();
     for phrase in [
         "第三季度",
-        "营收环比增长 28%，",
-        "增速较上季度",
-        "提高了 3 个百分点。",
-        "每 100 元收入",
-        "带来约 15 元净利润。",
-        "下一季度可关注",
-        "收入增长能否持续。",
+        "营收",
+        "环比",
+        "增长 28%，",
+        "增速",
+        "较上季度",
+        "提高了",
+        " 3 个百分点。",
+        "每 100 元",
+        "收入",
+        "带来约",
+        " 15 元",
+        "净利润。",
+        "下一季度",
+        "可关注",
+        "收入增长",
+        "能否持续。",
     ] {
         text.push_str(phrase);
         frames.push_back(Frame {
             stage: "生成经营解读",
-            delay_ms: 440,
+            delay_ms: 200,
             components: vec![json!({"id":"analysis","component":"Narrative","text":text})],
         });
     }
@@ -112,6 +121,7 @@ pub struct Playback {
     frames: VecDeque<Frame>,
     frame_count: usize,
     phase: Phase,
+    simulate_failure: bool,
     stage: &'static str,
     delay_ms: u64,
 }
@@ -130,6 +140,7 @@ impl Playback {
             frames: VecDeque::new(),
             frame_count: 0,
             phase: Phase::Running,
+            simulate_failure: false,
             stage: "",
             delay_ms: 0,
         };
@@ -138,6 +149,7 @@ impl Playback {
     }
 
     pub fn restart(&mut self, fail: bool) {
+        self.simulate_failure = fail;
         self.stream = Some(StreamingSurfaceSession::new(&self.validator, REPORT));
         self.frames = report_frames(fail);
         self.frame_count = self.frames.len();
@@ -206,6 +218,10 @@ impl Playback {
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    pub fn simulating_failure(&self) -> bool {
+        self.simulate_failure && self.stream.is_some()
     }
 
     pub fn rev(&self) -> u64 {

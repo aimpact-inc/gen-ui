@@ -1,0 +1,34 @@
+import { expect, open, test } from "nsh/test";
+
+test("a paused preview stays put and cancellation restores the committed report", async () => {
+  const app = await open(".", { platform: "macos", width: 780, height: 760, clock: {} });
+  const clock = app.clock!;
+  expect(app.texts()).toContain("尚未提交");
+  expect(app.texts()).not.toContain("12.8 亿元");
+  await clock.runFor(1200);
+  expect(app.texts()).toContain("12.8 亿元");
+  await app.press("暂停");
+  await clock.runFor(12000);
+  expect(app.texts()).not.toContain("42.5%");
+  expect(app.texts()).toContain("尚未提交");
+  await app.press("继续");
+  await clock.runFor(5100);
+  const partial = app.texts().join("");
+  expect(partial).toContain("第三季度营收");
+  expect(partial).not.toContain("能否持续。");
+  expect(partial).toContain("尚未提交");
+  await clock.runFor(7000);
+  expect(app.texts().join("")).toContain("能否持续。");
+  expect(app.texts()).toContain("已提交 v1");
+  expect(app.texts()).toContain("42.5%");
+  await app.press("模拟校验失败");
+  await clock.runFor(12000);
+  expect(app.texts()).toContain("报告未通过校验 · 已恢复上次报告");
+  expect(app.texts()).toContain("已提交 v1");
+  await app.press("重新播放");
+  expect(app.texts()).not.toContain("42.5%");
+  await app.press("取消");
+  await clock.runFor(12000);
+  expect(app.texts()).toContain("已提交 v1");
+  expect(app.texts()).toContain("42.5%");
+});
