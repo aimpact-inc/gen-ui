@@ -4,8 +4,8 @@
 
 use nsh_core::{JsonValue, element::Style, prelude::*};
 
-/// Literal in-progress text for one standard Narrative. Clear the preview to
-/// show the surface's admitted text and citations again.
+/// In-progress text for one standard Narrative, rendered in its declared format
+/// without citations. Clear it to restore the admitted text and citations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
 pub struct NarrativePreview {
     pub surface_id: SharedString,
