@@ -261,6 +261,11 @@ fn parse_text(
         });
     }
 
+    // One line break at the tail does not end the block: the next character can still continue it.
+    let text = match text.strip_suffix('\n') {
+        Some(open) if preview => open.strip_suffix('\r').unwrap_or(open),
+        _ => text,
+    };
     let mut scan = Scan {
         source: text,
         preview,
@@ -1596,6 +1601,10 @@ mod tests {
             ("：稳定", true),
             ("\n\n* **", false),
             ("信息边界", true),
+            ("**\n\n**", false),
+            ("跨行", true),
+            ("\n", false),
+            ("强调", true),
             ("**", false),
         ] {
             for ch in fragment.chars() {

@@ -129,14 +129,13 @@ fn stage(
         return Err("首条消息未重置整个报告".into());
     }
     session
-        .push_message(message)
+        .push_message(&message)
         .map_err(|errors| format!("A2UI 校验失败 · {:?}", errors[0].code))
 }
 
 /// Kept outside the session. The server's complete message alone can replace a component.
 #[derive(Default)]
 struct Draft {
-    message: usize,
     text: String,
     closed: bool,
     first_frame: Option<Instant>,
@@ -226,17 +225,14 @@ impl Run {
                 if !self
                     .session
                     .preview()
-                    .filter(|s| s.surface_id == part.surface_id)
-                    .and_then(|s| s.components.get(&part.component_id))
+                    .and_then(|s| s.components.get(SUMMARY))
                     .is_some_and(|c| c.component.component == "Narrative")
                 {
                     return Err("尚未挂载经营解读组件".into());
                 }
-                let draft = self.draft.get_or_insert_with(|| Draft {
-                    message: self.messages,
-                    ..Draft::default()
-                });
-                draft.append(part, received, self.started)?;
+                self.draft
+                    .get_or_insert_default()
+                    .append(part, received, self.started)?;
             }
             let Some(message) = messages.next() else {
                 break;
@@ -341,14 +337,14 @@ pub fn panel(model: String) -> impl IntoElement {
                             (now - active.started).as_millis(), draft.text.chars().count());
                     }
                     let previous = active.messages;
-                    let previous_prefix = active.draft.as_ref().map(|d| (d.message, d.text.len()));
+                    let previous_prefix = active.draft.as_ref().map(|d| d.text.len());
                     let done = active.poll()?;
                     counts.set((active.deltas, active.messages));
                     if !done {
                         if previous != active.messages {
                             surface.set(active.session.preview().map(snapshot));
                         }
-                        if previous_prefix != active.draft.as_ref().map(|d| (d.message, d.text.len())) {
+                        if previous_prefix != active.draft.as_ref().map(|d| d.text.len()) {
                             narrative.set(active.draft.as_ref().filter(|d| !d.text.is_empty()).map(Draft::preview));
                         }
                         if let Some(draft) = &active.draft && !draft.closed {
@@ -465,7 +461,6 @@ mod tests {
             let events = decoder.take_narrative_events();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].message_index, complete.len());
-            assert_eq!(events[0].component_id, SUMMARY);
             assert_eq!(events[0].text, "**季度要点");
             assert!(!events[0].closed);
             decoder.push(tail).unwrap();
@@ -479,14 +474,14 @@ mod tests {
     fn a_title_only_replay_cannot_expose_previous_analysis() {
         let mut live = validator();
         let mut first = StreamingSurfaceSession::new(&live, REPORT);
-        first.push_message(initial_message(false)).unwrap();
+        first.push_message(&initial_message(false)).unwrap();
         let update = |id: &str, text: &str| {
             json!({
                 "version":"1.0","updateComponents":{"surfaceId":REPORT,
                     "components":[{"id":id,"component":"Text","text":text}]}
             })
         };
-        first.push_message(update("summary", "旧分析")).unwrap();
+        first.push_message(&update("summary", "旧分析")).unwrap();
         first.finish(&mut live).unwrap();
         let mut draft = StreamingSurfaceSession::new(&live, REPORT);
         let reset = initial_message(true);

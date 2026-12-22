@@ -181,7 +181,7 @@ impl Playback {
                     "surfaceId":REPORT,"components":frame.components,
                 }})
             };
-            stream.push_message(message)?;
+            stream.push_message(&message)?;
             self.stream = Some(stream);
             self.stage = frame.stage;
             self.delay_ms = frame.delay_ms;

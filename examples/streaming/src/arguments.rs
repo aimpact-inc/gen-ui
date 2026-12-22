@@ -1,4 +1,5 @@
-use serde_json::{Map, Value};
+use gen_ui_core::json_deep_equal;
+use serde_json::{Map, Value, json};
 
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_MESSAGES: usize = 1024;
@@ -29,8 +30,6 @@ pub struct NarrativeTarget {
 #[derive(Debug, PartialEq)]
 pub struct NarrativeEvent {
     pub message_index: usize,
-    pub surface_id: String,
-    pub component_id: String,
     pub text: String,
     pub closed: bool,
     pub identity_pending: bool,
@@ -98,8 +97,6 @@ impl ToolArguments {
         {
             self.events.push(NarrativeEvent {
                 message_index: active.message_index,
-                surface_id: active.surface_id.clone(),
-                component_id: active.component_id.clone(),
                 text: std::mem::take(&mut active.text),
                 closed: false,
                 identity_pending: active.identity_pending,
@@ -166,8 +163,6 @@ impl ToolArguments {
             Slot::Text { identity_pending } => {
                 self.active = Some(NarrativeEvent {
                     message_index: self.target.message_index,
-                    surface_id: self.target.surface_id.clone(),
-                    component_id: self.target.component_id.clone(),
                     text: String::new(),
                     closed: false,
                     identity_pending,
@@ -318,10 +313,9 @@ impl ToolArguments {
         if self.messages.len() <= self.target.message_index {
             return Err("tool arguments ended before the narrative target".into());
         }
-        if !authoritative.as_object().is_some_and(|args| {
-            args.len() == 1
-                && args.get("messages").and_then(Value::as_array) == Some(&self.messages)
-        }) {
+        // Pi re-serializes the arguments in JavaScript, so compare numbers by value (1.0 is 1).
+        let streamed = json!({ "messages": self.messages });
+        if !json_deep_equal(&streamed, authoritative) {
             return Err("streamed arguments differ from toolcall_end".into());
         }
         Ok(())
@@ -393,7 +387,6 @@ impl Escape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     const PREFIX: &str = r#"{"messages":[{},{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"summary","component":"Narrative","text":""#;
 
@@ -419,8 +412,6 @@ mod tests {
                 assert!(!event.closed);
                 assert!(!event.identity_pending);
                 assert_eq!(event.message_index, 1);
-                assert_eq!(event.surface_id, "report");
-                assert_eq!(event.component_id, "summary");
                 assert_eq!(event.text.chars().count(), 1);
                 output.push_str(&event.text);
             }
@@ -510,8 +501,6 @@ mod tests {
                 assert_eq!(events.len(), 1);
                 let first = &events[0];
                 assert_eq!(first.text, "正");
-                assert_eq!(first.component_id, "summary");
-                assert_eq!(first.surface_id, "report");
                 assert_eq!(first.identity_pending, pending);
                 assert!(!first.closed);
                 decoder.push(&format!("文{tail}")).unwrap();
@@ -627,6 +616,17 @@ mod tests {
         let mut decoder = ToolArguments::new(target());
         decoder.push(r#"{"messages":[{}]}"#).unwrap();
         assert!(decoder.finish(&json!({"messages":[{}]})).is_err());
+
+        for (fraction, accepted) in [(json!(1), true), (json!(2), false)] {
+            let mut decoder = ToolArguments::new(target());
+            decoder.push(PREFIX).unwrap();
+            decoder.push(r#"x","fraction":1.0}]}}]}"#).unwrap();
+            let end = json!({"messages":[{},{"version":"1.0","updateComponents":{
+            "surfaceId":"report","components":[
+                {"id":"summary","component":"Narrative","text":"x","fraction":fraction}
+            ]}}]});
+            assert_eq!(decoder.finish(&end).is_ok(), accepted);
+        }
 
         let mut decoder = ToolArguments::new(target());
         decoder.push(PREFIX).unwrap();

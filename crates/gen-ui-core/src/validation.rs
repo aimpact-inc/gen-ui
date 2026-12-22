@@ -2051,9 +2051,9 @@ mod tests {
         );
         let mut live = two_stage.clone();
         let mut stream = StreamingSurfaceSession::new(&live, "s_fwd");
-        stream.push_message(forward_ref_batch[0].clone()).unwrap();
+        stream.push_message(&forward_ref_batch[0]).unwrap();
         assert!(stream.preview().is_none());
-        stream.push_message(forward_ref_batch[1].clone()).unwrap();
+        stream.push_message(&forward_ref_batch[1]).unwrap();
         assert_eq!(stream.preview().unwrap().components.len(), 2);
         assert!(!live.has_surface("s_fwd"));
         assert_eq!(stream.finish(&mut live).unwrap(), 1);
@@ -2061,7 +2061,7 @@ mod tests {
 
         let mut incomplete = StreamingSurfaceSession::new(&live, "s_fwd");
         incomplete
-            .push_message(json!({
+            .push_message(&json!({
                 "version": "1.0", "updateComponents": {"surfaceId": "s_fwd",
                     "components": [{"id":"root", "component":"Column", "children":["c1","absent"]}]}
             }))
@@ -2113,7 +2113,7 @@ mod tests {
             AdmissionPolicy::a2ui_default(),
         );
         let mut stream = StreamingSurfaceSession::new(&live, "s");
-        stream.push_message(json!({
+        stream.push_message(&json!({
             "version": "1.0", "createSurface": {"surfaceId": "s", "catalogId": "example.org/test/v1"}
         })).unwrap();
         assert!(stream.preview().is_none());
@@ -2127,7 +2127,7 @@ mod tests {
             json!({"version":"1.0","deleteSurface":{"surfaceId":"s"}}),
         ] {
             let mut stream = StreamingSurfaceSession::new(&live, "s");
-            assert!(stream.push_message(invalid).is_err());
+            assert!(stream.push_message(&invalid).is_err());
             assert!(stream.finish(&mut live).is_err());
         }
         assert_eq!(live.last_rev(), 0);
@@ -2150,9 +2150,9 @@ mod tests {
             }})
         };
         let mut limited = StreamingSurfaceSession::new(&live, "s");
-        limited.push_message(start()).unwrap();
+        limited.push_message(&start()).unwrap();
         assert_eq!(
-            limited.push_message(start()).unwrap_err()[0].code,
+            limited.push_message(&start()).unwrap_err()[0].code,
             ErrorCode::MaxMessagesExceeded
         );
         assert!(limited.preview().is_none());
@@ -2164,7 +2164,7 @@ mod tests {
             AdmissionPolicy::a2ui_default(),
         );
         let mut stream = StreamingSurfaceSession::new(&live, "s");
-        stream.push_message(start()).unwrap();
+        stream.push_message(&start()).unwrap();
         assert_eq!(
             stream.finish(&mut foreign).unwrap_err()[0].code,
             ErrorCode::StaleRevision
@@ -2172,7 +2172,7 @@ mod tests {
         assert!(!foreign.has_surface("s"));
 
         let mut stale = StreamingSurfaceSession::new(&live, "s");
-        stale.push_message(start()).unwrap();
+        stale.push_message(&start()).unwrap();
         live.process_batch(&[start()], ValidationMode::TwoStage, true)
             .unwrap();
         assert_eq!(
