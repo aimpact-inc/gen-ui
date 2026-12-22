@@ -5,9 +5,8 @@ const MAX_MESSAGES: usize = 1024;
 // serde_json's default 127 nested containers per message, plus the tool object and array.
 const MAX_DEPTH: usize = 127 + 2;
 
-#[derive(Default, PartialEq)]
+#[derive(PartialEq)]
 enum Phase {
-    #[default]
     Open,
     First,
     Key,
@@ -18,6 +17,15 @@ enum Phase {
     Failed,
 }
 
+/// Zero-based report template coordinates and the identities required at that slot.
+#[derive(Debug, Clone)]
+pub struct NarrativeTarget {
+    pub message_index: usize,
+    pub component_index: usize,
+    pub surface_id: String,
+    pub component_id: String,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct NarrativeEvent {
     pub message_index: usize,
@@ -25,6 +33,17 @@ pub struct NarrativeEvent {
     pub component_id: String,
     pub text: String,
     pub closed: bool,
+    pub identity_pending: bool,
+}
+
+enum Slot<'a> {
+    Other,
+    Message,
+    Update,
+    Components,
+    Component,
+    Identity(&'a str),
+    Text { identity_pending: bool },
 }
 
 struct Frame {
@@ -32,10 +51,10 @@ struct Frame {
     key: String,
 }
 
-/// Frames messages in one `{"messages":[...]}` tool call. Each open container
-/// retains its completed members, so only already decoded IDs can select a text target.
-#[derive(Default)]
+/// Frames messages in one `{"messages":[...]}` tool call. The template selects
+/// one preview slot, while completed wire fields must confirm its identity.
 pub struct ToolArguments {
+    target: NarrativeTarget,
     phase: Phase,
     bytes: usize,
     token: String,
@@ -48,6 +67,21 @@ pub struct ToolArguments {
 }
 
 impl ToolArguments {
+    pub fn new(target: NarrativeTarget) -> Self {
+        Self {
+            target,
+            phase: Phase::Open,
+            bytes: 0,
+            token: String::new(),
+            quoted: false,
+            escape: Escape::Plain,
+            stack: Vec::new(),
+            messages: Vec::new(),
+            active: None,
+            events: Vec::new(),
+        }
+    }
+
     pub fn push(&mut self, delta: &str) -> Result<Vec<Value>, String> {
         self.events.clear();
         if self.phase == Phase::Failed {
@@ -68,6 +102,7 @@ impl ToolArguments {
                 component_id: active.component_id.clone(),
                 text: std::mem::take(&mut active.text),
                 closed: false,
+                identity_pending: active.identity_pending,
             });
         }
         Ok(self.messages[start..].to_vec())
@@ -78,27 +113,69 @@ impl ToolArguments {
         std::mem::take(&mut self.events)
     }
 
-    fn target(&self) -> Option<NarrativeEvent> {
-        let [_, _, message, update, entries, component] = self.stack.as_slice() else {
-            return None;
-        };
-        if message.key != "updateComponents"
-            || update.key != "components"
-            || !entries.value.is_array()
-            || component.key != "text"
-            || component.value.get("component")? != "Narrative"
-        {
-            return None;
+    fn slot(&self) -> Slot<'_> {
+        if self.messages.len() != self.target.message_index {
+            return Slot::Other;
         }
-        let surface = update.value.get("surfaceId")?.as_str()?;
-        let id = component.value.get("id")?.as_str()?;
-        (!surface.is_empty() && !id.is_empty()).then(|| NarrativeEvent {
-            message_index: self.messages.len(),
-            surface_id: surface.to_owned(),
-            component_id: id.to_owned(),
-            text: String::new(),
-            closed: false,
-        })
+        let [_, _, message, rest @ ..] = self.stack.as_slice() else {
+            return if self.stack.len() == 2 {
+                Slot::Message
+            } else {
+                Slot::Other
+            };
+        };
+        if message.key != "updateComponents" {
+            return Slot::Other;
+        }
+        match rest {
+            [] => Slot::Update,
+            [update] if update.key == "surfaceId" => Slot::Identity(&self.target.surface_id),
+            [update] if update.key == "components" => Slot::Components,
+            [update, entries, tail @ ..]
+                if update.key == "components"
+                    && entries
+                        .value
+                        .as_array()
+                        .is_some_and(|a| a.len() == self.target.component_index) =>
+            {
+                match tail {
+                    [] => Slot::Component,
+                    [entry] if entry.key == "id" => Slot::Identity(&self.target.component_id),
+                    [entry] if entry.key == "component" => Slot::Identity("Narrative"),
+                    [entry] if entry.key == "text" => Slot::Text {
+                        identity_pending: update.value.get("surfaceId").is_none()
+                            || entry.value.get("id").is_none()
+                            || entry.value.get("component").is_none(),
+                    },
+                    _ => Slot::Other,
+                }
+            }
+            _ => Slot::Other,
+        }
+    }
+
+    fn begin_value(&mut self, ch: char) -> Result<(), String> {
+        match self.slot() {
+            Slot::Update | Slot::Component if ch != '{' => {
+                return Err("expected narrative object".into());
+            }
+            Slot::Components if ch != '[' => return Err("expected narrative components".into()),
+            Slot::Identity(_) | Slot::Text { .. } if ch != '"' => {
+                return Err("expected narrative string".into());
+            }
+            Slot::Text { identity_pending } => {
+                self.active = Some(NarrativeEvent {
+                    message_index: self.target.message_index,
+                    surface_id: self.target.surface_id.clone(),
+                    component_id: self.target.component_id.clone(),
+                    text: String::new(),
+                    closed: false,
+                    identity_pending,
+                });
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn consume(&mut self, delta: &str) -> Result<(), String> {
@@ -155,6 +232,7 @@ impl ToolArguments {
                 self.phase = if object { Phase::Key } else { Phase::Value };
             }
             if self.phase == Phase::Value {
+                self.begin_value(ch)?;
                 match self.stack.len() {
                     1 if ch != '[' => return Err("expected messages array".into()),
                     2 if ch != '{' || self.messages.len() >= MAX_MESSAGES => {
@@ -179,9 +257,6 @@ impl ToolArguments {
                     self.phase = Phase::First;
                 }
                 (Phase::Key | Phase::Value, '"') => {
-                    if self.phase == Phase::Value {
-                        self.active = self.target();
-                    }
                     self.quoted = true;
                 }
                 (Phase::Colon, ':') => self.phase = Phase::Value,
@@ -200,6 +275,19 @@ impl ToolArguments {
     }
 
     fn complete(&mut self, value: Value) -> Result<(), String> {
+        let matches = match self.slot() {
+            Slot::Identity(expected) => value.as_str() == Some(expected),
+            Slot::Component => ["id", "component", "text"]
+                .iter()
+                .all(|key| value.get(*key).is_some()),
+            Slot::Components => value.get(self.target.component_index).is_some(),
+            Slot::Update => value.get("surfaceId").is_some() && value.get("components").is_some(),
+            Slot::Message => value.get("updateComponents").is_some(),
+            _ => true,
+        };
+        if !matches {
+            return Err("missing or conflicting narrative target".into());
+        }
         self.phase = Phase::Delimiter;
         match self.stack.len() {
             0 => {
@@ -226,6 +314,9 @@ impl ToolArguments {
     pub fn finish(self, authoritative: &Value) -> Result<(), String> {
         if self.phase != Phase::Done {
             return Err("incomplete or rejected tool arguments".into());
+        }
+        if self.messages.len() <= self.target.message_index {
+            return Err("tool arguments ended before the narrative target".into());
         }
         if !authoritative.as_object().is_some_and(|args| {
             args.len() == 1
@@ -306,9 +397,18 @@ mod tests {
 
     const PREFIX: &str = r#"{"messages":[{},{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"summary","component":"Narrative","text":""#;
 
+    fn target() -> NarrativeTarget {
+        NarrativeTarget {
+            message_index: 1,
+            component_index: 0,
+            surface_id: "report".into(),
+            component_id: "summary".into(),
+        }
+    }
+
     #[test]
-    fn emits_only_complete_scalars_then_an_empty_close_and_next_component() {
-        let mut decoder = ToolArguments::default();
+    fn emits_only_complete_scalars_then_an_empty_close_and_ignores_next_component() {
+        let mut decoder = ToolArguments::new(target());
         assert_eq!(decoder.push(PREFIX).unwrap(), [json!({})]);
         assert!(decoder.take_narrative_events().is_empty());
         let body = r#"中\"\\\/\b\f\n\r\t\u4e2d\uD83D\uDE00"#;
@@ -317,6 +417,7 @@ mod tests {
             assert!(decoder.push(&ch.to_string()).unwrap().is_empty());
             for event in decoder.take_narrative_events() {
                 assert!(!event.closed);
+                assert!(!event.identity_pending);
                 assert_eq!(event.message_index, 1);
                 assert_eq!(event.surface_id, "report");
                 assert_eq!(event.component_id, "summary");
@@ -328,16 +429,15 @@ mod tests {
         let end = r#""},{"component":"Narrative","id":"two","text":"二段"}]}}]}"#;
         assert_eq!(decoder.push(end).unwrap().len(), 1);
         let events = decoder.take_narrative_events();
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 1);
         assert!(events[0].closed && events[0].text.is_empty());
-        assert!(events[1].closed && events[1].text == "二段" && events[1].component_id == "two");
         let args = serde_json::from_str(&format!("{PREFIX}{body}{end}")).unwrap();
         decoder.finish(&args).unwrap();
     }
 
     #[test]
     fn groups_text_by_push_and_distinguishes_adjacent_messages() {
-        let mut decoder = ToolArguments::default();
+        let mut decoder = ToolArguments::new(target());
         decoder.push(PREFIX).unwrap();
         decoder.push(r#"甲乙\uD83D"#).unwrap();
         let events = decoder.take_narrative_events();
@@ -348,29 +448,120 @@ mod tests {
         let delta = r#"\uDE00"}]}},{"updateComponents":{"surfaceId":"report","components":[{"id":"two","component":"Narrative","text":"下一条"#;
         assert_eq!(decoder.push(delta).unwrap().len(), 1);
         let events = decoder.take_narrative_events();
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 1);
         assert!(events[0].closed && events[0].message_index == 1 && events[0].text == "😀");
-        assert!(!events[1].closed && events[1].message_index == 2 && events[1].text == "下一条");
     }
 
     #[test]
-    fn defers_unknown_order_and_ignores_nested_lookalikes() {
+    fn only_the_bound_component_streams_even_with_identical_neighbors_and_nested_text() {
         let input = r#"{"messages":[
-            {"createSurface":{"surfaceId":"s","components":[{"id":"x","component":"Narrative","text":"a"}]}},
-            {"updateComponents":{"components":[{"id":"x","component":"Narrative","text":"b"}],"surfaceId":"s"}},
-            {"updateComponents":{"surfaceId":"s","components":[
-                {"text":"c","id":"x","component":"Narrative"},
-                {"id":"x","component":"Text","text":"d"},
-                {"id":"x","component":"Narrative","nested":{"text":"e"}},
-                {"nested":{"id":"x","component":"Narrative","text":"f"}}
-            ]}}
+            {"updateComponents":{"surfaceId":"report","components":[{},{"id":"summary","component":"Narrative","text":"a"}]}},
+            {"updateComponents":{"components":[
+                {"id":"summary","component":"Narrative","text":"b"},
+                {"nested":{"text":"c"},"text":"d","id":"summary","component":"Narrative"},
+                {"nested":{"id":"summary","component":"Narrative","text":"e"}}
+            ],"surfaceId":"report"}},
+            {"createSurface":{"surfaceId":"report","components":[{"id":"summary","component":"Narrative","text":"f"}]}}
         ]}"#;
-        let mut decoder = ToolArguments::default();
+        let mut decoder = ToolArguments::new(NarrativeTarget {
+            component_index: 1,
+            ..target()
+        });
         assert_eq!(decoder.push(input).unwrap().len(), 3);
-        assert!(decoder.take_narrative_events().is_empty());
+        let events = decoder.take_narrative_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].text, "d");
+        assert!(events[0].identity_pending && events[0].closed);
         decoder
             .finish(&serde_json::from_str(input).unwrap())
             .unwrap();
+    }
+
+    #[test]
+    fn streams_before_the_quote_for_every_identity_field_order() {
+        let id = r#""id":"summary""#;
+        let kind = r#""component":"Narrative""#;
+        let body = r#""text":"正文""#;
+        for fields in [
+            [id, kind, body],
+            [kind, id, body],
+            [id, body, kind],
+            [kind, body, id],
+            [body, id, kind],
+            [body, kind, id],
+        ] {
+            for surface_first in [true, false] {
+                let components = format!(r#""components":[{{{}}}]"#, fields.join(","));
+                let surface = r#""surfaceId":"report""#;
+                let update = if surface_first {
+                    [surface, components.as_str()]
+                } else {
+                    [components.as_str(), surface]
+                };
+                let input = format!(
+                    r#"{{"messages":[{{}},{{"updateComponents":{{{}}}}}]}}"#,
+                    update.join(",")
+                );
+                let (head, tail) = input.split_once("文").unwrap();
+                let mut decoder = ToolArguments::new(target());
+                decoder.push(head).unwrap();
+                let pending = !surface_first || fields[2] != body;
+                let events = decoder.take_narrative_events();
+                assert_eq!(events.len(), 1);
+                let first = &events[0];
+                assert_eq!(first.text, "正");
+                assert_eq!(first.component_id, "summary");
+                assert_eq!(first.surface_id, "report");
+                assert_eq!(first.identity_pending, pending);
+                assert!(!first.closed);
+                decoder.push(&format!("文{tail}")).unwrap();
+                let events = decoder.take_narrative_events();
+                assert_eq!(events.len(), 1);
+                assert!(events[0].closed && events[0].text == "文");
+                assert_eq!(events[0].identity_pending, pending);
+                decoder
+                    .finish(&serde_json::from_str(&input).unwrap())
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_conflicts_when_known_and_missing_fields_at_container_close() {
+        let start = r#"{"messages":[{},{"updateComponents":{"#;
+        for suffix in [
+            r#""surfaceId":"wrong""#,
+            r#""components":[{"component":"Text""#,
+            r#""components":[{"id":"other""#,
+            r#""components":[{"id":null"#,
+            r#""components":[{"id":"summary","component":"Narrative","text":{}"#,
+            r#""components":[{"id":"summary","component":"Narrative"}"#,
+            r#""components":[]"#,
+            r#""surfaceId":"report"}"#,
+        ] {
+            let mut decoder = ToolArguments::new(target());
+            assert!(
+                decoder.push(&format!("{start}{suffix}")).is_err(),
+                "{suffix}"
+            );
+            assert!(decoder.take_narrative_events().is_empty());
+        }
+        for suffix in [
+            r#"","id":"wrong""#,
+            r#"","component":"Text""#,
+            r#"","component":"Narrative"}"#,
+            r#"","id":"summary"}"#,
+            r#"","id":"summary","component":"Narrative"}],"surfaceId":"other""#,
+            r#"","id":"summary","component":"Narrative"}]}"#,
+        ] {
+            let mut decoder = ToolArguments::new(target());
+            decoder.push(start).unwrap();
+            decoder.push(r#""components":[{"text":"preview"#).unwrap();
+            assert_eq!(decoder.take_narrative_events()[0].text, "preview");
+            assert!(decoder.push(suffix).is_err(), "{suffix}");
+            assert!(decoder.take_narrative_events().is_empty());
+            assert!(decoder.push("").is_err());
+        }
     }
 
     #[test]
@@ -382,7 +573,7 @@ mod tests {
             r#"x","text":"dup"#,
             "x\n",
         ] {
-            let mut decoder = ToolArguments::default();
+            let mut decoder = ToolArguments::new(target());
             decoder.push(PREFIX).unwrap();
             assert!(decoder.push(input).is_err());
             assert!(decoder.take_narrative_events().is_empty());
@@ -391,7 +582,7 @@ mod tests {
 
     #[test]
     fn emits_each_object_at_its_closing_brace_across_character_boundaries() {
-        let mut decoder = ToolArguments::default();
+        let mut decoder = ToolArguments::new(target());
         let first =
             r#"{"text":"报表 \" } ] \\ \uD83D\uDE00","data":[true,null,-3,4,0.5,{"id":1}]}"#;
         let expected: Value = serde_json::from_str(first).unwrap();
@@ -400,12 +591,13 @@ mod tests {
             entries.extend(decoder.push(&ch.to_string()).unwrap());
         }
         assert_eq!(entries, std::slice::from_ref(&expected));
-        assert_eq!(
-            decoder.push(",{},{} ] } \n").unwrap(),
-            [json!({}), json!({})]
-        );
+        let bound = json!({"updateComponents":{"surfaceId":"report","components":[
+            {"id":"summary","component":"Narrative","text":"bound"}
+        ]}});
+        let trailing = format!(",{bound},{{}} ] }} \n");
+        assert_eq!(decoder.push(&trailing).unwrap(), [bound.clone(), json!({})]);
         decoder
-            .finish(&json!({"messages":[expected,{},{}]}))
+            .finish(&json!({"messages":[expected,bound,{}]}))
             .unwrap();
     }
 
@@ -420,7 +612,7 @@ mod tests {
             r#"{"messages":[{"v":"\q"}]}"#,
             r#"{"messages":[{}]} {}"#,
         ] {
-            let mut decoder = ToolArguments::default();
+            let mut decoder = ToolArguments::new(target());
             assert!(decoder.push(bad).is_err(), "{bad}");
             assert!(decoder.finish(&json!({"messages":[{}]})).is_err());
         }
@@ -428,26 +620,38 @@ mod tests {
 
     #[test]
     fn requires_complete_document_and_matching_tool_end() {
-        let mut decoder = ToolArguments::default();
+        let mut decoder = ToolArguments::new(target());
         decoder.push(r#"{"messages":[{}"#).unwrap();
         assert!(decoder.finish(&json!({"messages":[{}]})).is_err());
 
-        let mut decoder = ToolArguments::default();
+        let mut decoder = ToolArguments::new(target());
         decoder.push(r#"{"messages":[{}]}"#).unwrap();
+        assert!(decoder.finish(&json!({"messages":[{}]})).is_err());
+
+        let mut decoder = ToolArguments::new(target());
+        decoder.push(PREFIX).unwrap();
+        decoder.push(r#"streamed"}]}}]}"#).unwrap();
         assert!(
             decoder
-                .finish(&json!({"messages":[{"extra":true}]}))
+                .finish(
+                    &json!({"messages":[{},{"updateComponents":{"surfaceId":"report","components":[
+                    {"id":"summary","component":"Narrative","text":"different"}
+                ]},"version":"1.0"}]})
+                )
                 .is_err()
         );
     }
 
     #[test]
     fn enforces_cumulative_limits() {
-        let mut decoder = ToolArguments::default();
+        let mut decoder = ToolArguments::new(target());
         decoder.push("{").unwrap();
         assert!(decoder.push(&" ".repeat(MAX_BYTES)).is_err());
 
-        let mut decoder = ToolArguments::default();
+        let mut decoder = ToolArguments::new(NarrativeTarget {
+            message_index: MAX_MESSAGES,
+            ..target()
+        });
         decoder.push(r#"{"messages":["#).unwrap();
         decoder.push(&"{},".repeat(MAX_MESSAGES)).unwrap();
         assert!(decoder.push("{}").is_err());
