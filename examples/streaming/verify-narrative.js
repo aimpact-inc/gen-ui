@@ -12,13 +12,16 @@ function narrative(texts) {
   return texts.slice(heading + 1, end < 0 ? undefined : end).join("");
 }
 
+const observed = new Set();
 function openBody() {
   const texts = app.texts();
   const open = texts.some(text => text.startsWith("正在生成经营解读 · "));
   if (!open || !texts.includes("尚未提交")) return "";
   const body = narrative(texts);
-  // A trailing delimiter can still resolve. Compare stable text between samples.
-  return body.includes("*") ? "" : body;
+  // This report uses asterisks only for emphasis. Never skip a leaking sample.
+  if (body.includes("*")) throw new Error("Raw emphasis delimiter in the live Narrative");
+  if (body) observed.add(body);
+  return body;
 }
 
 function checkFormat(item, minimum) {
@@ -36,8 +39,8 @@ await app.waitUntil(() => openBody().includes("营收增速"), { timeout: 25000 
 checkFormat("preview", 1);
 const first = openBody();
 if (!first) throw new Error("No open Narrative at the first sample");
-await app.screenshot("target/narrative-first.png");
-
+// Screenshot capture can outlast a fast model's remaining output. Measure both
+// styles first and keep polling the live body between the two observations.
 await app.waitUntil(() => {
   const body = openBody();
   return body.includes("利润结构") && body.length >= first.length + 12;
@@ -49,11 +52,15 @@ if (!second.startsWith(first) || second.length <= first.length) {
 }
 await app.screenshot("target/narrative-growing.png");
 
-await app.waitFor("已提交 v1", { timeout: 10000 });
+await app.waitUntil(() => {
+  openBody();
+  return app.texts().includes("已提交 v1");
+}, { timeout: 10000 });
 checkFormat("report", 3);
 const final = narrative(app.texts());
-if (!final.startsWith(second) || final.length <= second.length) {
+if (!final.startsWith(second) || final.length <= second.length || final.includes("*")) {
   throw new Error("The committed Narrative did not extend both rendered prefixes");
 }
 console.log("rendered characters", ...[first, second, final].map(s => [...s].length));
+console.log("clean_prefixes=" + observed.size);
 await app.screenshot("target/narrative-final.png");

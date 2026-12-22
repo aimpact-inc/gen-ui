@@ -5,6 +5,7 @@ use crate::{A2uiMessage, CoreError, ErrorCode, ValidationConfig, parse_message};
 
 /// One atomic stream of up to 1024 createSurface/updateComponents messages for a single surface.
 /// A smaller policy message limit wins. Dropping the session cancels it.
+/// Parsing and integrity checks are always strict, whatever the validator's own defaults allow.
 #[derive(Debug)]
 pub struct StreamingSurfaceSession {
     surface_id: String,
@@ -37,9 +38,9 @@ impl StreamingSurfaceSession {
     }
 
     /// Stages a complete wire message. Any rejected message invalidates the whole session.
-    pub fn push_message(&mut self, message: Value) -> Result<(), Vec<CoreError>> {
+    pub fn push_message(&mut self, message: &Value) -> Result<(), Vec<CoreError>> {
         if self.failed.is_empty()
-            && let Err(errors) = self.stage(&message)
+            && let Err(errors) = self.stage(message)
         {
             self.failed = errors;
             self.preview = None;

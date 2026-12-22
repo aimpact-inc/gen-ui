@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use gen_ui_core::binding::parse_data_binding;
 use gen_ui_core::pointer::parse_pointer;
+use gen_ui_core::text::parse_model_text_preview;
 use gen_ui_core::visibility::filter_value_of;
 use nsh_base::text_view::Document;
 use nsh_base::{
@@ -23,7 +24,7 @@ use nsh_core::{AccessibilityValue, JsonValue, LiveRegion, ResizeMode, prelude::*
 use serde_json::Value;
 
 use crate::model_text::{
-    CITATION_NODE_NAME, parse_model_text, parse_model_text_with_citations, text_format_of,
+    CITATION_NODE_NAME, parse_model_text_with_citations, text_format_of, to_nsh_document,
 };
 use crate::surface::NodeRenderCtx;
 use crate::types::{DiagnosticKind, LeafAccessibility, StandardStrings, SurfaceDiagnosticEvent};
@@ -538,8 +539,9 @@ fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
                     model_text_view(
                         move || {
                             prefix.with(|p| {
-                                let parsed = parse_model_text(p.as_deref()?, format?).ok()?;
-                                Some(parsed.document)
+                                let parsed =
+                                    parse_model_text_preview(p.as_deref()?, format?).ok()?;
+                                Some(to_nsh_document(&parsed.document))
                             })
                         },
                         false,

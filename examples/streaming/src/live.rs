@@ -10,7 +10,7 @@ use nsh_core::prelude::*;
 use serde_json::{Value, json};
 
 use crate::{
-    arguments::{NarrativeEvent, ToolArguments},
+    arguments::{NarrativeEvent, NarrativeTarget, ToolArguments},
     control,
     pi::{Event, PiStream},
     playback::snapshot,
@@ -73,6 +73,53 @@ fn initial_message(replay: bool) -> Value {
     }
 }
 
+struct ReportRequest {
+    prompt: String,
+    target: NarrativeTarget,
+    pending_reset: Option<Value>,
+}
+
+fn report_request(replay: bool) -> Result<ReportRequest, String> {
+    let mut messages: Vec<Value> = serde_json::from_str(include_str!("report-updates.json"))
+        .map_err(|e| format!("报告模板无法解析 · {e}"))?;
+    let initial = initial_message(replay);
+    messages.insert(0, initial.clone());
+
+    // The ordered template binds the destination before any model text arrives.
+    // The first message only creates or resets the layout, including on replay.
+    let mut target = None;
+    for (message_index, message) in messages.iter().enumerate().skip(1) {
+        let update = &message["updateComponents"];
+        let components = update["components"]
+            .as_array()
+            .ok_or("报告模板缺少组件列表")?;
+        for (component_index, component) in components.iter().enumerate() {
+            if component["id"] != SUMMARY {
+                continue;
+            }
+            if target.is_some()
+                || update["surfaceId"] != REPORT
+                || component["component"] != "Narrative"
+                || !component["text"].is_string()
+            {
+                return Err("报告模板中的经营解读位置不明确".into());
+            }
+            target = Some(NarrativeTarget {
+                message_index,
+                component_index,
+                surface_id: REPORT.into(),
+                component_id: SUMMARY.into(),
+            });
+        }
+    }
+    let template = json!({ "messages": messages });
+    Ok(ReportRequest {
+        prompt: format!("{}\n{template}", include_str!("report-prompt.txt")),
+        target: target.ok_or("报告模板缺少经营解读")?,
+        pending_reset: replay.then_some(initial),
+    })
+}
+
 fn stage(
     session: &mut StreamingSurfaceSession,
     reset: Option<Value>,
@@ -82,14 +129,13 @@ fn stage(
         return Err("首条消息未重置整个报告".into());
     }
     session
-        .push_message(message)
+        .push_message(&message)
         .map_err(|errors| format!("A2UI 校验失败 · {:?}", errors[0].code))
 }
 
 /// Kept outside the session. The server's complete message alone can replace a component.
 #[derive(Default)]
 struct Draft {
-    message: usize,
     text: String,
     closed: bool,
     first_frame: Option<Instant>,
@@ -110,9 +156,10 @@ impl Draft {
         if part.closed {
             let early = self.first_frame.is_some_and(|t| t < received);
             eprintln!(
-                "ui_present narrative_close_ms={} chars={} preview_before_quote={early}",
+                "ui_present narrative_close_ms={} chars={} preview_before_quote={early} identity_pending_at_text={}",
                 (received - started).as_millis(),
-                self.text.chars().count()
+                self.text.chars().count(),
+                part.identity_pending
             );
         }
         Ok(())
@@ -129,7 +176,7 @@ impl Draft {
 
 struct Run {
     source: PiStream,
-    decoder: ToolArguments,
+    decoder: Option<ToolArguments>,
     session: StreamingSurfaceSession,
     pending_reset: Option<Value>,
     started: Instant,
@@ -146,14 +193,12 @@ impl Run {
             return Err("请设置 GEN_UI_MODEL 为 Pi 的模型名称".into());
         }
         let started = Instant::now();
-        let replay = validator.has_surface(REPORT);
-        let first = initial_message(replay);
-        let prompt = include_str!("report-prompt.txt").replace("FIRST_MESSAGE", &first.to_string());
-        let source = PiStream::start(model, &prompt)?;
+        let request = report_request(validator.has_surface(REPORT))?;
+        let source = PiStream::start(model, &request.prompt)?;
         Ok(Self {
             source,
-            pending_reset: replay.then_some(first),
-            decoder: ToolArguments::default(),
+            pending_reset: request.pending_reset,
+            decoder: Some(ToolArguments::new(request.target)),
             session: StreamingSurfaceSession::new(validator, REPORT),
             started,
             deltas: 0,
@@ -165,8 +210,9 @@ impl Run {
     }
 
     fn delta(&mut self, delta: &str, received: Instant) -> Result<(), String> {
-        let messages = self.decoder.push(delta)?;
-        let mut parts = self.decoder.take_narrative_events().into_iter().peekable();
+        let decoder = self.decoder.as_mut().ok_or("工具参数已经结束")?;
+        let messages = decoder.push(delta)?;
+        let mut parts = decoder.take_narrative_events().into_iter().peekable();
         // A Pi delta can contain the end of one message and the start of the next.
         // Qualify each text prefix against the last complete tree before its message.
         let mut messages = messages.into_iter();
@@ -176,21 +222,17 @@ impl Run {
                 .is_some_and(|p| p.message_index == self.messages)
             {
                 let part = parts.next().unwrap();
-                if part.surface_id != REPORT
-                    || part.component_id != SUMMARY
-                    || !self
-                        .session
-                        .preview()
-                        .and_then(|s| s.components.get(SUMMARY))
-                        .is_some_and(|c| c.component.component == "Narrative")
+                if !self
+                    .session
+                    .preview()
+                    .and_then(|s| s.components.get(SUMMARY))
+                    .is_some_and(|c| c.component.component == "Narrative")
                 {
-                    continue;
+                    return Err("尚未挂载经营解读组件".into());
                 }
-                let draft = self.draft.get_or_insert_with(|| Draft {
-                    message: self.messages,
-                    ..Draft::default()
-                });
-                draft.append(part, received, self.started)?;
+                self.draft
+                    .get_or_insert_default()
+                    .append(part, received, self.started)?;
             }
             let Some(message) = messages.next() else {
                 break;
@@ -223,7 +265,10 @@ impl Run {
                         self.deltas,
                         self.messages
                     );
-                    std::mem::take(&mut self.decoder).finish(&args)?;
+                    self.decoder
+                        .take()
+                        .ok_or("工具参数已经结束")?
+                        .finish(&args)?;
                 }
                 Event::Done => return Ok(true),
             }
@@ -292,14 +337,14 @@ pub fn panel(model: String) -> impl IntoElement {
                             (now - active.started).as_millis(), draft.text.chars().count());
                     }
                     let previous = active.messages;
-                    let previous_prefix = active.draft.as_ref().map(|d| (d.message, d.text.len()));
+                    let previous_prefix = active.draft.as_ref().map(|d| d.text.len());
                     let done = active.poll()?;
                     counts.set((active.deltas, active.messages));
                     if !done {
                         if previous != active.messages {
                             surface.set(active.session.preview().map(snapshot));
                         }
-                        if previous_prefix != active.draft.as_ref().map(|d| (d.message, d.text.len())) {
+                        if previous_prefix != active.draft.as_ref().map(|d| d.text.len()) {
                             narrative.set(active.draft.as_ref().filter(|d| !d.text.is_empty()).map(Draft::preview));
                         }
                         if let Some(draft) = &active.draft && !draft.closed {
@@ -406,30 +451,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replay_example_identifies_the_narrative_before_its_text_closes() {
-        let mut decoder = ToolArguments::default();
-        let wire = json!({"messages":[initial_message(true)]}).to_string();
-        let (before, _) = wire.split_once("等待经营解读…").unwrap();
-        assert!(decoder.push(&format!("{before}增长")).unwrap().is_empty());
-        let events = decoder.take_narrative_events();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].component_id, SUMMARY);
-        assert_eq!(events[0].text, "增长");
-        assert!(!events[0].closed);
+    fn live_template_only_previews_the_analysis_not_the_layout_reset() {
+        for replay in [false, true] {
+            let request = report_request(replay).unwrap();
+            let wire = request.prompt.lines().last().unwrap();
+            let (before, tail) = wire.split_once("季度要点").unwrap();
+            let mut decoder = ToolArguments::new(request.target);
+            let complete = decoder.push(&format!("{before}季度要点")).unwrap();
+            let events = decoder.take_narrative_events();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].message_index, complete.len());
+            assert_eq!(events[0].text, "**季度要点");
+            assert!(!events[0].closed);
+            decoder.push(tail).unwrap();
+            decoder
+                .finish(&serde_json::from_str(wire).unwrap())
+                .unwrap();
+        }
     }
 
     #[test]
     fn a_title_only_replay_cannot_expose_previous_analysis() {
         let mut live = validator();
         let mut first = StreamingSurfaceSession::new(&live, REPORT);
-        first.push_message(initial_message(false)).unwrap();
+        first.push_message(&initial_message(false)).unwrap();
         let update = |id: &str, text: &str| {
             json!({
                 "version":"1.0","updateComponents":{"surfaceId":REPORT,
                     "components":[{"id":id,"component":"Text","text":text}]}
             })
         };
-        first.push_message(update("summary", "旧分析")).unwrap();
+        first.push_message(&update("summary", "旧分析")).unwrap();
         first.finish(&mut live).unwrap();
         let mut draft = StreamingSurfaceSession::new(&live, REPORT);
         let reset = initial_message(true);

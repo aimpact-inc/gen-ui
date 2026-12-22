@@ -228,6 +228,32 @@ pub fn parse_model_text(
     text: &str,
     format: TextFormat,
 ) -> Result<ParsedModelText, TextMarkupError> {
+    parse_text(text, format, false)
+}
+
+/// Parses an unfinished prefix for display. Pending emphasis is withheld only
+/// in the open block. Validate the complete source with [`parse_model_text`].
+pub fn parse_model_text_preview(
+    text: &str,
+    format: TextFormat,
+) -> Result<ParsedModelText, TextMarkupError> {
+    parse_text(text, format, true)
+}
+
+/// Drops a last line that is still blank, with the one line break before it. The next character
+/// can continue the block above, so that block stays open. A blank line still ends it.
+fn without_pending_line(text: &str) -> &str {
+    let body = text.trim_end_matches([' ', '\t']);
+    body.strip_suffix("\r\n")
+        .or_else(|| body.strip_suffix(['\n', '\r']))
+        .unwrap_or(text)
+}
+
+fn parse_text(
+    text: &str,
+    format: TextFormat,
+    preview: bool,
+) -> Result<ParsedModelText, TextMarkupError> {
     if format == TextFormat::Plain {
         let content = if text.is_empty() {
             Vec::new()
@@ -244,8 +270,14 @@ pub fn parse_model_text(
         });
     }
 
+    let text = if preview {
+        without_pending_line(text)
+    } else {
+        text
+    };
     let mut scan = Scan {
         source: text,
+        preview,
         rejected: None,
     };
     let lines = split_lines(text);
@@ -378,6 +410,7 @@ impl Span {
 
 struct Scan<'a> {
     source: &'a str,
+    preview: bool,
     rejected: Option<(usize, String)>,
 }
 
@@ -656,6 +689,18 @@ fn parse_blocks(lines: &[Line], scan: &mut Scan<'_>) -> Vec<BlockNode> {
             i = end;
             continue;
         }
+        // A bullet by itself can still become a list. With a star bullet,
+        // even the next strong opener can temporarily look like a thematic break.
+        if scan.preview && line.eol_byte == scan.source.len() {
+            let tail = line.text.trim_matches(' ');
+            if matches!(tail, "-" | "+" | "*")
+                || tail
+                    .strip_prefix("* ")
+                    .is_some_and(|body| matches!(body, "*" | "**"))
+            {
+                break;
+            }
+        }
         if is_break_line(&line.text) {
             blocks.push(literal_block(&[trimmed_line_span(line)], scan));
             i += 1;
@@ -862,8 +907,22 @@ impl Drop for ParseInlineNode {
 }
 
 fn parse_inline(span: &Span, scan: &mut Scan<'_>) -> Vec<InlineNode> {
-    let mut nodes = tokenize(span);
+    let open = scan.preview && span.eol_byte == scan.source.len();
+    let mut nodes = tokenize(span, open);
     resolve_emphasis(&mut nodes, scan);
+    if open {
+        // Resolved spans and code already own their children. Only top-level
+        // delimiter runs can still match a future closer. Keep intraword
+        // single stars (multiplication) and underscore identifiers literal.
+        nodes.retain(|node| match node {
+            ParseInlineNode::Delim(d) => {
+                let frontier = d.start == 0 && d.byte_at[d.end - 1] + 1 == scan.source.len();
+                let opener = d.can_open && (!d.can_close || d.length > 1);
+                !(frontier || opener)
+            }
+            _ => true,
+        });
+    }
     check_projection(scan, &nodes);
     if scan.rejected.is_some() {
         Vec::new()
@@ -908,7 +967,7 @@ fn trim_code_span(code: String) -> String {
     }
 }
 
-fn tokenize(span: &Span) -> Vec<ParseInlineNode> {
+fn tokenize(span: &Span, open: bool) -> Vec<ParseInlineNode> {
     let input = &span.chars;
     let mut nodes = Vec::new();
     let mut text_chars = Vec::new();
@@ -943,6 +1002,9 @@ fn tokenize(span: &Span) -> Vec<ParseInlineNode> {
                 i = close + run;
                 continue;
             }
+            // Keep a pending code span literal, including its stars and raw
+            // HTML checks, until a matching backtick run actually arrives.
+            let run = if open { input.len() - i } else { run };
             text_chars.extend_from_slice(&input[i..i + run]);
             text_u16.extend_from_slice(&span.u16_at[i..i + run]);
             text_byte.extend_from_slice(&span.byte_at[i..i + run]);
@@ -1067,6 +1129,16 @@ fn resolve_emphasis(nodes: &mut Vec<ParseInlineNode>, scan: &mut Scan<'_>) {
             ParseInlineNode::Delim(d) => d.end - d.start,
             _ => unreachable!(),
         };
+        // The first byte of a possible strong closer must not briefly turn
+        // its body into italic text or leave half of the opener visible.
+        if scan.preview
+            && opener_rem == 2
+            && closer_rem == 1
+            && let ParseInlineNode::Delim(d) = &nodes[i]
+            && d.byte_at[d.end - 1] + 1 == scan.source.len()
+        {
+            break;
+        }
         let use_count = if opener_rem >= 2 && closer_rem >= 2 {
             2
         } else {
@@ -1518,6 +1590,70 @@ mod tests {
                     },
                 ]
             }]
+        );
+    }
+
+    #[test]
+    fn every_markdown_preview_prefix_keeps_words_without_pending_markers() {
+        let mut source = String::new();
+        let mut expected = String::new();
+        for (fragment, visible) in [
+            ("**", false),
+            ("季度要点", true),
+            ("**\n\n- **", false),
+            ("营收增速", true),
+            ("**", false),
+            ("：提升", true),
+            ("\n- __", false),
+            ("利润结构", true),
+            ("__", false),
+            ("：稳定", true),
+            ("\n\n* **", false),
+            ("信息边界", true),
+            ("\r\n  ", false),
+            ("缩进续行", true),
+            ("**\n\n**", false),
+            ("跨行", true),
+            ("\n", false),
+            ("强调", true),
+            ("**", false),
+        ] {
+            for ch in fragment.chars() {
+                source.push(ch);
+                if visible {
+                    expected.push(ch);
+                }
+                let parsed = parse_model_text_preview(&source, TextFormat::MarkdownSubset).unwrap();
+                assert_eq!(parsed.plain_text.replace('\n', ""), expected, "{source:?}");
+            }
+        }
+        assert_eq!(
+            parse_model_text_preview(&source, TextFormat::MarkdownSubset),
+            md(&source)
+        );
+    }
+
+    #[test]
+    fn preview_keeps_literal_punctuation_code_and_final_validation_separate() {
+        let preview = |s| parse_model_text_preview(s, TextFormat::MarkdownSubset);
+        for literal in ["2 * 3 = 6", "2*3", "snake_case", "`**stars", "***"] {
+            assert_eq!(preview(literal).unwrap().plain_text, literal);
+        }
+        let mixed = "**完成** 和 `**`，**信息*";
+        assert_eq!(
+            preview(mixed).unwrap().document,
+            md("**完成** 和 `**`，信息").unwrap().document
+        );
+        assert_eq!(md(mixed).unwrap().plain_text, "完成 和 **，*信息");
+        assert_eq!(preview("**完成\n\n").unwrap().plain_text, "**完成");
+        assert_eq!(md("```\n").unwrap().plain_text, "```\n");
+        assert_eq!(preview("<**script"), Err(raw_html_at(0)));
+        assert_eq!(preview("**<br>"), Err(raw_html_at(2)));
+        assert_eq!(
+            parse_model_text_preview("**信", TextFormat::Plain)
+                .unwrap()
+                .plain_text,
+            "**信"
         );
     }
 

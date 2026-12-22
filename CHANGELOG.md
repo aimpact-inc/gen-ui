@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `gen-ui-core`: `StreamingSurfaceSession` stages the messages of one surface as they arrive. It
+  keeps the last complete tree as a read-only preview and commits one revision when the stream
+  finishes (#86).
+- `gen-ui-core`: `parse_model_text_preview` parses an unfinished model-text prefix and withholds
+  pending emphasis markers. Validate the complete text with `parse_model_text` (#106).
+- `gen-ui-nsh`: `narrative_preview` prop on `gen_ui_surface()` (`NarrativePreview`). It shows
+  in-progress text in one mounted `Narrative` without changing the surface or its revision. The
+  TSX wrapper does not expose it (#98, #101).
+
+### Changed
+
+- `gen-ui-core`: `SurfaceValidator::commit_prepared` also rejects a batch prepared on an unrelated
+  validator, or on a clone that has diverged, with `StaleRevision` (#86).
+
 ## [0.6.0] - 2026-12-17
 
 Upgrades the native Rust NSH renderer (`gen-ui-nsh`) and hybrid NSH package (`nsh-gen-ui`) from

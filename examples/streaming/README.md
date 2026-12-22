@@ -26,10 +26,11 @@ read-only. No API key, network service or workbook is involved.
 Install Pi CLI and configure a provider with tool-call streaming. The demo uses
 Pi's JSONL events and its own [read-only tool](ui-present.ts). Pi supplies the
 extension's TypeScript dependencies. Run `pi --list-models` to choose a model.
-The following example was tested with Pi 1.10.0 on macOS.
+The native checks use Pi 1.10.0 on macOS. Choose either model below.
 
 ```sh
 GEN_UI_MODEL=zai/glm-5.4 cargo run --manifest-path examples/streaming/Cargo.toml
+GEN_UI_MODEL=zai/glm-5.3-flash cargo run --manifest-path examples/streaming/Cargo.toml
 ```
 
 Click **实时生成** to start one model request. This sends a [fictional report
@@ -62,14 +63,17 @@ Check that content appears while the version still reads **尚未提交**, then
 confirm `preview_before_end=true` and a single increment of `rev`. Cancel a
 second request and verify that v1 and the original content return.
 
-For a repeatable native check, run the following from `examples/streaming`.
-It starts one real request. Before the JSON closing quote, the driver reads
+For repeatable native checks, run these commands from `examples/streaming`.
+Each starts one real request. Before the JSON closing quote, the driver reads
 the title's resolved font weight and counts native bullet markers in the
 summary twice. It then checks that the committed document still has a bold
-title, three bullets and the observed text. Screenshots go to
-`target/narrative-{first,growing,final}.png`.
+title, three bullets and the observed text. This fixture uses asterisks only
+as emphasis delimiters. The driver rejects any sampled preview containing
+one. The current run writes `target/narrative-{growing,final}.png` after both
+style samples so screenshot capture cannot delay the second measurement.
 
 ```sh
+GEN_UI_MODEL=zai/glm-5.3-flash node check-live-markdown.mjs
 GEN_UI_MODEL=zai/glm-5.4 node check-live-markdown.mjs
 ```
 
@@ -78,6 +82,9 @@ The runner compares both `preview_style_ms` observations with
 unescaped closing quote. The test starts timing before the button press,
 so its elapsed times include dispatch to the app. Both style samples must
 precede the quote. `tool_end_ms` measures the end of the entire call.
+`identity_pending_at_text=true` means the body started before at least one of
+`surfaceId`, `id` or `component` arrived. A provider that buffers all arguments
+until completion cannot provide a live preview.
 
 ## How it works
 
@@ -99,19 +106,22 @@ precede the quote. `tool_end_ms` measures the end of the entire call.
 - [The desktop window](src/lib.rs) feeds each validated snapshot into `gen_ui_surface`
   under a separate preview item key. Previews and committed reports live in memory.
   Each live frame coalesces available messages into a snapshot.
-- The first report message mounts a Narrative with id `summary`. Its later
-  `updateComponents` message must identify the surface before the components
-  array and provide the component id and type before `text` for early display.
-  If the provider buffers the response or emits identifying fields late, the
-  body can appear only once the full message is available. In local runs,
-  `zai/glm-5.3-flash` sometimes sent `components` before `surfaceId` and
-  displayed only the complete body. The decoder holds incomplete escapes
-  and surrogate pairs.
+- The first message mounts a Narrative with id `summary`. Before starting Pi,
+  the host finds its unique update in the [report template](src/report-updates.json).
+  The same template supplies the prompt and the ordered message and component
+  positions for the preview. JSON object keys may arrive in any order. The
+  two arrays must retain their sequence. Only the bound text field can update
+  that mounted slot. Text received before identity confirmation is provisional.
+  A conflicting or missing identity rejects the request and clears the draft.
+  The decoder holds incomplete escapes and surrogate pairs.
 - The transient `NarrativePreview` binding reparses the current prefix with
   the same [Markdown subset](../../crates/gen-ui-core/src/text.rs) used for
   committed content. Only the targeted Narrative's TextView receives the
-  changing document. A delimiter can appear literally until it has a match.
-  Rejected markup leaves the draft body empty. Drafts cannot activate links,
+  changing document. The preview withholds unresolved emphasis markers while
+  showing the words inside. Literal punctuation at the end of a fragment can
+  wait for the next character. Final rendering parses the unmodified source,
+  including intentionally unmatched markup. Rejected markup leaves the
+  draft body empty. Drafts cannot activate links,
   images or HTML, and citations appear only from the admitted component.
   Cancellation and errors discard the draft.
 
