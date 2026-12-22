@@ -4,6 +4,15 @@
 
 use nsh_core::{JsonValue, element::Style, prelude::*};
 
+/// Literal in-progress text for one standard Narrative. Clear the preview to
+/// show the surface's admitted text and citations again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
+pub struct NarrativePreview {
+    pub surface_id: SharedString,
+    pub component_id: SharedString,
+    pub text: SharedString,
+}
+
 /// An action the Host has accepted for an item; may update while `rev` stays unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
 pub struct AcceptedAction {

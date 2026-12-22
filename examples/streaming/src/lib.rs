@@ -6,7 +6,9 @@ mod playback;
 
 use std::time::Duration;
 
-use gen_ui_nsh::{DesignRecipe, StandardStrings, SurfaceProjection, gen_ui_surface};
+use gen_ui_nsh::{
+    DesignRecipe, NarrativePreview, StandardStrings, SurfaceProjection, gen_ui_surface,
+};
 use nsh_base::{button, progress, theme};
 use nsh_core::element::desktop::window;
 use nsh_core::prelude::*;
@@ -186,6 +188,7 @@ fn report_player() -> impl IntoElement {
         surface,
         rev,
         preview,
+        || None,
         || "暂无已提交的报告，点击「重新播放」开始。",
     )
 }
@@ -195,6 +198,7 @@ fn report_window(
     surface: Memo<Option<serde_json::Value>>,
     rev: Memo<u64>,
     preview: impl Fn() -> bool + Copy + 'static,
+    narrative: impl Fn() -> Option<NarrativePreview> + 'static,
     empty: impl Fn() -> &'static str + 'static,
 ) -> impl IntoElement {
     let report = gen_ui_surface()
@@ -206,6 +210,7 @@ fn report_window(
             })
         })
         .surface(move || surface.get())
+        .narrative_preview(narrative)
         .design_recipe(Some(DesignRecipe {
             progress_indicator_class: Some("h-2 rounded bg-chart-2".into()),
             ..Default::default()

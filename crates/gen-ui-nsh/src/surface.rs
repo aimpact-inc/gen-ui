@@ -39,7 +39,7 @@ use crate::registry::{
 use crate::standard_catalog::{render_standard_component, upgrade_notice_view, wrap_block_status};
 use crate::types::{
     BlockStatusInfo, ComponentFallbackProps, DesignRecipe, DiagnosticKind, LeafAccessibility,
-    LeafRenderProps, StandardStrings, SurfaceActionEvent, SurfaceDiagnosticEvent,
+    LeafRenderProps, NarrativePreview, StandardStrings, SurfaceActionEvent, SurfaceDiagnosticEvent,
     SurfaceDismissEvent, SurfaceOpenLinkEvent, SurfaceProjection, SurfaceRetryEvent,
     UpgradeRequiredInfo,
 };
@@ -190,6 +190,8 @@ pub struct GenUiSurfaceProps {
     pub item_key: Prop<SharedString>,
     /// Committed A2UI v1.0 surface snapshot (`createSurface` envelope or inner payload).
     pub surface: Prop<Option<JsonValue>>,
+    /// Override only the addressed Narrative body, without changing the surface or revision.
+    pub narrative_preview: Prop<Option<NarrativePreview>>,
     /// Independent item projection (`rev` and `acceptedActions`). Updating `acceptedActions`
     /// locks accepted forms without remounting the surface.
     pub projection: Prop<Option<SurfaceProjection>>,
@@ -315,6 +317,7 @@ struct SurfaceEnv {
     submit_locks: Signal<SubmitLockTable>,
     reader_tick: Signal<u64>,
     component_errors: Signal<BTreeMap<String, String>>,
+    narrative_preview: Prop<Option<NarrativePreview>>,
     projection: Prop<Option<SurfaceProjection>>,
     actions_enabled: Prop<bool>,
     strings: StandardStrings,
@@ -646,6 +649,22 @@ impl NodeRenderCtx {
         {
             focus.focused = None;
         }
+    }
+
+    pub(crate) fn narrative_prefix(&self) -> Memo<Option<SharedString>> {
+        let preview = self.env.narrative_preview;
+        let surface_id = self.surface_id.clone();
+        let component_id = self.component_id.clone();
+        computed(move || {
+            preview.with(|p| {
+                p.as_ref()
+                    .filter(|p| {
+                        p.surface_id.as_str() == surface_id
+                            && p.component_id.as_str() == component_id
+                    })
+                    .map(|p| p.text.clone())
+            })
+        })
     }
 
     pub(crate) fn design_recipe_prop(&self) -> Prop<Option<DesignRecipe>> {
@@ -1742,6 +1761,7 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             submit_locks: signal_with(SubmitLockTable::new(), SignalEquals::Never),
             reader_tick,
             component_errors: signal_with(BTreeMap::new(), SignalEquals::Never),
+            narrative_preview: props.narrative_preview,
             projection: props.projection,
             actions_enabled: props.actions_enabled,
             strings,

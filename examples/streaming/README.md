@@ -40,10 +40,10 @@ workbook or project contents are needed. The numbers are examples supplied to
 the model. Treat its interpretation as unverified generated text.
 
 Watch the fragment counter change before the first report section appears.
-While the status reads **接收工具参数**, the app is still collecting JSON for the
-single call. A provider that buffers tool arguments may deliver everything at
-once. The completion label distinguishes this from an early preview. The app
-does not introduce playback delays or switch to simulated data on error.
+When **正在生成经营解读** appears, the standard Narrative body displays the
+decoded text received so far. The count is in Unicode scalar values. One model
+fragment can contain several characters and one frame can show multiple
+fragments. There is no artificial delay. On error, live mode stays in live mode.
 
 **取消** stops the child process and restores the last committed report. The same
 rollback applies to invalid messages, a 120-second timeout and provider failures.
@@ -60,6 +60,20 @@ validated preview. It is a frame marker, not a measurement of display hardware.
 Check that content appears while the version still reads **尚未提交**, then
 confirm `preview_before_end=true` and a single increment of `rev`. Cancel a
 second request and verify that v1 and the original content return.
+
+For a repeatable native check, run the following from `examples/streaming`.
+It starts one real request, reads two growing prefixes from the window and
+checks that the committed paragraph extends both. Screenshots go to
+`target/narrative-{first,growing,final}.png`.
+
+```sh
+GEN_UI_MODEL=zai/glm-5.3-flash nsh test -v nsh.json --target macos < verify-narrative.js
+```
+
+Compare the prefix observations with `narrative_close_ms`, which uses the
+reader timestamp of the fragment containing the unescaped closing quote.
+`preview_before_quote=true` means NSH reached a frame with the draft before
+that timestamp. `tool_end_ms` measures the end of the entire call.
 
 ## How it works
 
@@ -80,9 +94,17 @@ second request and verify that v1 and the original content return.
   A stream is limited to 1,024 messages or the policy's smaller limit.
 - [The desktop window](src/lib.rs) feeds each validated snapshot into `gen_ui_surface`
   under a separate preview item key. Previews and committed reports live in memory.
-  Each live frame coalesces available messages into a snapshot. A narrative
-  appears when its containing A2UI message closes. There is no per-token
-  text rendering or persistence.
+  Each live frame coalesces available messages into a snapshot.
+- The first report message mounts a Narrative with id `summary`. Its later
+  `updateComponents` message must identify the surface before the components
+  array and provide the component id and type before `text` for early display.
+  If the provider buffers the response or emits identifying fields late, the
+  body can appear only once the full message is available. The decoder holds
+  incomplete escapes and surrogate pairs. The transient `NarrativePreview`
+  binding displays literal text in the addressed component without updating
+  the snapshot or interpreting links and citations. When the message closes,
+  normal validation and rich-text rendering take over. Cancellation and errors
+  discard the draft.
 
 ## Check the demo
 

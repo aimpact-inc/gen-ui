@@ -26,3 +26,7 @@ control gaps, 16–24 pt section spacing and the theme's corner radius.
   update together at most once per display frame. The actual completion time
   is unknown. Show no synthetic percentage, delay or transition. Keyboard and
   pointer users start a request or cancel it with the same themed buttons.
+- The live Narrative shows the available Unicode text in place. Its character
+  count and body follow actual delivery without a typewriter timer, blinking
+  cursor or repeated entrance motion. This also applies with reduced motion.
+  Closing the message switches back to the admitted body in the same slot.
