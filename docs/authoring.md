@@ -146,7 +146,7 @@ state, so colour is never the only signal.
   a failed block's replacement view (`block-failed-<componentId>`) has the `muted`
   background, in light and dark appearance.
 
-## Authoring domain catalogs in `0.6.0`
+## Authoring domain catalogs in `0.7.0`
 
 `gen-ui` supports two authoring paths over the same A2UI v1.0 `catalog.json` definition
 and `gen-ui-core` engine:
@@ -306,7 +306,7 @@ registry.registerLeafCatalog({
 
 #### v1 hybrid TSX leaf boundary (fail-closed)
 
-The Rust/TSX FFI boundary in `0.6.0` is intentionally strict (ADR-0001 D5):
+The Rust/TSX FFI boundary in `0.7.0` is intentionally strict (ADR-0001 D5):
 
 - **Leaf components only (no container child slots):** any TSX component whose catalog
   schema declares child-reference slots (`Child`, `ChildList`, or nested child refs,
