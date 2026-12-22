@@ -79,10 +79,11 @@ pub use topology::{
     validate_surface_topology_nodes,
 };
 pub use validation::{
-    CallerRole, ComponentValidationFailure, PreparedBatch, StoredComponentEntry, SurfaceState,
-    SurfaceValidator, ValidateComponentOptions, ValidateFunctionCallOptions,
-    ValidatedComponentOutcome, ValidationMode, contains_markdown_link_or_url,
-    validate_v1_component, validate_v1_component_with_options, validate_v1_function_call,
+    CallerRole, ComponentValidationFailure, PreparedBatch, StoredComponentEntry,
+    StreamingSurfaceSession, SurfaceState, SurfaceValidator, ValidateComponentOptions,
+    ValidateFunctionCallOptions, ValidatedComponentOutcome, ValidationMode,
+    contains_markdown_link_or_url, validate_v1_component, validate_v1_component_with_options,
+    validate_v1_function_call,
 };
 pub use visibility::{
     FilterSelection, FilterSpec, VisibleWhen, collect_filters, default_child_ids,

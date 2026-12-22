@@ -1,0 +1,222 @@
+//! Desktop playback of an offline A2UI report.
+mod playback;
+
+use std::time::Duration;
+
+use gen_ui_nsh::{DesignRecipe, StandardStrings, SurfaceProjection, gen_ui_surface};
+use nsh_base::{button, progress, theme};
+use nsh_core::element::desktop::window;
+use nsh_core::prelude::*;
+use playback::{Phase, Playback};
+
+#[native_module("streaming/native")]
+fn native(registry: &mut Registry) {
+    registry.register::<App>();
+}
+
+fn control(
+    label: impl IntoReactive<SharedString>,
+    primary: bool,
+    disabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .disabled(disabled)
+        .on_press(press)
+        .h_9()
+        .px_4()
+        .items_center()
+        .justify_center()
+        .rounded(move || theme().radius)
+        .bg(move || {
+            if primary {
+                theme().primary
+            } else {
+                theme().muted
+            }
+        })
+        .transition_opacity()
+        .duration(move || if reduce_motion() { 0.0 } else { 120.0_f32 })
+        .hover(|s| s.opacity(0.8))
+        .active(|s| s.opacity(0.6))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.45))
+        .child(text(label).text_sm().text_color(move || {
+            if primary {
+                theme().primary_foreground
+            } else {
+                theme().foreground
+            }
+        }))
+}
+
+/// Native desktop window for the streaming report demo.
+#[component]
+pub fn App() -> impl IntoElement {
+    window().id("main").content(report_player)
+}
+
+fn report_player() -> impl IntoElement {
+    // Keep the validator out of the reactive snapshots. Each command invalidates
+    // bindings once, including a restart at exactly the same stage.
+    let player = stored(Playback::new());
+    let changed = signal(0_u64);
+    let update = move |action: fn(&mut Playback)| {
+        player.with(action);
+        changed.update(|n| *n += 1);
+    };
+    let phase = computed(move || {
+        changed.get();
+        player.with(|p| p.phase())
+    });
+    let preview = move || matches!(phase.get(), Phase::Running | Phase::Paused);
+    let rev = computed(move || {
+        changed.get();
+        player.with(|p| p.rev())
+    });
+    let surface = computed(move || {
+        changed.get();
+        player.with(|p| p.surface())
+    });
+    effect(move || {
+        changed.get();
+        if phase.get() == Phase::Running {
+            let delay = player.with(|p| Duration::from_millis(p.delay_ms()));
+            let pending = set_timeout(delay, move || update(Playback::tick));
+            cleanup(move || pending.cancel());
+        }
+    });
+
+    let status = move || {
+        changed.get();
+        player.with(|p| match p.phase() {
+            Phase::Paused => format!("已暂停 · {}", p.stage()),
+            Phase::Cancelled | Phase::Failed if p.rev() > 0 => {
+                format!("{} · 已恢复上次报告", p.stage())
+            }
+            _ if p.simulating_failure() => format!("失败演示 · {}", p.stage()),
+            _ => p.stage().to_owned(),
+        })
+    };
+    let fraction = move || {
+        changed.get();
+        player.with(|p| p.progress() * 100.0)
+    };
+    let controls = view()
+        .flex_row()
+        .flex_wrap()
+        .gap_2()
+        .child(control(
+            move || match phase.get() {
+                Phase::Running => "暂停",
+                Phase::Paused => "继续",
+                _ => "重新播放",
+            },
+            true,
+            || false,
+            move || {
+                if preview() {
+                    update(Playback::toggle_pause)
+                } else {
+                    update(|p| p.restart(false))
+                }
+            },
+        ))
+        .child(control(
+            "取消",
+            false,
+            move || !preview(),
+            move || update(Playback::cancel),
+        ))
+        .child(control(
+            "模拟校验失败",
+            false,
+            move || {
+                changed.get();
+                player.with(|p| p.simulating_failure())
+            },
+            move || update(|p| p.restart(true)),
+        ));
+    let header = view()
+        .p_5()
+        .gap_3()
+        .bg(move || theme().background)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(text("流式报告").text_xl().font_weight(FontWeight::BOLD))
+                .child(
+                    text(move || match rev.get() {
+                        0 => "尚未提交".to_owned(),
+                        n => format!("已提交 v{n}"),
+                    })
+                    .text_sm()
+                    .text_color(move || theme().muted_foreground),
+                ),
+        )
+        .child(controls)
+        .child(
+            view()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(text(status).text_sm())
+                .child(text(move || format!("{:.0}%", fraction())).text_sm()),
+        )
+        .child(
+            progress()
+                .value(fraction)
+                .accessibility_label(Some("生成进度".into()))
+                .track_class(Some("h-1 rounded bg-muted".into()))
+                .indicator_class(Some("h-1 rounded bg-primary".into())),
+        );
+
+    let report = gen_ui_surface()
+        .item_key(move || SharedString::new_static(if preview() { "preview" } else { "report" }))
+        .projection(move || {
+            (!preview() && rev.get() > 0).then(|| SurfaceProjection {
+                rev: rev.get(),
+                accepted_actions: vec![],
+            })
+        })
+        .surface(move || surface.get())
+        .design_recipe(Some(DesignRecipe {
+            progress_indicator_class: Some("h-2 rounded bg-chart-2".into()),
+            ..Default::default()
+        }))
+        .strings(Some(StandardStrings {
+            no_value: "—".into(),
+            ai_interpretation: "经营解读".into(),
+            ..Default::default()
+        }))
+        .actions_enabled(false);
+
+    view()
+        .flex_1()
+        .bg(move || theme().muted)
+        .text_color(move || theme().foreground)
+        .child(header)
+        .child(
+            scroll().flex_1().child(
+                view().p_5().child(
+                    view()
+                        .p_5()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().background)
+                        .child(dynamic(move || {
+                            if surface.with(Option::is_none) {
+                                text("暂无已提交的报告，点击「重新播放」开始。")
+                                    .text_sm()
+                                    .text_color(move || theme().muted_foreground)
+                                    .into_element()
+                            } else {
+                                view().into_element()
+                            }
+                        }))
+                        .child(report),
+                ),
+            ),
+        )
+}
