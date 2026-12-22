@@ -7,3 +7,49 @@ Cargo.lock
 !examples/streaming/Cargo.lock
 packages/host/wasm/
 conformance/tmp/
+
+# BEGIN: repo-harness generated-runtime
+# Dependencies
+node_modules/
+
+# Project-specific
+artifacts/
+coverage/
+*.tar.gz
+*.tgz
+
+# External references
+_ref/
+.archcontext/*
+!.archcontext/manifest.yaml
+!.archcontext/product.yaml
+!.archcontext/model/
+.archcontext/model/*
+!.archcontext/model/nodes/
+!.archcontext/model/relations/
+!.archcontext/model/flows/
+!.archcontext/decisions/
+!.archcontext/refactor-decisions/
+.archcontext/refactor-decisions/*
+!.archcontext/refactor-decisions/recommendation.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json
+.archcontext/refactor-decisions/*/
+!.archcontext/policies/
+!.archcontext/practices/
+!.archcontext/projections/
+
+# Local operations state
+_ops/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# OS metadata
+.DS_Store
+
+# Host and tool directories
+.repo-harness/
+.codex/*
+.claude/worktrees/
+# END: repo-harness generated-runtime
