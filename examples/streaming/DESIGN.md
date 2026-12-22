@@ -30,6 +30,7 @@ control gaps, 16–24 pt section spacing and the theme's corner radius.
   count and body follow actual delivery without a typewriter timer, blinking
   cursor or repeated entrance motion. This also applies with reduced motion.
   Completed strong spans and list items take their normal TextView styles
-  as the source grows. The last line can reflow as delimiters arrive. Keep
+  as the source grows. Hold back unresolved emphasis markers while the words
+  appear. The last line can reflow as delimiters arrive. Keep
   the report, counters and controls mounted. Closing the message switches to
   the admitted document in the same slot and restores any approved citations.

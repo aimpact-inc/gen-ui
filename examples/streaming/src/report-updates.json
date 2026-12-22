@@ -1,0 +1,7 @@
+[
+  {"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"revenue","component":"MetricTile","label":"营业收入","valueText":"12.8 亿元"},{"id":"profit","component":"MetricTile","label":"净利润","valueText":"1.92 亿元"},{"id":"margin","component":"MetricTile","label":"毛利率","valueText":"42.5%"}]}},
+  {"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"q1","component":"Progress","label":"Q1 营收 8 亿元","fraction":0.625},{"id":"q2","component":"Progress","label":"Q2 营收 10 亿元","fraction":0.78125},{"id":"q3","component":"Progress","label":"Q3 营收 12.8 亿元","fraction":1}]}},
+  {"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"summary","component":"Narrative","text":"**季度要点**\n\n- **营收增速** …\n- **利润结构** …\n- **信息边界** …"}]}},
+  {"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"watch","component":"Callout","tone":"neutral","text":"…"}]}},
+  {"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"note","component":"Text","text":"虚构公司与模拟数据，仅供演示。"}]}}
+]
