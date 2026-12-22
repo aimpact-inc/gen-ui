@@ -21,3 +21,8 @@ control gaps, 16–24 pt section spacing and the theme's corner radius.
 - Pause stops the clock. Restart resets the preview, cancellation and rejection
   restore the last result immediately. Labels and controls reflect the current
   state synchronously, including with reduced motion.
+- In live mode the model name, received fragment count and completed A2UI
+  message count replace the simulated timeline. These counters and the report
+  update together at most once per display frame. The actual completion time
+  is unknown. Show no synthetic percentage, delay or transition. Keyboard and
+  pointer users start a request or cancel it with the same themed buttons.
