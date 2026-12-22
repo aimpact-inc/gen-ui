@@ -644,6 +644,10 @@ jobs:
     name: Streaming demo (examples/streaming, clippy, nsh check and nsh test)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # One target directory: without it, each nsh command builds every dependency again under .nsh/.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/examples/streaming/target
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -654,15 +658,14 @@ jobs:
       - name: Install the pinned NSH CLI
         id: nsh
         uses: ./.github/actions/install-nsh
+      # No target directory here: at 2.5 GB it pushes the other jobs' caches past the 10 GB repository limit.
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            examples/streaming/target
-          key: nsh-streaming-linux-v${{ steps.nsh.outputs.version }}-${{ hashFiles('examples/streaming/Cargo.lock', 'examples/streaming/nsh.json', 'crates/gen-ui-core/Cargo.toml', 'crates/gen-ui-nsh/Cargo.toml') }}
-          restore-keys: nsh-streaming-linux-v${{ steps.nsh.outputs.version }}-
+          key: streaming-registry-${{ hashFiles('examples/streaming/Cargo.lock') }}
+          restore-keys: streaming-registry-
       - name: Check formatting and run cargo clippy, including the GTK 4 desktop binary
         working-directory: examples/streaming
         run: |
