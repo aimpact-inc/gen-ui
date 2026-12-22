@@ -1,0 +1,28 @@
+name: Install the pinned NSH CLI
+description: Downloads one checksum-verified NSH CLI release for Linux x86_64, puts it on PATH and exports NSH_BIN.
+outputs:
+  version:
+    description: The installed NSH version, for cache keys.
+    value: ${{ steps.install.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        # The CLI rejects nsh-* crates newer than itself. When this changes, also update nsh-base in
+        # conformance/rust/Cargo.toml and the nsh-* packages in examples/streaming/Cargo.lock.
+        NSH_VERSION: "0.10.1"
+        NSH_SHA256: 2db39dbf996459f477d34d7ab95e730ec4af1902965fd0b6cb9ea34bc1a18ed6
+      run: |
+        dir="$RUNNER_TEMP/nsh-$NSH_VERSION"
+        mkdir -p "$dir"
+        curl -fsSLo "$dir/nsh.tar.gz" "https://github.com/longbridge/nsh/releases/download/v$NSH_VERSION/nsh-linux-x86_64.tar.gz"
+        echo "$NSH_SHA256  $dir/nsh.tar.gz" | sha256sum -c -
+        tar -xzf "$dir/nsh.tar.gz" -C "$dir"
+        bin="$(find "$dir" -maxdepth 3 -type f -name nsh -print -quit)"
+        test -x "$bin"
+        "$bin" --version
+        echo "NSH_BIN=$bin" >> "$GITHUB_ENV"
+        dirname "$bin" >> "$GITHUB_PATH"
+        echo "version=$NSH_VERSION" >> "$GITHUB_OUTPUT"
