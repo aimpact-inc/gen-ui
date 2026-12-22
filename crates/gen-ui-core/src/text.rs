@@ -240,6 +240,15 @@ pub fn parse_model_text_preview(
     parse_text(text, format, true)
 }
 
+/// Drops a last line that is still blank, with the one line break before it. The next character
+/// can continue the block above, so that block stays open. A blank line still ends it.
+fn without_pending_line(text: &str) -> &str {
+    let body = text.trim_end_matches([' ', '\t']);
+    body.strip_suffix("\r\n")
+        .or_else(|| body.strip_suffix(['\n', '\r']))
+        .unwrap_or(text)
+}
+
 fn parse_text(
     text: &str,
     format: TextFormat,
@@ -261,10 +270,10 @@ fn parse_text(
         });
     }
 
-    // One line break at the tail does not end the block: the next character can still continue it.
-    let text = match text.strip_suffix('\n') {
-        Some(open) if preview => open.strip_suffix('\r').unwrap_or(open),
-        _ => text,
+    let text = if preview {
+        without_pending_line(text)
+    } else {
+        text
     };
     let mut scan = Scan {
         source: text,
@@ -1601,6 +1610,8 @@ mod tests {
             ("：稳定", true),
             ("\n\n* **", false),
             ("信息边界", true),
+            ("\r\n  ", false),
+            ("缩进续行", true),
             ("**\n\n**", false),
             ("跨行", true),
             ("\n", false),
@@ -1634,6 +1645,8 @@ mod tests {
             md("**完成** 和 `**`，信息").unwrap().document
         );
         assert_eq!(md(mixed).unwrap().plain_text, "完成 和 **，*信息");
+        assert_eq!(preview("**完成\n\n").unwrap().plain_text, "**完成");
+        assert_eq!(md("```\n").unwrap().plain_text, "```\n");
         assert_eq!(preview("<**script"), Err(raw_html_at(0)));
         assert_eq!(preview("**<br>"), Err(raw_html_at(2)));
         assert_eq!(
