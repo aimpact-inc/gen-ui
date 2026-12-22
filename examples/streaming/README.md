@@ -29,7 +29,7 @@ extension's TypeScript dependencies. Run `pi --list-models` to choose a model.
 The following example was tested with Pi 1.10.0 on macOS.
 
 ```sh
-GEN_UI_MODEL=zai/glm-5.3-flash cargo run --manifest-path examples/streaming/Cargo.toml
+GEN_UI_MODEL=zai/glm-5.4 cargo run --manifest-path examples/streaming/Cargo.toml
 ```
 
 Click **实时生成** to start one model request. This sends a [fictional report
@@ -70,13 +70,14 @@ title, three bullets and the observed text. Screenshots go to
 `target/narrative-{first,growing,final}.png`.
 
 ```sh
-GEN_UI_MODEL=zai/glm-5.3-flash nsh test -v nsh.json --target macos < verify-narrative.js
+GEN_UI_MODEL=zai/glm-5.4 node check-live-markdown.mjs
 ```
 
-Compare both `preview` observations with `narrative_close_ms`, which uses the
-reader timestamp of the fragment containing the unescaped closing quote.
-`preview_before_quote=true` means NSH reached a frame with the draft before
-that timestamp. `tool_end_ms` measures the end of the entire call.
+The runner compares both `preview_style_ms` observations with
+`narrative_close_ms`, the reader timestamp of the fragment containing the
+unescaped closing quote. The test starts timing before the button press,
+so its elapsed times include dispatch to the app. Both style samples must
+precede the quote. `tool_end_ms` measures the end of the entire call.
 
 ## How it works
 
@@ -102,8 +103,10 @@ that timestamp. `tool_end_ms` measures the end of the entire call.
   `updateComponents` message must identify the surface before the components
   array and provide the component id and type before `text` for early display.
   If the provider buffers the response or emits identifying fields late, the
-  body can appear only once the full message is available. The decoder holds
-  incomplete escapes and surrogate pairs.
+  body can appear only once the full message is available. In local runs,
+  `zai/glm-5.3-flash` sometimes sent `components` before `surfaceId` and
+  displayed only the complete body. The decoder holds incomplete escapes
+  and surrogate pairs.
 - The transient `NarrativePreview` binding reparses the current prefix with
   the same [Markdown subset](../../crates/gen-ui-core/src/text.rs) used for
   committed content. Only the targeted Narrative's TextView receives the

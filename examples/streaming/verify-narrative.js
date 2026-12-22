@@ -2,7 +2,7 @@
 // The default headless suite never loads this file.
 await app.setViewport(860, 940);
 await app.waitFor("实时生成");
-const started = Date.now();
+const started = performance.now();
 await app.press("实时生成");
 
 function narrative(texts) {
@@ -28,7 +28,8 @@ function checkFormat(item, minimum) {
   if (weight < 600 || bullets < minimum) {
     throw new Error("Expected a strong title and native list markers");
   }
-  console.log(item, Date.now() - started, "ms", "weight", weight, "bullets", bullets);
+  console.log(item + "_style_ms=" + Math.ceil(performance.now() - started),
+    "weight", weight, "bullets", bullets);
 }
 
 await app.waitUntil(() => openBody().includes("营收增速"), { timeout: 25000 });
