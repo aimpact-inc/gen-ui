@@ -643,7 +643,8 @@ jobs:
   streaming-demo:
     name: Streaming demo (examples/streaming, clippy, nsh check and nsh test)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Every run compiles from scratch, and hosted runner speed moves the same build between 20 and 27 minutes.
+    timeout-minutes: 45
     env:
       # One target directory: without it, each nsh command builds every dependency again under .nsh/.
       CARGO_TARGET_DIR: ${{ github.workspace }}/examples/streaming/target
