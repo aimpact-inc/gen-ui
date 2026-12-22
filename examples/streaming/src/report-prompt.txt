@@ -9,8 +9,8 @@ Replace the ... with component objects described here. Keep these exact ids. Omi
 
 2. Three MetricTile components with ids revenue, profit, margin. Example: {"id":"revenue","component":"MetricTile","label":"营业收入","valueText":"12.8 亿元"}. Use the supplied Q3 figures for each metric.
 3. Three Progress bars with ids q1, q2, q3 in order. Use exactly the fractions 0.625, 0.78125, 1. Example: {"id":"q1","component":"Progress","label":"Q1 营收 8 亿元","fraction":0.625}.
-4. Replace the waiting Narrative. Copy this exact message in the given key order, replacing only the ellipsis with your own plain Chinese paragraph of 140–180 characters. Compare the two quarterly revenue growth rates, explain the difference between gross margin and net margin, and state what cannot be inferred from the figures. Use a single text string with no heading, markup or investment advice.
-{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"summary","component":"Narrative","text":"..."}]}}
+4. Replace the waiting Narrative with one Markdown string in Chinese. Keep the exact key order, bold title, blank line, three hyphen bullets, bold labels and JSON newline escapes in the example below. Replace each ellipsis with your own analysis of about 50–70 Chinese characters. Compare the two quarter-on-quarter revenue growth rates, distinguish gross margin from net margin, then explain what the figures cannot establish. No HTML, links, code fences or investment advice.
+{"version":"1.0","updateComponents":{"surfaceId":"report","components":[{"id":"summary","component":"Narrative","text":"**季度要点**\n\n- **营收增速** …\n- **利润结构** …\n- **信息边界** …"}]}}
 5. {"id":"watch","component":"Callout","tone":"neutral","text":"..."} with one original question about future operating performance that the data cannot answer.
 6. {"id":"note","component":"Text","text":"虚构公司与模拟数据，仅供演示。"}
 

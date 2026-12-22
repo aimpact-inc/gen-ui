@@ -1,35 +1,58 @@
-// Opt-in NSH platform steps. Run from this directory as documented in README.md.
-// This starts one metered request. The default headless suite never loads it.
-await app.setViewport(800, 850);
+// Opt-in NSH platform steps. This starts one metered request.
+// The default headless suite never loads this file.
+await app.setViewport(860, 940);
 await app.waitFor("实时生成");
 const started = Date.now();
 await app.press("实时生成");
 
-function prefix() {
-  const texts = app.texts();
+function narrative(texts) {
   const heading = texts.indexOf("经营解读");
-  const open = texts.some(text => text.startsWith("正在生成经营解读 · "));
-  if (heading < 0 || !open || !texts.includes("尚未提交")) return "";
-  const body = texts[heading + 1];
-  return body && body !== "等待经营解读…" ? body : "";
+  if (heading < 0) return "";
+  const end = texts.indexOf("• 经营解读", heading + 1);
+  return texts.slice(heading + 1, end < 0 ? undefined : end).join("");
 }
 
-await app.waitUntil(() => prefix().length > 0, { timeout: 25000 });
-const first = prefix();
-console.log("first prefix", Date.now() - started, "ms", [...first].length, "chars");
+function openBody() {
+  const texts = app.texts();
+  const open = texts.some(text => text.startsWith("正在生成经营解读 · "));
+  if (!open || !texts.includes("尚未提交")) return "";
+  const body = narrative(texts);
+  // A trailing delimiter can still resolve. Compare stable text between samples.
+  return body.includes("*") ? "" : body;
+}
+
+function checkFormat(item, minimum) {
+  const scope = "id:a2ui-" + item + "-summary >> text:";
+  const weight = app.spanStyle(scope + "季度要点").fontWeight;
+  const bullets = app.count(scope + "•");
+  if (weight < 600 || bullets < minimum) {
+    throw new Error("Expected a strong title and native list markers");
+  }
+  console.log(item, Date.now() - started, "ms", "weight", weight, "bullets", bullets);
+}
+
+await app.waitUntil(() => openBody().includes("营收增速"), { timeout: 25000 });
+checkFormat("preview", 1);
+const first = openBody();
+if (!first) throw new Error("No open Narrative at the first sample");
 await app.screenshot("target/narrative-first.png");
-await app.waitUntil(() => prefix().length >= first.length + 12, { timeout: 5000 });
-const second = prefix();
-console.log("second prefix", Date.now() - started, "ms", [...second].length, "chars");
-if (!first || !second.startsWith(first) || second.length <= first.length) {
-  throw new Error("Expected a growing Narrative before the closing quote");
+
+await app.waitUntil(() => {
+  const body = openBody();
+  return body.includes("利润结构") && body.length >= first.length + 12;
+}, { timeout: 5000 });
+checkFormat("preview", 2);
+const second = openBody();
+if (!second.startsWith(first) || second.length <= first.length) {
+  throw new Error("Expected growing formatted text before the closing quote");
 }
 await app.screenshot("target/narrative-growing.png");
+
 await app.waitFor("已提交 v1", { timeout: 10000 });
-const texts = app.texts();
-const final = texts[texts.indexOf("经营解读") + 1];
-if (!final?.startsWith(second) || final.length <= second.length) {
-  throw new Error("The committed Narrative did not extend the observed prefixes");
+checkFormat("report", 3);
+const final = narrative(app.texts());
+if (!final.startsWith(second) || final.length <= second.length) {
+  throw new Error("The committed Narrative did not extend both rendered prefixes");
 }
-console.log("committed Narrative", Date.now() - started, "ms", [...final].length, "chars");
+console.log("rendered characters", ...[first, second, final].map(s => [...s].length));
 await app.screenshot("target/narrative-final.png");
