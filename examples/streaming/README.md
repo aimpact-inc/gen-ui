@@ -29,7 +29,7 @@ extension's TypeScript dependencies. Run `pi --list-models` to choose a model.
 The following example was tested with Pi 1.10.0 on macOS.
 
 ```sh
-GEN_UI_MODEL=zai/glm-5.3-flash cargo run --manifest-path examples/streaming/Cargo.toml
+GEN_UI_MODEL=zai/glm-5.4 cargo run --manifest-path examples/streaming/Cargo.toml
 ```
 
 Click **实时生成** to start one model request. This sends a [fictional report
@@ -40,10 +40,11 @@ workbook or project contents are needed. The numbers are examples supplied to
 the model. Treat its interpretation as unverified generated text.
 
 Watch the fragment counter change before the first report section appears.
-When **正在生成经营解读** appears, the standard Narrative body displays the
-decoded text received so far. The count is in Unicode scalar values. One model
-fragment can contain several characters and one frame can show multiple
-fragments. There is no artificial delay. On error, live mode stays in live mode.
+When **正在生成经营解读** appears, watch **季度要点** turn bold and the
+three list items appear as the model writes them. The count tracks Unicode
+scalar values in the decoded Markdown source, including formatting markers.
+The visible text can be shorter. One frame can show several fragments and
+there is no artificial typing delay. On error, live mode stays in live mode.
 
 **取消** stops the child process and restores the last committed report. The same
 rollback applies to invalid messages, a 120-second timeout and provider failures.
@@ -62,18 +63,21 @@ confirm `preview_before_end=true` and a single increment of `rev`. Cancel a
 second request and verify that v1 and the original content return.
 
 For a repeatable native check, run the following from `examples/streaming`.
-It starts one real request, reads two growing prefixes from the window and
-checks that the committed paragraph extends both. Screenshots go to
+It starts one real request. Before the JSON closing quote, the driver reads
+the title's resolved font weight and counts native bullet markers in the
+summary twice. It then checks that the committed document still has a bold
+title, three bullets and the observed text. Screenshots go to
 `target/narrative-{first,growing,final}.png`.
 
 ```sh
-GEN_UI_MODEL=zai/glm-5.3-flash nsh test -v nsh.json --target macos < verify-narrative.js
+GEN_UI_MODEL=zai/glm-5.4 node check-live-markdown.mjs
 ```
 
-Compare the prefix observations with `narrative_close_ms`, which uses the
-reader timestamp of the fragment containing the unescaped closing quote.
-`preview_before_quote=true` means NSH reached a frame with the draft before
-that timestamp. `tool_end_ms` measures the end of the entire call.
+The runner compares both `preview_style_ms` observations with
+`narrative_close_ms`, the reader timestamp of the fragment containing the
+unescaped closing quote. The test starts timing before the button press,
+so its elapsed times include dispatch to the app. Both style samples must
+precede the quote. `tool_end_ms` measures the end of the entire call.
 
 ## How it works
 
@@ -99,12 +103,17 @@ that timestamp. `tool_end_ms` measures the end of the entire call.
   `updateComponents` message must identify the surface before the components
   array and provide the component id and type before `text` for early display.
   If the provider buffers the response or emits identifying fields late, the
-  body can appear only once the full message is available. The decoder holds
-  incomplete escapes and surrogate pairs. The transient `NarrativePreview`
-  binding displays literal text in the addressed component without updating
-  the snapshot or interpreting links and citations. When the message closes,
-  normal validation and rich-text rendering take over. Cancellation and errors
-  discard the draft.
+  body can appear only once the full message is available. In local runs,
+  `zai/glm-5.3-flash` sometimes sent `components` before `surfaceId` and
+  displayed only the complete body. The decoder holds incomplete escapes
+  and surrogate pairs.
+- The transient `NarrativePreview` binding reparses the current prefix with
+  the same [Markdown subset](../../crates/gen-ui-core/src/text.rs) used for
+  committed content. Only the targeted Narrative's TextView receives the
+  changing document. A delimiter can appear literally until it has a match.
+  Rejected markup leaves the draft body empty. Drafts cannot activate links,
+  images or HTML, and citations appear only from the admitted component.
+  Cancellation and errors discard the draft.
 
 ## Check the demo
 

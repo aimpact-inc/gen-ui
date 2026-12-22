@@ -29,4 +29,7 @@ control gaps, 16–24 pt section spacing and the theme's corner radius.
 - The live Narrative shows the available Unicode text in place. Its character
   count and body follow actual delivery without a typewriter timer, blinking
   cursor or repeated entrance motion. This also applies with reduced motion.
-  Closing the message switches back to the admitted body in the same slot.
+  Completed strong spans and list items take their normal TextView styles
+  as the source grows. The last line can reflow as delimiters arrive. Keep
+  the report, counters and controls mounted. Closing the message switches to
+  the admitted document in the same slot and restores any approved citations.

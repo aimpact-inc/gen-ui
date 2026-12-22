@@ -970,6 +970,16 @@ impl Component for ReactiveStyleApp {
                                 "summary",
                                 "**partial** [link](https://example.org)",
                             ),
+                            5 => (
+                                "style.r1",
+                                "summary",
+                                "**partial** [link](https://example.org)\n\n- First item",
+                            ),
+                            6 => (
+                                "style.r1",
+                                "summary",
+                                "**partial** [link](https://example.org)\n\n- First item\n- **Second** item",
+                            ),
                             _ => return None,
                         };
                         Some(NarrativePreview {
@@ -1047,7 +1057,7 @@ fn reactive_style_harness() -> ReactiveStyleHarness {
 }
 
 #[test]
-fn narrative_prefix_is_literal_scoped_and_clears_without_remounting() {
+fn narrative_prefix_formats_scoped_markdown_and_clears_without_remounting() {
     let harness = reactive_style_harness();
     let mut app = start_with_context::<ReactiveStyleApp, _>(harness.clone());
     let has =
@@ -1062,10 +1072,43 @@ fn narrative_prefix_is_literal_scoped_and_clears_without_remounting() {
     assert!(app.shows("**partial"));
     assert!(!has(&app, "Reported results") && !has(&app, "[1]"));
     app.press("id:next-preview").unwrap();
-    assert!(app.shows("**partial** [link](https://example.org)"));
+    let paragraph = "partial [link](https://example.org)";
+    assert!(app.shows(paragraph));
+    let weight = |app: &Headless, word: &str| {
+        app.screen()
+            .span_style(&format!("text:{word}"))
+            .unwrap()
+            .font_weight
+    };
+    assert_eq!(weight(&app, "partial"), FontWeight::SEMIBOLD.0);
+    assert!(weight(&app, "[link]") < FontWeight::SEMIBOLD.0);
+    let preview = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .filter_map(|node| node.text)
+        .find(|run| run.text.text == paragraph)
+        .expect("preview paragraph");
+    assert!(preview.text.links.is_empty());
+
+    let bullets = |app: &Headless| {
+        app.screen()
+            .count("id:a2ui-live-summary >> text:•")
+            .unwrap()
+    };
     app.press("id:next-preview").unwrap();
-    assert!(!has(&app, "partial"));
+    assert!(app.shows("First item"));
+    assert_eq!(bullets(&app), 1);
+    app.press("id:next-preview").unwrap();
+    assert!(app.shows(paragraph) && app.shows("First item") && app.shows("Second item"));
+    assert_eq!(bullets(&app), 2);
+    assert_eq!(weight(&app, "Second"), FontWeight::SEMIBOLD.0);
+    assert!(has(&app, "Keep this callout") && !has(&app, "[1]"));
+
+    app.press("id:next-preview").unwrap();
+    assert!(!has(&app, "partial") && !has(&app, "First item") && !has(&app, "Second item"));
     assert!(has(&app, "Reported results") && has(&app, "[1]"));
+    assert_eq!(weight(&app, "Reported"), FontWeight::SEMIBOLD.0);
     assert_eq!(*harness.native_mounts.lock().unwrap(), 1);
 }
 

@@ -11,6 +11,7 @@ use std::rc::Rc;
 use gen_ui_core::binding::parse_data_binding;
 use gen_ui_core::pointer::parse_pointer;
 use gen_ui_core::visibility::filter_value_of;
+use nsh_base::text_view::Document;
 use nsh_base::{
     LinkOpenWith, MarkdownOptions, TextViewLinks, button, link, progress, tab, tabs, text_view,
     theme,
@@ -21,7 +22,9 @@ use nsh_core::geometry::Axis;
 use nsh_core::{AccessibilityValue, JsonValue, LiveRegion, ResizeMode, prelude::*};
 use serde_json::Value;
 
-use crate::model_text::{CITATION_NODE_NAME, parse_model_text_with_citations, text_format_of};
+use crate::model_text::{
+    CITATION_NODE_NAME, parse_model_text, parse_model_text_with_citations, text_format_of,
+};
 use crate::surface::NodeRenderCtx;
 use crate::types::{DiagnosticKind, LeafAccessibility, StandardStrings, SurfaceDiagnosticEvent};
 
@@ -242,8 +245,12 @@ fn render_model_text(
             return view().into_element();
         }
     };
+    model_text_view(Some(parsed.document), caption)
+}
+
+fn model_text_view(document: impl IntoReactive<Option<Document>>, caption: bool) -> AnyElement {
     let mut tv = text_view()
-        .document(Some(parsed.document))
+        .document(document.into_reactive())
         .options(MarkdownOptions {
             html: false,
             links: false,
@@ -521,16 +528,22 @@ fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
     } else {
         let prefix = cx.narrative_prefix();
         let admitted = cx.clone();
-        // Only a change of target swaps branches. An unfinished prefix is a
-        // single bound text node, never input to the Markdown or citation parser.
+        let format = text_format_of(cx.schema.as_ref(), "text").ok();
+        // Keep the TextView mounted while its document changes. A rejected
+        // prefix displays nothing; only the admitted body owns citations and diagnostics.
         inner = inner.child(
             when(
                 move || prefix.with(Option::is_some),
                 move || {
-                    text(move || prefix.get().unwrap_or_default())
-                        .w_full()
-                        .text_sm()
-                        .text_color(model_text_color)
+                    model_text_view(
+                        move || {
+                            prefix.with(|p| {
+                                let parsed = parse_model_text(p.as_deref()?, format?).ok()?;
+                                Some(parsed.document)
+                            })
+                        },
+                        false,
+                    )
                 },
             )
             .otherwise(move || admitted_narrative_body(&admitted)),
