@@ -964,18 +964,25 @@ impl Component for ReactiveStyleApp {
                         let (surface_id, component_id, text) = match preview_step.get() {
                             1 => ("other", "summary", "Wrong surface"),
                             2 => ("style.r1", "alert", "Wrong component"),
-                            3 => ("style.r1", "summary", "**partial"),
-                            4 => (
+                            3 => ("style.r1", "summary", "**"),
+                            4 => ("style.r1", "summary", "**partial"),
+                            5 => ("style.r1", "summary", "**partial*"),
+                            6 => (
                                 "style.r1",
                                 "summary",
                                 "**partial** [link](https://example.org)",
                             ),
-                            5 => (
+                            7 => (
                                 "style.r1",
                                 "summary",
                                 "**partial** [link](https://example.org)\n\n- First item",
                             ),
-                            6 => (
+                            8 => (
+                                "style.r1",
+                                "summary",
+                                "**partial** [link](https://example.org)\n\n- First item\n- **Sec",
+                            ),
+                            9 => (
                                 "style.r1",
                                 "summary",
                                 "**partial** [link](https://example.org)\n\n- First item\n- **Second** item",
@@ -1069,7 +1076,11 @@ fn narrative_prefix_formats_scoped_markdown_and_clears_without_remounting() {
         assert!(!has(&app, "Wrong"));
     }
     app.press("id:next-preview").unwrap();
-    assert!(app.shows("**partial"));
+    assert!(!has(&app, "**"));
+    for _ in 0..2 {
+        app.press("id:next-preview").unwrap();
+        assert!(app.shows("partial") && !has(&app, "*partial"));
+    }
     assert!(!has(&app, "Reported results") && !has(&app, "[1]"));
     app.press("id:next-preview").unwrap();
     let paragraph = "partial [link](https://example.org)";
@@ -1099,6 +1110,10 @@ fn narrative_prefix_formats_scoped_markdown_and_clears_without_remounting() {
     app.press("id:next-preview").unwrap();
     assert!(app.shows("First item"));
     assert_eq!(bullets(&app), 1);
+    app.press("id:next-preview").unwrap();
+    assert!(app.shows(paragraph) && app.shows("First item") && app.shows("Sec"));
+    assert_eq!(bullets(&app), 2);
+    assert_eq!(weight(&app, "partial"), FontWeight::SEMIBOLD.0);
     app.press("id:next-preview").unwrap();
     assert!(app.shows(paragraph) && app.shows("First item") && app.shows("Second item"));
     assert_eq!(bullets(&app), 2);
