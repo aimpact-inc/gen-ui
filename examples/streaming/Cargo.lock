@@ -815,7 +815,7 @@ dependencies = [
 
 [[package]]
 name = "gen-ui-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "regex-lite",
  "serde",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "gen-ui-nsh"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "gen-ui-core",
  "nsh-base",

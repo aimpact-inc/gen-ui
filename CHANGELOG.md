@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
+Rust hosts can show a surface while the model is still writing it: `gen-ui-core` stages the
+messages, and `gen-ui-nsh` draws the text of one `Narrative` before it is complete. This is a
+minor release because `GenUiSurfaceProps` has a new public field. All publishable workspace
+crates, `nsh.json` and `packages/nsh/package.json` move to `0.7.0` together. The API of
+`@aimpact-inc/gen-ui-host` does not change.
+
 ### Added
 
 - `gen-ui-core`: `StreamingSurfaceSession` stages the messages of one surface as they arrive. It
@@ -20,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking (Rust):** `GenUiSurfaceProps` has a new `narrative_preview` field, so a struct
+  literal must set it. The `gen_ui_surface()` builder needs no change (#98).
 - `gen-ui-core`: `SurfaceValidator::commit_prepared` also rejects a batch prepared on an unrelated
   validator, or on a clone that has diverged, with `StaleRevision` (#86).
 
