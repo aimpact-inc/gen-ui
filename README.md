@@ -239,8 +239,8 @@ Native NSH `accessibilityTree` assertions run on every accessibility case. Check
 | Registry Key | Kind | Occurrences | Reason |
 | :--- | :--- | ---: | :--- |
 | `accessibility_check.assertions.axeCore` | `axeCore` | 7 (across 6 cases) | DOM-only axe-core rules require a browser DOM; native NSH has no browser DOM. Native NSH `accessibilityTree` assertions run on every case. |
-| `accessibilityTree.live` | `accessibilityLiveRegion` | 3 | NSH 0.10.0 test runner `AccessibilityNode` does not expose `accessibilityLiveRegion` at the rendered test boundary. |
-| `accessibilityTree.hiddenLabel` | `accessibilityHiddenLabel` | 1 | NSH 0.10.0 test runner omits elements with `accessibilityElementsHidden=true` from `AccessibilityNode`, so `label` cannot be observed while hidden. |
+| `accessibilityTree.live` | `accessibilityLiveRegion` | 3 | NSH 0.10.1 test runner `AccessibilityNode` does not expose `accessibilityLiveRegion` at the rendered test boundary. |
+| `accessibilityTree.hiddenLabel` | `accessibilityHiddenLabel` | 1 | NSH 0.10.1 test runner omits elements with `accessibilityElementsHidden=true` from `AccessibilityNode`, so `label` cannot be observed while hidden. |
 
 ### Not Covered / Excluded From Conformance Claims
 
@@ -249,7 +249,7 @@ Native NSH `accessibilityTree` assertions run on every accessibility case. Check
 
 ### Running the Conformance Harness Locally
 
-Prerequisites: Rust stable toolchain (plus `clang` and `libclang-dev` on Linux), Node 24, Bun 1.4.5, NSH CLI 0.10.0, and Python 3.12+ with `pyyaml` and `jsonschema` (`GEN_UI_CONFORMANCE_PYTHON` selects a virtualenv Python if needed).
+Prerequisites: Rust stable toolchain (plus `clang` and `libclang-dev` on Linux), Node 24, Bun 1.4.5, NSH CLI 0.10.1, and Python 3.12+ with `pyyaml` and `jsonschema` (`GEN_UI_CONFORMANCE_PYTHON` selects a virtualenv Python if needed).
 
 ```sh
 bun install

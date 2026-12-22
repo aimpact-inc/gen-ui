@@ -4,5 +4,6 @@ target/
 nsh.lock
 bun.lock
 Cargo.lock
+!examples/streaming/Cargo.lock
 packages/host/wasm/
 conformance/tmp/
