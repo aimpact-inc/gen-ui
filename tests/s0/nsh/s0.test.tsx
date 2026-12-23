@@ -32,7 +32,7 @@ describe("ADR-068 D8 S0 NSH Gates on Rust-backed nsh-gen-ui (hardened QuickJS)",
     expect(app.shows("text:HARDENED:true:true")).toBe(true);
 
     const texts = app.texts();
-    // Real fin-ui@cc032eb KpiStrip rendered values
+    // Real fin-ui@3abad75 KpiStrip rendered values
     expect(texts).toContain("USD");
     expect(texts).toContain("Revenue");
     expect(texts).toContain("125.5M");

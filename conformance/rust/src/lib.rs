@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Conformance-scoped native NSH 0.10 module (`"gen-ui-conformance/native"`) executing the
+//! Conformance-scoped native NSH 0.11 module (`"gen-ui-conformance/native"`) executing the
 //! 29-case upstream `a2ui@5086aa3` adapter & accessibility corpus over real `gen-ui-core`
 //! and `gen-ui-nsh` with zero production/WASM bundle bloat.
 
@@ -155,7 +155,7 @@ impl ConformanceBridge {
     }
 }
 
-/// Native NSH 0.10 conformance module exported to TSX as `"gen-ui-conformance/native"`.
+/// Native NSH 0.11 conformance module exported to TSX as `"gen-ui-conformance/native"`.
 #[native_module("gen-ui-conformance/native")]
 fn native(registry: &mut Registry) {
     registry.register::<ConformanceSurface>();

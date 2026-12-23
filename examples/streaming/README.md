@@ -127,7 +127,7 @@ until completion cannot provide a live preview.
 
 ## Check the demo
 
-With NSH 0.10.1 installed, run these from this directory with `GEN_UI_MODEL`
+With NSH 0.11.0 installed, run these from this directory with `GEN_UI_MODEL`
 unset. The automated suite makes no model calls.
 
 ```sh

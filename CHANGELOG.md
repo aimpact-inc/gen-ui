@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
+All publishable workspace crates, `nsh.json` and `packages/nsh/package.json` move to `0.8.0`
+together. The API of `@aimpact-inc/gen-ui-host` does not change.
+
+### Changed
+
+- **Breaking:** `gen-ui-nsh` and `nsh-gen-ui` need NSH 0.11.
+
 ## [0.7.1] - 2026-12-23
 
 ### Changed

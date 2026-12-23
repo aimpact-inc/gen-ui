@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 
 pub use gen_ui_nsh::*;
 
-/// Native NSH 0.10 UI set exported to TSX as `"nsh-gen-ui/native"`.
+/// Native NSH 0.11 UI set exported to TSX as `"nsh-gen-ui/native"`.
 ///
 /// Flat top-level registrations keep per-component web tree-shaking intact.
 #[native_module("nsh-gen-ui/native")]

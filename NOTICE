@@ -54,7 +54,7 @@ Used in development and CI, not distributed
 
 3. `fin-ui` (`aimpact-inc/fin-ui`)
    Source: https://github.com/aimpact-inc/fin-ui
-   Pinned revision: cc032ebefcf6c71911ecdde69a236fe6aef0af57
+   Pinned revision: 3abad75136d05ceb45f1c07e6ca767f450b76d87
    Copyright (c) 2026 aimpact-inc and fin-ui contributors
    License: MIT License
    Pinned NSH domain-catalog components (`KLine`, `KpiStrip`) mounted by

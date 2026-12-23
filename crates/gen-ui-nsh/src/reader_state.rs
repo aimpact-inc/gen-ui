@@ -1,6 +1,6 @@
 //! External `ReaderStateStore` living outside any mounted `<GenUiSurface>` (ADR-0001 D4).
 //!
-//! Backed directly by `gen_ui_core::ReaderStateStore`. Because NSH 0.10 `#[class]` `Instance<C>`
+//! Backed directly by `gen_ui_core::ReaderStateStore`. Because NSH 0.11 `#[class]` `Instance<C>`
 //! implements `Arg` rather than `JsValue`, `ReaderStateStore` allocates an opaque store ID
 //! (`store.id() -> SharedString`) passed to `<GenUiSurface readerStateId={...} />`, while
 //! `packages/nsh` wraps it ergonomically as `<GenUiSurface readerState={store} ... />`.
@@ -199,7 +199,7 @@ impl ReaderStateHandle {
     }
 }
 
-/// External reader state store exposed to TSX as a native NSH 0.10 `#[class]`.
+/// External reader state store exposed to TSX as a native NSH 0.11 `#[class]`.
 ///
 /// Keeps tabs, filters (revalidated across `rev`), confirmations, and `/ui` drafts
 /// (retained within one `rev` and reset on `rev` change) outside mounted `<GenUiSurface>` trees.

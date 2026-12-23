@@ -191,7 +191,7 @@ export function extractKpiSubjectCodes(snapshot: KpiSnapshot): string[] {
 }
 
 /**
- * Strips the S2 `subject` field when passing the verified snapshot into pinned fin-ui@cc032eb's
+ * Strips the S2 `subject` field when passing the verified snapshot into pinned fin-ui@3abad75's
  * `KpiStrip` (`#[prop(exact)]`), without modifying fin-ui in S0.
  */
 export function toFinUiKpiSnapshotProp(snapshot: KpiSnapshot): Omit<KpiSnapshot, "subject"> {

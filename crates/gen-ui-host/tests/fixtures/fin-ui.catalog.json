@@ -3,13 +3,13 @@
   "$id": "https://aimpact.dev/gen-ui/fixtures/catalogs/fin-ui/v1/catalog.json",
   "protocolVersion": "1.0",
   "title": "fin-ui S0 Catalog Fixture",
-  "description": "A2UI v1.0 catalog fixture wrapping the pinned fin-ui KpiStrip component (aimpact-inc/fin-ui@cc032eb).",
+  "description": "A2UI v1.0 catalog fixture wrapping the pinned fin-ui KpiStrip component (aimpact-inc/fin-ui@3abad75).",
   "catalogId": "aimpact-inc/fin-ui/v1",
   "metadata": {
     "extensions": {
       "com_aimpact_genui": {
         "sourceRepo": "aimpact-inc/fin-ui",
-        "sourceRev": "cc032ebefcf6c71911ecdde69a236fe6aef0af57"
+        "sourceRev": "3abad75136d05ceb45f1c07e6ca767f450b76d87"
       }
     }
   },
