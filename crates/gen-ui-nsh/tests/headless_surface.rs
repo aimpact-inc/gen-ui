@@ -1302,3 +1302,35 @@ fn buttons_with_long_model_labels_stay_inside_a_narrow_surface() {
         );
     }
 }
+
+#[test]
+fn a_second_press_clears_a_single_choice() {
+    let harness = FullCatalogHarness::default();
+    let mut app = start_with_context::<FullCatalogApp, _>(harness.clone());
+    app.wait_for("text:List item").expect("surface rendered");
+
+    // "weekly" starts picked. Clearing it leaves the other form's choice alone.
+    app.press("id:a2ui-cat-frequency-option-weekly")
+        .expect("clear weekly");
+    app.press("id:a2ui-cat-form-submit").expect("submit form");
+    // A cleared picker takes a new choice, and an unpicked option replaces a picked one.
+    app.press("id:a2ui-cat-choice-option-brief")
+        .expect("clear brief");
+    app.press("id:a2ui-cat-choice-option-brief")
+        .expect("pick brief");
+    app.press("id:a2ui-cat-choice-option-full")
+        .expect("pick full");
+    app.press("id:a2ui-cat-mode_form-submit")
+        .expect("submit mode");
+
+    let actions = harness.actions.lock().expect("actions");
+    let contexts: Vec<&Value> = actions.iter().map(|a| &a.context).collect();
+    assert_eq!(
+        contexts,
+        [
+            &json!({ "frequency": null, "note": "" }),
+            &json!({ "mode": "full" })
+        ]
+    );
+    assert!(harness.diagnostics.lock().expect("diags").is_empty());
+}

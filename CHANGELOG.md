@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `gen-ui-nsh`: a press on the picked option of a single-choice `ChoicePicker` clears it. The
+  bound path then holds `null`, which the `required` function reports as missing.
+
 ## [0.7.0] - 2026-12-22
 
 Rust hosts can show a surface while the model is still writing it: `gen-ui-core` stages the
