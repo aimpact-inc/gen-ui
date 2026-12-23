@@ -11,7 +11,7 @@ inject a failed validation to see when a revision becomes visible and when it co
 The default playback runs offline. To stream a real tool call, set `GEN_UI_MODEL`
 to a configured Pi model and follow the [live demo instructions](examples/streaming/README.md#live-model).
 
-## Architecture (`0.7.0`)
+## Architecture (`0.7.1`)
 
 `gen-ui` keeps data-model evaluation, `visibleWhen` filtering, reader state, and model-text parsing in one Rust core (`gen-ui-core`) shared across native Rust NSH apps, hybrid TSX NSH apps, and JS/WASM Host runtimes (Node, Bun, and Cloudflare Workers `workerd`):
 
@@ -23,14 +23,14 @@ to a configured Pi model and follow the [live demo instructions](examples/stream
 | `nsh-gen-ui` | crates.io | Root hybrid Rust + TSX NSH package exposing flat top-level `#[native_module("nsh-gen-ui/native")]` registrations alongside thin TSX wrappers (`packages/nsh/src/`) and the domain-catalog `testkit/`. |
 | `@aimpact-inc/gen-ui-host` | npm | UI-free Rust/WASM Host package (built via internal `gen-ui-wasm`, `publish = false`) targeting Node, Bun, and Cloudflare Workers (`workerd` via static `.wasm` import) with pure ES2023 `.d.ts` declarations and zero `node:*`/NSH/DOM/`eval` dependencies. |
 
-### Known limits (`0.7.0`)
+### Known limits (`0.7.1`)
 
 - **Only `event` actions are sent.** `<GenUiSurface>` does not run `action.functionCall`; pressing such a control emits an `UNSUPPORTED_ACTION` diagnostic.
 - **`@checks` are not evaluated** by `<GenUiSurface>`.
 
 ## Status & Installation
 
-Starting at `0.3.0`, `nsh-gen-ui` (crates.io) is a **hybrid NSH package** (`nsh >= 0.10` in `0.7.0`): installing or testing it with `nsh` requires a Rust toolchain (and `clang` / `libclang-dev` on Linux for `nsh test` and web builds). Pure-Rust NSH apps (such as `excelrs`) depend directly on `gen-ui-core` and `gen-ui-nsh` with **Zero QuickJS**.
+Starting at `0.3.0`, `nsh-gen-ui` (crates.io) is a **hybrid NSH package** (`nsh >= 0.10` in `0.7.1`): installing or testing it with `nsh` requires a Rust toolchain (and `clang` / `libclang-dev` on Linux for `nsh test` and web builds). Pure-Rust NSH apps (such as `excelrs`) depend directly on `gen-ui-core` and `gen-ui-nsh` with **Zero QuickJS**.
 
 Releases up to `v0.1.3` called the NSH package `gen-ui`; `v0.2.0` introduced the `nsh-gen-ui` package name; `v0.3.0` moves both `nsh-gen-ui` (and its workspace crates) and `@aimpact-inc/gen-ui-host` onto Rust.
 
@@ -40,14 +40,14 @@ Add `nsh-gen-ui` to your NSH app's `nsh.json` `dependencies` from crates.io, or 
 
 ```sh
 nsh add nsh-gen-ui
-nsh add github:aimpact-inc/gen-ui --tag v0.7.0
+nsh add github:aimpact-inc/gen-ui --tag v0.7.1
 nsh add github:aimpact-inc/gen-ui --rev <commit>
 ```
 
 ```json
 {
   "dependencies": {
-    "nsh-gen-ui": { "github": "aimpact-inc/gen-ui", "tag": "v0.7.0" }
+    "nsh-gen-ui": { "github": "aimpact-inc/gen-ui", "tag": "v0.7.1" }
   }
 }
 ```
@@ -286,9 +286,9 @@ npm run test:conformance
 | `conformance/` | Pinned `a2ui@5086aa3` native Rust/NSH executed-case harness (`conformance/rust`), Host validation harness (`conformance/validation`), and cross-language P0 semantic vectors (`conformance/vectors`) |
 | `tests/` | NSH renderer, standard catalog, Host Node/Bun/`workerd`, WASM parity gate, clean consumer, conformance, and S0 regression suites |
 
-## Releasing (`0.7.0`)
+## Releasing (`0.7.1`)
 
-All publishable Rust manifests (`crates/gen-ui-core/Cargo.toml`, `crates/gen-ui-host/Cargo.toml`, `crates/gen-ui-nsh/Cargo.toml`, root `Cargo.toml`), `nsh.json`, and `packages/nsh/package.json` share one version (for example `0.7.0`; `crates/gen-ui-wasm` stays `publish = false`).
+All publishable Rust manifests (`crates/gen-ui-core/Cargo.toml`, `crates/gen-ui-host/Cargo.toml`, `crates/gen-ui-nsh/Cargo.toml`, root `Cargo.toml`), `nsh.json`, and `packages/nsh/package.json` share one version (for example `0.7.1`; `crates/gen-ui-wasm` stays `publish = false`).
 
 `@aimpact-inc/gen-ui-host` is published to npm from an owner's machine, approved in the browser (npm web auth). `.github/workflows/release.yml` only builds and checks the tarball: always dispatch it with `dry_run=true`. Its `publish` and `verify` jobs are not used, so npm shows no provenance attestation for the package.
 
@@ -313,12 +313,12 @@ All publishable Rust manifests (`crates/gen-ui-core/Cargo.toml`, `crates/gen-ui-
    cargo publish -p nsh-gen-ui
    ```
 
-4. **Tag the release commit on `main`** as `v<nsh.json version>` (for example `v0.7.0`) and push the tag. The tag push runs the `consumer-crates-io` CI job, which installs that version of `nsh-gen-ui` from crates.io into a copy of `tests/consumer` outside the checkout and runs `nsh build`, `nsh check` and `nsh test`.
+4. **Tag the release commit on `main`** as `v<nsh.json version>` (for example `v0.7.1`) and push the tag. The tag push runs the `consumer-crates-io` CI job, which installs that version of `nsh-gen-ui` from crates.io into a copy of `tests/consumer` outside the checkout and runs `nsh build`, `nsh check` and `nsh test`.
 5. **Dispatch `release.yml` from the tagged commit on `main`** with `dry_run=true`. It builds the WASM Host bundle, runs the Host admission and report suites on Node, Bun, and `workerd`, packs the tarball, and type-checks and runs both Node and `workerd` consumers of it. The run summary shows the tarball's SHA-256; the artifact is kept for one day. Run it once before step 1 too, so a broken tarball stops the release before any crate is published.
 6. **Publish that tarball to npm.** Download the artifact, compare its SHA-256 with the run summary, then publish the file and approve it in the browser:
 
    ```sh
-   npm publish ./aimpact-inc-gen-ui-host-0.7.0.tgz --access public --auth-type=web
+   npm publish ./aimpact-inc-gen-ui-host-0.7.1.tgz --access public --auth-type=web
    ```
 
 As an owner option, a tag ruleset on `v*` that blocks updates and deletions keeps the tag from moving at all after step 4.

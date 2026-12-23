@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-23
+
 ### Changed
 
 - `gen-ui-nsh`: a press on the picked option of a single-choice `ChoicePicker` clears it. The

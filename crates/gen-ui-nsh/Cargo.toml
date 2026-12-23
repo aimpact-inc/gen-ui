@@ -1,6 +1,6 @@
 [package]
 name = "gen-ui-nsh"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 license = "Apache-2.0"
 description = "Native Rust NSH 0.10 renderer, standard catalog, external ReaderStateStore, and hybrid TSX leaf catalog for A2UI v1.0"
@@ -10,7 +10,7 @@ keywords = ["nshm", "nsh", "a2ui", "generative-ui", "ui"]
 categories = ["gui"]
 
 [dependencies]
-gen-ui-core = { path = "../gen-ui-core", version = "0.7.0" }
+gen-ui-core = { path = "../gen-ui-core", version = "0.7.1" }
 nsh-base = { version = "0.10", default-features = false }
 nsh-core = "0.10"
 serde = { version = "1", features = ["derive"] }
