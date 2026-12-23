@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Pure-Rust headless NSH 0.10 integration tests for `gen-ui-nsh` (Zero QuickJS).
+//! Pure-Rust headless NSH 0.11 integration tests for `gen-ui-nsh` (Zero QuickJS).
 
 use std::collections::BTreeMap;
 use std::rc::Rc;

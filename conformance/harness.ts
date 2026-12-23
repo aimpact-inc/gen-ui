@@ -123,13 +123,13 @@ export const UNSUPPORTED_CHECKS: Readonly<Record<UnsupportedCheckKey, Unsupporte
     key: "accessibilityTree.live",
     kind: "accessibilityLiveRegion",
     reason:
-      "NSH 0.10.1 test runner AccessibilityNode does not expose accessibilityLiveRegion; cannot be observed at the rendered NSH boundary.",
+      "NSH 0.11.0 test runner AccessibilityNode does not expose accessibilityLiveRegion; cannot be observed at the rendered NSH boundary.",
   }),
   "accessibilityTree.hiddenLabel": Object.freeze({
     key: "accessibilityTree.hiddenLabel",
     kind: "accessibilityHiddenLabel",
     reason:
-      "NSH 0.10.1 test runner omits elements with accessibilityElementsHidden=true from AccessibilityNode; label cannot be observed while hidden.",
+      "NSH 0.11.0 test runner omits elements with accessibilityElementsHidden=true from AccessibilityNode; label cannot be observed while hidden.",
   }),
 });
 

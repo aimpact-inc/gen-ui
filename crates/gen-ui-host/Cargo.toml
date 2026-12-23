@@ -1,6 +1,6 @@
 [package]
 name = "gen-ui-host"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "UI-free A2UI v1.0 Host engine: strict admission, host-binding profile, presentations, upgrade projection, and optional report semantics"
@@ -14,6 +14,6 @@ default = ["report"]
 report = []
 
 [dependencies]
-gen-ui-core = { path = "../gen-ui-core", version = "0.7.1" }
+gen-ui-core = { path = "../gen-ui-core", version = "0.8.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

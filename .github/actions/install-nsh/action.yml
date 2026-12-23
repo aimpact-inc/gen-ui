@@ -12,8 +12,8 @@ runs:
       env:
         # The CLI rejects nsh-* crates newer than itself. When this changes, also update nsh-base in
         # conformance/rust/Cargo.toml and the nsh-* packages in examples/streaming/Cargo.lock.
-        NSH_VERSION: "0.10.1"
-        NSH_SHA256: 2db39dbf996459f477d34d7ab95e730ec4af1902965fd0b6cb9ea34bc1a18ed6
+        NSH_VERSION: "0.11.0"
+        NSH_SHA256: 518c8536ce9c4bbcf47b5827af70404027a2bb7d287c05f1537d0dbbdd4dc287
       run: |
         dir="$RUNNER_TEMP/nsh-$NSH_VERSION"
         mkdir -p "$dir"

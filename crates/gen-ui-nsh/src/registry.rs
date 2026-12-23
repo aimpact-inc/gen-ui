@@ -1,5 +1,5 @@
 //! Hybrid `CatalogRegistry` supporting native Rust domain catalogs (Zero-QuickJS)
-//! and TSX leaf domain catalogs via NSH 0.10 `Renderer<LeafRenderProps>` (ADR-0001 D5).
+//! and TSX leaf domain catalogs via NSH 0.11 `Renderer<LeafRenderProps>` (ADR-0001 D5).
 //!
 //! Version 1 TSX catalog boundary:
 //! - Strictly leaf domain components only (no recursive `Rust -> TSX -> Rust` container trees).
@@ -456,7 +456,7 @@ impl CatalogRegistryHandle {
     }
 }
 
-/// Hybrid `CatalogRegistry` exposed to TSX as an NSH 0.10 `#[class]`.
+/// Hybrid `CatalogRegistry` exposed to TSX as an NSH 0.11 `#[class]`.
 ///
 /// Preloads the native Rust standard catalog (`aimpact-inc/gen-ui/standard/v1`) and lets
 /// TSX apps register leaf domain catalogs (for example `nsh-dev-ui`'s `CodeSample`).

@@ -2,17 +2,17 @@
 
 [package]
 name = "gen-ui-conformance"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "Conformance-scoped native NSH 0.10 A2UI v1.0 Basic Catalog & incremental session harness over gen-ui-core and gen-ui-nsh"
+description = "Conformance-scoped native NSH 0.11 A2UI v1.0 Basic Catalog & incremental session harness over gen-ui-core and gen-ui-nsh"
 
 [dependencies]
 gen-ui-core = { path = "../../crates/gen-ui-core" }
 gen-ui-nsh = { path = "../../crates/gen-ui-nsh" }
 # Exact: a newer nsh-base needs a newer NSH CLI than the one CI pins. The CLI supplies nsh-core.
-nsh-base = { version = "=0.10.1", default-features = false }
-nsh-core = "0.10"
+nsh-base = { version = "=0.11.0", default-features = false }
+nsh-core = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

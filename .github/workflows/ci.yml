@@ -558,7 +558,7 @@ jobs:
             echo "nsh check fails without exports[\"$entry\"]"
           done
           # App.tsx imports these three as values, so nsh build must fail too.
-          # NSH 0.10 runs tsc inside `nsh build` and logs `warn type errors above ...`
+          # NSH 0.11 runs tsc inside `nsh build` and logs `warn type errors above ...`
           # for the removed export before the bundler fails, so reject only other warnings.
           for entry in nsh-gen-ui nsh-gen-ui/standard nsh-gen-ui/select; do
             jq --arg e "$entry" 'del(.exports[$e])' "$full" > ../../nsh.json

@@ -1,6 +1,6 @@
 [package]
 name = "gen-ui-core"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "UI-free A2UI v1.0 protocol, validation, topology, Data Model, expressions, visibleWhen, ReaderState, and model-text engine"

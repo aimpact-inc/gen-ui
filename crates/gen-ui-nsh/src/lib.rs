@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
-//! Native Rust NSH 0.10 renderer, standard catalog (`aimpact-inc/gen-ui/standard/v1`),
+//! Native Rust NSH 0.11 renderer, standard catalog (`aimpact-inc/gen-ui/standard/v1`),
 //! external `ReaderStateStore`, synchronous `visibleWhen` (`GenUiSelect`), and hybrid
 //! Rust + TSX leaf `CatalogRegistry` for A2UI v1.0 (`ADR-0001`).
 //!
 //! Dependency invariants:
-//! - Depends on `gen-ui-core`, `nsh-core = "0.10"`, and `nsh-base = { version = "0.10", default-features = false }`.
+//! - Depends on `gen-ui-core`, `nsh-core = "0.11"`, and `nsh-base = { version = "0.11", default-features = false }`.
 //! - Zero QuickJS, zero heavy `nsh-base` optional features, and zero mandatory `nsh-design`
 //!   or domain catalog dependencies.
 //! - `#![forbid(unsafe_code)]`.

@@ -1,4 +1,4 @@
-//! Native NSH 0.10 Basic Catalog & custom component renderer for A2UI v1.0 conformance.
+//! Native NSH 0.11 Basic Catalog & custom component renderer for A2UI v1.0 conformance.
 //!
 //! Reuses `gen-ui-nsh` (`resolve_accessibility`, `apply_accessibility`, `resolve_component_props`,
 //! `make_test_id`, `parse_model_text`) and `gen-ui-core` (`DataModel`, `ReaderStateStore`,
@@ -62,7 +62,7 @@ pub struct ConformanceSurfaceProps {
     pub session_id: Prop<SharedString>,
 }
 
-/// Renders the active A2UI v1.0 surface of a conformance session natively in NSH 0.10.
+/// Renders the active A2UI v1.0 surface of a conformance session natively in NSH 0.11.
 #[component]
 pub fn ConformanceSurface(
     props: ConformanceSurfaceProps,

@@ -1,11 +1,11 @@
 # gen-ui-nsh
 
-Native Rust [NSH 0.10](https://github.com/longbridge/nsh) renderer, standard catalog (`aimpact-inc/gen-ui/standard/v1`), external `ReaderStateStore`, synchronous `visibleWhen` (`GenUiSelect`), and hybrid Rust + TSX leaf `CatalogRegistry` for [A2UI v1.0](https://a2ui.org/).
+Native Rust [NSH 0.11](https://github.com/longbridge/nsh) renderer, standard catalog (`aimpact-inc/gen-ui/standard/v1`), external `ReaderStateStore`, synchronous `visibleWhen` (`GenUiSelect`), and hybrid Rust + TSX leaf `CatalogRegistry` for [A2UI v1.0](https://a2ui.org/).
 
 ## Invariants
 
 - `#![forbid(unsafe_code)]`
-- Built on `gen-ui-core`, `nsh-core = "0.10"`, and `nsh-base = { version = "0.10", default-features = false }`
+- Built on `gen-ui-core`, `nsh-core = "0.11"`, and `nsh-base = { version = "0.11", default-features = false }`
 - Zero QuickJS, zero heavy `nsh-base` optional features (`editor`, `rich-editor`, `term`, `plot`, `highlight`, `math`, `shader`), and zero mandatory `nsh-design` or domain-catalog dependencies
 - Compiles cleanly on both native targets and `wasm32-unknown-unknown`
 - Pure-Rust library crate (the `"nsh-gen-ui/native"` NSH native module is registered once in the root `nsh-gen-ui` package crate so hybrid apps depending on both `nsh-gen-ui` and `gen-ui-nsh` never hit duplicate native-module specifier errors)
