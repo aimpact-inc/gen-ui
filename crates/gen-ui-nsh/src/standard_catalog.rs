@@ -918,7 +918,16 @@ fn render_choice_picker(cx: &NodeRenderCtx) -> AnyElement {
                     return;
                 };
                 if !multiple {
-                    let _ = cx_press.write_binding_value(b, Value::String(val_press.clone()));
+                    // A press on the picked option clears it: a choice is never final before submit.
+                    let picked = cx_press
+                        .read_binding_untracked(b)
+                        .is_some_and(|v| v.as_str() == Some(val_press.as_str()));
+                    let next = if picked {
+                        Value::Null
+                    } else {
+                        Value::String(val_press.clone())
+                    };
+                    let _ = cx_press.write_binding_value(b, next);
                     return;
                 }
                 let mut current: Vec<String> = match cx_press.read_binding_untracked(b) {
