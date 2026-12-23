@@ -27,7 +27,9 @@
     "test:host:bun": "bun tests/host/admission/run-admission-tests.mjs",
     "test:host:workerd": "node tests/host/admission/run-workerd.mjs",
     "test:conformance:validation": "node conformance/validation/run-validation-conformance.mjs",
-    "test:s0": "npm run s0:setup && npm run test:s0:node && npm run test:s0:bun && npm run test:s0:workerd && npm run test:conformance && npm run test:s0:nsh"
+    "test:s0": "npm run s0:setup && npm run test:s0:node && npm run test:s0:bun && npm run test:s0:workerd && npm run test:conformance && npm run test:s0:nsh",
+    "check:context-files": "rh run check-context-files",
+    "check:deploy-sql": "rh run check-deploy-sql-order"
   },
   "devDependencies": {
     "@a2ui/web_core": "0.17.0",

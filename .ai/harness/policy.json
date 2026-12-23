@@ -1,0 +1,16 @@
+{
+  "context": {
+    "capability_source": "registry"
+  },
+  "worktree_strategy": {
+    "base_branch": "main",
+    "review_base": "main",
+    "merge_back": {
+      "target": "main"
+    }
+  },
+  "documentation": {
+    "language": "en"
+  },
+  "internal_pr_authors": []
+}
