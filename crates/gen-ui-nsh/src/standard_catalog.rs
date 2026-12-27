@@ -508,10 +508,11 @@ fn admitted_narrative_body(cx: &NodeRenderCtx) -> AnyElement {
 
 fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
     let tone = str_prop(&cx.props, "tone");
-    let header_text = if with_tone {
-        format!("{} {}", tone_symbol(tone), cx.strings.ai_interpretation)
-    } else {
-        cx.strings.ai_interpretation.to_string()
+    let label = cx.narrative_label();
+    let symbol = with_tone.then(|| tone_symbol(tone));
+    let header = move || match symbol {
+        Some(symbol) => muted_line(&format!("{symbol} {}", label.get())),
+        None => muted_line(&label.get()),
     };
 
     let tone_owned = tone.map(str::to_owned);
@@ -520,7 +521,7 @@ fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
         .flex_1()
         .min_w(px(0.0))
         .gap(px(4.0))
-        .child(muted_line(&header_text));
+        .child(dynamic(header));
     if let Some(title) = str_prop(&cx.props, "title") {
         inner = inner.child(model_line(title, true, false));
     }
