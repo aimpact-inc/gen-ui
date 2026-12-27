@@ -1,6 +1,6 @@
 {
   "name": "nsh-gen-ui",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "nsh": ">=0.11",
   "exports": {
     "nsh-gen-ui": "./packages/nsh/src/index.ts",

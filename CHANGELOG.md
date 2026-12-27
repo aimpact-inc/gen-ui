@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-28
+
+This is a minor release because `GenUiSurfaceProps` has a new public field. All publishable
+workspace crates, `nsh.json` and `packages/nsh/package.json` move to `0.9.0` together. The API of
+`@aimpact-inc/gen-ui-host` does not change.
+
 ### Added
 
 - `gen-ui-nsh`: `narrative_labels` prop on `gen_ui_surface()` (`NarrativeLabel`), and
