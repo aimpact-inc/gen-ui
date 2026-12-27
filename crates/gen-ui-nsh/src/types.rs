@@ -13,6 +13,14 @@ pub struct NarrativePreview {
     pub text: SharedString,
 }
 
+/// The header of one standard `Narrative` or `Callout`, in place of the shared
+/// [`StandardStrings::ai_interpretation`]. An empty label keeps the shared one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
+pub struct NarrativeLabel {
+    pub component_id: SharedString,
+    pub label: SharedString,
+}
+
 /// An action the Host has accepted for an item; may update while `rev` stays unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
 pub struct AcceptedAction {

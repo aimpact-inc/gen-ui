@@ -12,6 +12,7 @@ import {
   type DesignRecipe,
   type ItemProjection,
   type LeafRenderProps,
+  type NarrativeLabel,
   type StandardStringsInput,
   type SurfaceActionEvent,
   type SurfaceDiagnosticEvent,
@@ -26,6 +27,11 @@ export interface GenUiSurfaceProps {
   readonly itemKey?: string;
   /** Committed A2UI v1.0 `createSurface` snapshot (pure data-in). */
   readonly surface?: CreateSurfaceMessage | Readonly<Record<string, unknown>> | null;
+  /**
+   * Header of each addressed `Narrative` or `Callout`. The app derives it from facts it owns, such
+   * as what the passage cites; the others keep `strings.aiInterpretation`.
+   */
+  readonly narrativeLabels?: readonly NarrativeLabel[];
   /** Independent item projection (`rev` + `acceptedActions`). */
   readonly projection?: ItemProjection | null;
   /**
@@ -92,6 +98,7 @@ export function GenUiSurface(props: GenUiSurfaceProps): JSX.Element {
       botId={props.botId ?? "default"}
       itemKey={props.itemKey ?? "item"}
       surface={props.surface ?? undefined}
+      narrativeLabels={[...(props.narrativeLabels ?? [])]}
       projection={
         props.projection
           ? {

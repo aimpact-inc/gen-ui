@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `gen-ui-nsh`: `narrative_labels` prop on `gen_ui_surface()` (`NarrativeLabel`), and
+  `narrativeLabels` on the TSX `<GenUiSurface>`. It gives one `Narrative` or `Callout` its own
+  header in place of `aiInterpretation`, so an app can say what a passage is based on. A change
+  of labels keeps the mounted surface.
+
+### Changed
+
+- **Breaking (Rust):** `GenUiSurfaceProps` has a new `narrative_labels` field, so a struct
+  literal must set it. `gen_ui_surface()` callers do not change.
+
 ## [0.8.0] - 2026-12-23
 
 All publishable workspace crates, `nsh.json` and `packages/nsh/package.json` move to `0.8.0`

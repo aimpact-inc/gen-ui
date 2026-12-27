@@ -103,6 +103,12 @@ export interface SurfaceDiagnosticEvent {
   readonly componentType?: string;
 }
 
+/** The header of one `Narrative` or `Callout`, in place of the shared `aiInterpretation`. An empty label keeps the shared one. */
+export interface NarrativeLabel {
+  readonly componentId: string;
+  readonly label: string;
+}
+
 /** Localized strings displayed by gen-ui on its own behalf. */
 export interface StandardStrings {
   readonly noValue?: string;

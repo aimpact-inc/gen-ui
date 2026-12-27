@@ -159,6 +159,15 @@ describe("standard catalog in nsh test (light and dark)", () => {
     expect(app.texts().filter((t) => /[*`]/.test(t))).toEqual([]);
   });
 
+  test("a labelled passage takes its own header and the others keep aiInterpretation", async () => {
+    const app = await openScene("catalog", "light");
+    expect(app.shows("text:! AI interpretation")).toBe(true);
+    await app.host.send("label_callout");
+    await app.waitFor("text:! Based on web sources");
+    expect(app.shows("text:! AI interpretation")).toBe(false);
+    expect(app.shows("text:AI interpretation")).toBe(true);
+  });
+
   test("visibleWhen follows the FilterBar through the selector", async () => {
     const app = await openScene("catalog", "light");
     expect(app.shows("text:Annual revenue rose 12%.")).toBe(true);

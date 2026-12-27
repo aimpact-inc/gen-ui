@@ -43,6 +43,7 @@ export {
   type ItemProjection,
   type LeafAccessibility,
   type LeafRenderProps,
+  type NarrativeLabel,
   type PolicyProfileName,
   type ReadResult,
   type StandardStrings,

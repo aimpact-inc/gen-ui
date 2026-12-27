@@ -39,9 +39,9 @@ use crate::registry::{
 use crate::standard_catalog::{render_standard_component, upgrade_notice_view, wrap_block_status};
 use crate::types::{
     BlockStatusInfo, ComponentFallbackProps, DesignRecipe, DiagnosticKind, LeafAccessibility,
-    LeafRenderProps, NarrativePreview, StandardStrings, SurfaceActionEvent, SurfaceDiagnosticEvent,
-    SurfaceDismissEvent, SurfaceOpenLinkEvent, SurfaceProjection, SurfaceRetryEvent,
-    UpgradeRequiredInfo,
+    LeafRenderProps, NarrativeLabel, NarrativePreview, StandardStrings, SurfaceActionEvent,
+    SurfaceDiagnosticEvent, SurfaceDismissEvent, SurfaceOpenLinkEvent, SurfaceProjection,
+    SurfaceRetryEvent, UpgradeRequiredInfo,
 };
 
 // --- Active Surface Bridge (engine-thread-local for TSX leaf writes/actions) -
@@ -192,6 +192,10 @@ pub struct GenUiSurfaceProps {
     pub surface: Prop<Option<JsonValue>>,
     /// Override only the addressed Narrative body, without changing the surface or revision.
     pub narrative_preview: Prop<Option<NarrativePreview>>,
+    /// Header of each addressed Narrative or Callout. The app derives it from facts it owns, such
+    /// as what the passage cites; the others keep `strings.aiInterpretation`.
+    #[prop(default)]
+    pub narrative_labels: Prop<Vec<NarrativeLabel>>,
     /// Independent item projection (`rev` and `acceptedActions`). Updating `acceptedActions`
     /// locks accepted forms without remounting the surface.
     pub projection: Prop<Option<SurfaceProjection>>,
@@ -318,6 +322,7 @@ struct SurfaceEnv {
     reader_tick: Signal<u64>,
     component_errors: Signal<BTreeMap<String, String>>,
     narrative_preview: Prop<Option<NarrativePreview>>,
+    narrative_labels: Prop<Vec<NarrativeLabel>>,
     projection: Prop<Option<SurfaceProjection>>,
     actions_enabled: Prop<bool>,
     strings: StandardStrings,
@@ -663,6 +668,21 @@ impl NodeRenderCtx {
                             && p.component_id.as_str() == component_id
                     })
                     .map(|p| p.text.clone())
+            })
+        })
+    }
+
+    /// The header this passage shows: its own label when the app gave one, else the shared one.
+    pub(crate) fn narrative_label(&self) -> Memo<SharedString> {
+        let labels = self.env.narrative_labels;
+        let component_id = self.component_id.clone();
+        let shared = self.strings.ai_interpretation.clone();
+        computed(move || {
+            labels.with(|labels| {
+                labels
+                    .iter()
+                    .find(|l| l.component_id.as_str() == component_id && !l.label.is_empty())
+                    .map_or_else(|| shared.clone(), |l| l.label.clone())
             })
         })
     }
@@ -1762,6 +1782,7 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             reader_tick,
             component_errors: signal_with(BTreeMap::new(), SignalEquals::Never),
             narrative_preview: props.narrative_preview,
+            narrative_labels: props.narrative_labels,
             projection: props.projection,
             actions_enabled: props.actions_enabled,
             strings,

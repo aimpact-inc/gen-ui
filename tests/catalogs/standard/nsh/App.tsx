@@ -9,6 +9,7 @@ import {
   type AcceptedAction,
   type ComponentInstance,
   type CreateSurfaceMessage,
+  type NarrativeLabel,
   type TsxLeafRenderer,
 } from "nsh-gen-ui";
 import { collectFilters, filterSelection, selectVisibleIds, selectionOf, visibleIds } from "nsh-gen-ui/select";
@@ -214,6 +215,8 @@ host.on("select_check", () => {
 });
 
 host.on("audio_rev2", () => audioRev.set(2));
+const narrativeLabels = signal<readonly NarrativeLabel[]>([]);
+host.on("label_callout", () => narrativeLabels.set([{ componentId: "cal", label: "Based on web sources" }]));
 const acceptedActions = signal<readonly AcceptedAction[]>([]);
 host.on("accept_feedback", () => acceptedActions.set([{ sourceComponentId: "form", name: "send_feedback" }]));
 
@@ -244,6 +247,7 @@ mount(() => (
             catalogRegistry={registry}
             profile={true}
             strings={STRINGS}
+            narrativeLabels={narrativeLabels()}
             cardClass={cardClass}
             renderBlockStatus={
               variant === "destructive"

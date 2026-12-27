@@ -155,6 +155,8 @@ mount(() => (
 
 Reader state lives in `ReaderStateStore`, outside the A2UI surface, and is never sent to the Host. `Tabs`, `FilterBar`, and `Confirm` selections are kept per component and revalidated against each new revision. A reader's `/ui` writes (input drafts) are kept per `(botId, itemKey, rev)`: a `<GenUiSurface>` unmounted and mounted again at the same revision, such as a `List` row scrolled out and back, restores them, and a new revision starts from the Host's `/ui`.
 
+`strings.aiInterpretation` is the header of every `Narrative` and `Callout`. To give one passage its own header, pass `narrativeLabels={[{ componentId, label }]}` (Rust: `.narrative_labels(…)`). An app derives the label from facts it owns, for example from the blocks in the passage's `citations`.
+
 [`tests/consumer/`](tests/consumer/) is a complete app that imports `nsh-gen-ui`, `nsh-gen-ui/standard`, and `nsh-gen-ui/select` this way via `"path": "../.."`. CI builds and tests it from a clean checkout with zero `node_modules` and verifies zero NSH warnings.
 
 ### Optional NSH Design Cards & Design Recipes

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use gen_ui_nsh::{
     AcceptedAction, CatalogRegistryHandle, ComponentFallbackProps, DesignRecipe, DiagnosticKind,
-    NarrativePreview, NativeComponentRenderer, ReaderStateHandle, StandardStrings,
+    NarrativeLabel, NarrativePreview, NativeComponentRenderer, ReaderStateHandle, StandardStrings,
     SurfaceActionEvent, SurfaceDiagnosticEvent, SurfaceDismissEvent, SurfaceOpenLinkEvent,
     SurfaceProjection, SurfaceRetryEvent, compute_visible_ids, data_as_of, gen_ui_surface,
     upgrade_notice, value_text, value_text_view,
@@ -1333,4 +1333,76 @@ fn a_second_press_clears_a_single_choice() {
         ]
     );
     assert!(harness.diagnostics.lock().expect("diags").is_empty());
+}
+
+#[component]
+fn NarrativeLabelsApp(_cx: Scope<NoEvent>) -> impl IntoElement {
+    let labels = signal(vec![
+        NarrativeLabel {
+            component_id: SharedString::new_static("web"),
+            label: SharedString::new_static("Based on web sources"),
+        },
+        NarrativeLabel {
+            component_id: SharedString::new_static("empty"),
+            label: SharedString::default(),
+        },
+    ]);
+    let surface = create_surface(
+        "labels.r1",
+        json!([
+            { "id": "root", "component": "Column", "children": ["plain", "web", "empty", "call", "note"] },
+            { "id": "plain", "component": "Narrative", "text": "Plain passage" },
+            { "id": "web", "component": "Narrative", "text": "Web passage" },
+            { "id": "empty", "component": "Narrative", "text": "Empty label" },
+            { "id": "call", "component": "Callout", "tone": "warning", "text": "Callout passage" },
+            { "id": "note", "component": "TextField", "label": "Draft", "value": { "@path": "/ui/note" } }
+        ]),
+        json!({ "ui": { "note": "" } }),
+    );
+    view()
+        .flex_col()
+        .w_full()
+        .child(
+            button()
+                .test_id("label-callout")
+                .on_press(move || {
+                    labels.set(vec![NarrativeLabel {
+                        component_id: SharedString::new_static("call"),
+                        label: SharedString::new_static("Based on web sources"),
+                    }]);
+                })
+                .child(text("Label callout")),
+        )
+        .child(
+            gen_ui_surface()
+                .bot_id(SharedString::new_static("bot"))
+                .item_key(SharedString::new_static("labels"))
+                .surface(Some(surface))
+                .narrative_labels(move || labels.get()),
+        )
+}
+
+#[test]
+fn a_labelled_passage_takes_its_own_header_and_the_others_keep_the_shared_one() {
+    let mut app = start_with_context::<NarrativeLabelsApp, _>(());
+    app.wait_for("text:Web passage").unwrap();
+    let count = |app: &Headless, sel: &str| app.screen().count(sel).unwrap();
+    let header = |id: &str, label: &str| format!("id:a2ui-labels-{id} >> text:{label}");
+    assert_eq!(count(&app, &header("web", "Based on web sources")), 1);
+    for id in ["plain", "empty"] {
+        assert_eq!(count(&app, &header(id, "AI interpretation")), 1, "{id}");
+    }
+    assert_eq!(count(&app, &header("call", "! AI interpretation")), 1);
+
+    // A label change keeps the mounted surface: the draft stays.
+    app.type_text("id:a2ui-labels-note-input", "kept").unwrap();
+    app.press("id:label-callout").unwrap();
+    assert_eq!(count(&app, &header("call", "! Based on web sources")), 1);
+    assert_eq!(count(&app, &header("web", "AI interpretation")), 1);
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:a2ui-labels-note-input")
+            .unwrap(),
+        Some("kept")
+    );
 }
