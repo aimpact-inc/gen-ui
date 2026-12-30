@@ -690,11 +690,21 @@ fn render_key_value(cx: &NodeRenderCtx) -> AnyElement {
 
 fn render_metric_tile(cx: &NodeRenderCtx) -> AnyElement {
     let label = str_prop(&cx.props, "label").unwrap_or("");
-    let val = str_prop(&cx.props, "valueText");
+    let value = cx.live_prop("valueText");
     let caption = str_prop(&cx.props, "caption");
     let tone = str_prop(&cx.props, "tone");
     let radius = control_radius(cx);
-    let value_tid = format!("{}-value", cx.test_id);
+    let value_slot = {
+        let test_id = format!("{}-value", cx.test_id);
+        let label = label.to_owned();
+        let no_value = cx.strings.no_value.clone();
+        dynamic(move || {
+            value.with(|v| {
+                let value = v.as_ref().and_then(Value::as_str);
+                value_text_view(Some(&test_id), value, &label, &no_value, true)
+            })
+        })
+    };
 
     let mut el = outer_box(cx, None, None)
         .flex_col()
@@ -708,13 +718,7 @@ fn render_metric_tile(cx: &NodeRenderCtx) -> AnyElement {
             false,
             true,
         ))
-        .child(value_text_view(
-            Some(&value_tid),
-            val,
-            label,
-            &cx.strings.no_value,
-            true,
-        ));
+        .child(value_slot);
     if let Some(cap) = caption {
         el = el.child(model_line(cap, false, true));
     }

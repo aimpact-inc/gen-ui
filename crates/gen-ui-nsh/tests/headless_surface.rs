@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Pure-Rust headless NSH 0.11 integration tests for `gen-ui-nsh` (Zero QuickJS).
+//! Pure-Rust headless NSH integration tests for `gen-ui-nsh` (Zero QuickJS).
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -1446,7 +1446,7 @@ impl Component for GrowingSurfaceApp {
                     },
                     { "id": "bar", "component": "Progress", "fraction": if step == 0 { 0.25 } else { 0.75 } },
                     if step == 0 {
-                        json!({ "id": "tile", "component": "Column", "children": [] })
+                        json!({ "id": "tile", "component": "MetricTile", "label": "Margin" })
                     } else {
                         json!({ "id": "tile", "component": "MetricTile", "label": "Margin", "valueText": "42.5%" })
                     }
@@ -1502,7 +1502,13 @@ fn a_newer_snapshot_of_the_same_revision_updates_the_mounted_tree() {
         (width.0 / track.size.width.0 * 100.0).round()
     };
     app.type_text("id:a2ui-grow-note-input", "abc").unwrap();
-    let mounted = ["a2ui-grow-note-input", "a2ui-grow-summary", "a2ui-grow-bar"];
+    let mounted = [
+        "a2ui-grow-note-input",
+        "a2ui-grow-summary",
+        "a2ui-grow-bar",
+        "a2ui-grow-tile",
+        "a2ui-grow-tile-value",
+    ];
     let before = mounted.map(|name| node(&app, name));
     let paragraph = node(&app, "Revenue");
     assert_eq!(percent(&app), 25.0);

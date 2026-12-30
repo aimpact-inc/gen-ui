@@ -309,6 +309,7 @@ fn parse_surface_input(raw: &Value) -> Result<ParsedSurface, String> {
 fn live_props(component_type: &str) -> &'static [&'static str] {
     match component_type {
         "Text" | "Narrative" | "Callout" => &["text"],
+        "MetricTile" => &["valueText"],
         "Progress" => &["fraction"],
         "Column" | "Row" | "List" => &["children"],
         _ => &[],
