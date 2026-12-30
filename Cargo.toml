@@ -26,7 +26,7 @@ include = [
 
 [dependencies]
 gen-ui-nsh = { path = "crates/gen-ui-nsh", version = "0.9.0" }
-nsh-core = "0.11"
+nsh-core = "0.12"
 
 [workspace]
 resolver = "3"
