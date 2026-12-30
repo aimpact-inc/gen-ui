@@ -15,7 +15,7 @@ use crate::{
     language::Language,
     pi::{Event, PiStream},
     playback::snapshot,
-    report_window,
+    report_window, reveal,
 };
 
 const REPORT: &str = "report";
@@ -343,6 +343,7 @@ pub fn panel(model: String) -> impl IntoElement {
                     counts.set((active.deltas, active.messages));
                     if !done {
                         if previous != active.messages {
+                            reveal();
                             surface.set(active.session.preview().map(snapshot));
                         }
                         if previous_prefix != active.draft.as_ref().map(|d| d.text.len()) {

@@ -9,9 +9,9 @@ build dependencies for your platform. Cargo downloads dependencies on the first 
 cargo run --manifest-path examples/streaming/Cargo.toml
 ```
 
-The app starts automatically. In about ten seconds, three metrics fill in, bars
-compare quarterly revenue relative to the highest quarter, and the interpretation
-appears phrase by phrase. All companies and figures are fictional. The report is
+The app starts automatically. In about nine seconds, three metrics fill in, bars
+grow to compare quarterly revenue relative to the highest quarter, and the interpretation
+is written word by word, or character by character in Chinese. All companies and figures are fictional. The report is
 read-only. No API key, network service or workbook is involved.
 
 The playback is in Chinese on a device set to Chinese and in English on any other.
@@ -109,7 +109,9 @@ until completion cannot provide a live preview.
   A stream is limited to 1,024 messages or the policy's smaller limit.
 - [The desktop window](src/lib.rs) feeds each validated snapshot into `gen_ui_surface`
   under a separate preview item key. Previews and committed reports live in memory.
-  Each live frame coalesces available messages into a snapshot.
+  Each live frame coalesces available messages into a snapshot. The surface updates the
+  mounted components, so text grows in place. `reveal` eases a new block in with
+  `animate_layout`. A message that only adds text has no animation.
 - The first message mounts a Narrative with id `summary`. Before starting Pi,
   the host finds its unique update in the [report template](src/report-updates.json).
   The same template supplies the prompt and the ordered message and component

@@ -204,49 +204,68 @@ pub fn value_text_view(
     slot
 }
 
-/// Renders model-written text through single-authority `gen_ui_core::text` -> `nsh_base::text_view` `Document`.
+/// Model-written text of the live prop `text`, through single-authority `gen_ui_core::text` ->
+/// `nsh_base::text_view` `Document`.
+///
+/// One TextView stays mounted while the text grows, also from a `prefix` still being received to
+/// the admitted text. A rejected prefix shows nothing; only the admitted text owns citations and
+/// diagnostics.
 fn render_model_text(
     cx: &NodeRenderCtx,
-    prop_name: &str,
-    raw_text: &str,
-    citations: &[String],
+    citations: Vec<String>,
     caption: bool,
+    prefix: Option<Memo<Option<SharedString>>>,
 ) -> AnyElement {
-    let format = match text_format_of(cx.schema.as_ref(), prop_name) {
+    let format = match text_format_of(cx.schema.as_ref(), "text") {
         Ok(fmt) => fmt,
-        Err(msg) => {
-            cx.emit_diagnostic(SurfaceDiagnosticEvent {
-                kind: DiagnosticKind::TextMarkup,
-                surface_id: Some(SharedString::from(cx.surface_id.clone())),
-                component_id: Some(SharedString::from(cx.component_id.clone())),
-                code: Some(SharedString::new_static("TEXT_MARKUP")),
-                message: Some(SharedString::from(msg)),
-                path: None,
-                prop: Some(SharedString::from(prop_name.to_owned())),
-                offset: None,
-                component_type: Some(SharedString::from(cx.component_type.clone())),
-            });
+        Err(message) => {
+            emit_text_markup(cx, message, None);
             return view().into_element();
         }
     };
-    let parsed = match parse_model_text_with_citations(raw_text, format, citations) {
-        Ok(parsed) => parsed,
-        Err(err) => {
-            cx.emit_diagnostic(SurfaceDiagnosticEvent {
-                kind: DiagnosticKind::TextMarkup,
-                surface_id: Some(SharedString::from(cx.surface_id.clone())),
-                component_id: Some(SharedString::from(cx.component_id.clone())),
-                code: Some(SharedString::new_static("TEXT_MARKUP")),
-                message: Some(SharedString::from(err.message)),
-                path: None,
-                prop: Some(SharedString::from(prop_name.to_owned())),
-                offset: Some(err.offset),
-                component_type: Some(SharedString::from(cx.component_type.clone())),
-            });
-            return view().into_element();
+    let source = cx.live_prop("text");
+    let prefix = move || prefix.and_then(|p| p.get());
+    let admitted = computed(move || {
+        source.with(|text| {
+            let text = text.as_ref().and_then(Value::as_str).unwrap_or("");
+            parse_model_text_with_citations(text, format, &citations).map(|p| p.document)
+        })
+    });
+    let document = computed(move || match prefix() {
+        Some(prefix) => parse_model_text_preview(&prefix, format)
+            .ok()
+            .map(|parsed| to_nsh_document(&parsed.document)),
+        None => admitted.with(|document| document.as_ref().ok().cloned()),
+    });
+    let cx = cx.clone();
+    effect(move || {
+        if prefix().is_none()
+            && let Err(err) = admitted.get()
+        {
+            // The Host's handler can read and write signals of its own.
+            untracked(|| emit_text_markup(&cx, err.message, Some(err.offset)));
         }
-    };
-    model_text_view(Some(parsed.document), caption)
+    });
+    when(
+        move || document.with(Option::is_some),
+        move || model_text_view(document, caption),
+    )
+    .otherwise(view)
+    .into_element()
+}
+
+fn emit_text_markup(cx: &NodeRenderCtx, message: String, offset: Option<usize>) {
+    cx.emit_diagnostic(SurfaceDiagnosticEvent {
+        kind: DiagnosticKind::TextMarkup,
+        surface_id: Some(SharedString::from(cx.surface_id.clone())),
+        component_id: Some(SharedString::from(cx.component_id.clone())),
+        code: Some(SharedString::new_static("TEXT_MARKUP")),
+        message: Some(SharedString::from(message)),
+        path: None,
+        prop: Some(SharedString::new_static("text")),
+        offset,
+        component_type: Some(SharedString::from(cx.component_type.clone())),
+    });
 }
 
 fn model_text_view(document: impl IntoReactive<Option<Document>>, caption: bool) -> AnyElement {
@@ -322,10 +341,8 @@ fn render_stack(cx: &NodeRenderCtx, horizontal: bool) -> AnyElement {
     };
     el = apply_justify(el, str_prop(&cx.props, "justify"));
     el = apply_align(el, str_prop(&cx.props, "align"));
-    if let Some(children_val) = cx.raw.get("children") {
-        for child in cx.render_child_list(children_val) {
-            el = el.child(child);
-        }
+    for child in cx.render_live_children() {
+        el = el.child(child);
     }
     el.into_element()
 }
@@ -341,10 +358,8 @@ fn render_list(cx: &NodeRenderCtx) -> AnyElement {
         el.flex_col()
     };
     el = apply_align(el, str_prop(&cx.props, "align"));
-    if let Some(children_val) = cx.raw.get("children") {
-        for child in cx.render_child_list(children_val) {
-            el = el.child(child);
-        }
+    for child in cx.render_live_children() {
+        el = el.child(child);
     }
     el.into_element()
 }
@@ -484,26 +499,10 @@ fn render_tabs(cx: &NodeRenderCtx) -> AnyElement {
 
 fn render_text(cx: &NodeRenderCtx) -> AnyElement {
     let caption = str_prop(&cx.props, "variant") == Some("caption");
-    let body = str_prop(&cx.props, "text").unwrap_or("");
     outer_box(cx, None, None)
         .w_full()
-        .child(render_model_text(cx, "text", body, &[], caption))
+        .child(render_model_text(cx, Vec::new(), caption, None))
         .into_element()
-}
-
-fn admitted_narrative_body(cx: &NodeRenderCtx) -> AnyElement {
-    let citations: Vec<String> = cx
-        .props
-        .get("citations")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    let body = str_prop(&cx.props, "text").unwrap_or("");
-    render_model_text(cx, "text", body, &citations, false)
 }
 
 fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
@@ -525,33 +524,16 @@ fn render_narrative(cx: &NodeRenderCtx, with_tone: bool) -> AnyElement {
     if let Some(title) = str_prop(&cx.props, "title") {
         inner = inner.child(model_line(title, true, false));
     }
-    if with_tone {
-        inner = inner.child(admitted_narrative_body(cx));
-    } else {
-        let prefix = cx.narrative_prefix();
-        let admitted = cx.clone();
-        let format = text_format_of(cx.schema.as_ref(), "text").ok();
-        // Keep the TextView mounted while its document changes. A rejected
-        // prefix displays nothing; only the admitted body owns citations and diagnostics.
-        inner = inner.child(
-            when(
-                move || prefix.with(Option::is_some),
-                move || {
-                    model_text_view(
-                        move || {
-                            prefix.with(|p| {
-                                let parsed =
-                                    parse_model_text_preview(p.as_deref()?, format?).ok()?;
-                                Some(to_nsh_document(&parsed.document))
-                            })
-                        },
-                        false,
-                    )
-                },
-            )
-            .otherwise(move || admitted_narrative_body(&admitted)),
-        );
-    }
+    let citations = cx
+        .props
+        .get("citations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let prefix = (!with_tone).then(|| cx.narrative_prefix());
+    inner = inner.child(render_model_text(cx, citations, false, prefix));
 
     let radius = control_radius(cx);
     let design_cls = cx.design_recipe_prop();
@@ -709,11 +691,21 @@ fn render_key_value(cx: &NodeRenderCtx) -> AnyElement {
 
 fn render_metric_tile(cx: &NodeRenderCtx) -> AnyElement {
     let label = str_prop(&cx.props, "label").unwrap_or("");
-    let val = str_prop(&cx.props, "valueText");
+    let value = cx.live_prop("valueText");
     let caption = str_prop(&cx.props, "caption");
     let tone = str_prop(&cx.props, "tone");
     let radius = control_radius(cx);
-    let value_tid = format!("{}-value", cx.test_id);
+    let value_slot = {
+        let test_id = format!("{}-value", cx.test_id);
+        let label = label.to_owned();
+        let no_value = cx.strings.no_value.clone();
+        dynamic(move || {
+            value.with(|v| {
+                let value = v.as_ref().and_then(Value::as_str);
+                value_text_view(Some(&test_id), value, &label, &no_value, true)
+            })
+        })
+    };
 
     let mut el = outer_box(cx, None, None)
         .flex_col()
@@ -727,13 +719,7 @@ fn render_metric_tile(cx: &NodeRenderCtx) -> AnyElement {
             false,
             true,
         ))
-        .child(value_text_view(
-            Some(&value_tid),
-            val,
-            label,
-            &cx.strings.no_value,
-            true,
-        ));
+        .child(value_slot);
     if let Some(cap) = caption {
         el = el.child(model_line(cap, false, true));
     }
@@ -787,17 +773,16 @@ fn render_status(cx: &NodeRenderCtx) -> AnyElement {
 }
 
 fn render_progress(cx: &NodeRenderCtx) -> AnyElement {
-    let fraction = cx
-        .props
-        .get("fraction")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0) as f32;
+    let fraction = cx.live_prop("fraction");
+    let percent = move || {
+        let fraction = fraction.with(|f| f.as_ref().and_then(Value::as_f64));
+        fraction.unwrap_or(0.0).clamp(0.0, 1.0) as f32 * 100.0
+    };
     let label = str_prop(&cx.props, "label");
     let design_track = cx.design_recipe_prop();
     let design_ind = cx.design_recipe_prop();
     let bar = progress()
-        .value(fraction * 100.0)
+        .value(percent)
         .accessibility_label(label.map(|l| SharedString::from(l.to_owned())))
         .track_class(move || {
             design_track

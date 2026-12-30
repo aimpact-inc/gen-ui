@@ -13,8 +13,23 @@ use gen_ui_nsh::{
 use language::Language;
 use nsh_base::{button, progress, theme};
 use nsh_core::element::desktop::window;
+use nsh_core::element::{LayoutAnimation, LayoutCurve, LayoutTransition};
 use nsh_core::prelude::*;
 use playback::{Phase, Playback};
+
+/// How long a new block takes to settle (`slow` in DESIGN.md).
+const REVEAL_MS: f32 = 360.0;
+
+/// Eases the next update in: a new block fades, and what it moves or resizes glides. The system
+/// skips it under reduced motion.
+fn reveal() {
+    let ease = Some(LayoutTransition::new(LayoutCurve::EaseOut, REVEAL_MS));
+    animate_layout(LayoutAnimation {
+        create: ease,
+        update: ease,
+        delete: None,
+    });
+}
 
 #[native_module("streaming/native")]
 fn native(registry: &mut Registry) {
@@ -104,7 +119,12 @@ fn report_player(lang: Language) -> impl IntoElement {
         changed.get();
         if phase.get() == Phase::Running {
             let delay = player.with(|p| Duration::from_millis(p.delay_ms()));
-            let pending = set_timeout(delay, move || update(Playback::tick));
+            let pending = set_timeout(delay, move || {
+                if player.with(|p| p.brings_new_block()) {
+                    reveal();
+                }
+                update(Playback::tick);
+            });
             cleanup(move || pending.cancel());
         }
     });
@@ -194,8 +214,14 @@ fn report_player(lang: Language) -> impl IntoElement {
                 .flex_row()
                 .justify_between()
                 .items_center()
-                .child(text(status).text_sm())
-                .child(text(move || format!("{:.0}%", fraction())).text_sm()),
+                // Neither label's frame depends on its text, which a reveal would resize and clip.
+                .child(text(status).flex_1().text_sm())
+                .child(
+                    text(move || format!("{:.0}%", fraction()))
+                        .w_12()
+                        .text_right()
+                        .text_sm(),
+                ),
         )
         .child(
             progress()

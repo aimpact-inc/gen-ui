@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Pure-Rust headless NSH 0.11 integration tests for `gen-ui-nsh` (Zero QuickJS).
+//! Pure-Rust headless NSH integration tests for `gen-ui-nsh` (Zero QuickJS).
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -1032,6 +1032,14 @@ fn reactive_style_harness() -> ReactiveStyleHarness {
                 "type": "object",
                 "properties": { "component": { "const": "RecipeProbe" } },
                 "required": ["component"]
+            },
+            "NeedsHeadline": {
+                "type": "object",
+                "properties": {
+                    "component": { "const": "NeedsHeadline" },
+                    "headline": { "type": "string" }
+                },
+                "required": ["component", "headline"]
             }
         }
     });
@@ -1051,6 +1059,13 @@ fn reactive_style_harness() -> ReactiveStyleHarness {
         Arc::new(|ctx| {
             let radius = ctx.design_recipe.get().and_then(|r| r.radius);
             Ok(text(SharedString::from(format!("recipe radius {radius:?}"))).into_element())
+        }),
+    );
+    renderers.insert(
+        "NeedsHeadline".to_owned(),
+        Arc::new(|ctx| {
+            let headline = ctx.props["headline"].as_str().expect("no headline");
+            Ok(text(SharedString::from(headline.to_owned())).into_element())
         }),
     );
     registry
@@ -1405,4 +1420,154 @@ fn a_labelled_passage_takes_its_own_header_and_the_others_keep_the_shared_one() 
             .unwrap(),
         Some("kept")
     );
+}
+
+// --- Test 7: A newer snapshot of the same revision updates the mounted tree ---
+
+struct GrowingSurfaceApp;
+
+impl Component for GrowingSurfaceApp {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view(_: (), _cx: Scope<NoEvent>) -> impl IntoElement {
+        let harness = engine_context::<ReactiveStyleHarness>()
+            .expect("ReactiveStyleHarness in EngineContext")
+            .as_ref()
+            .clone();
+        let step = signal(0_u8);
+        let surface = move || {
+            let step = step.get();
+            let mut children = vec!["probe", "note", "summary", "bar", "tile", "headline"];
+            if step >= 1 {
+                children.insert(0, "title");
+            }
+            Some(create_surface(
+                "growing.r1",
+                json!([
+                    { "id": "root", "component": "Column", "children": children },
+                    { "id": "title", "component": "Text", "text": "Late title" },
+                    { "id": "probe", "component": "MountProbe", "@catalogId": "example.org/probe/v1" },
+                    {
+                        "id": "headline",
+                        "component": "NeedsHeadline",
+                        "@catalogId": "example.org/probe/v1",
+                        "headline": { "@path": "/headline" }
+                    },
+                    {
+                        "id": "note",
+                        "component": "TextField",
+                        "label": if step >= 2 { json!({ "@path": "/noteLabel" }) } else { json!("Draft") },
+                        "value": { "@path": "/ui/note" }
+                    },
+                    {
+                        "id": "summary",
+                        "component": "Narrative",
+                        "text": if step == 0 { "Revenue" } else { "Revenue **grew**" }
+                    },
+                    { "id": "bar", "component": "Progress", "fraction": if step == 0 { 0.25 } else { 0.75 } },
+                    if step == 0 {
+                        json!({ "id": "tile", "component": "MetricTile", "label": "Margin" })
+                    } else {
+                        json!({ "id": "tile", "component": "MetricTile", "label": "Margin", "valueText": "42.5%" })
+                    }
+                ]),
+                json!({
+                    "ui": { "note": "" },
+                    "noteLabel": if step == 3 { "Renamed by data" } else { "Renamed" },
+                    "headline": if step == 3 { json!("Q3 is in") } else { json!(null) }
+                }),
+            ))
+        };
+        view()
+            .flex_col()
+            .w_full()
+            .child(
+                button()
+                    .test_id("next-snapshot")
+                    .on_press(move || step.update(|s| *s += 1))
+                    .child(text("Next snapshot")),
+            )
+            .child(
+                gen_ui_surface()
+                    .bot_id(SharedString::new_static("bot"))
+                    .item_key(SharedString::new_static("grow"))
+                    .surface(surface)
+                    .catalog_registry_id(Some(harness.registry.id())),
+            )
+    }
+}
+
+#[test]
+fn a_newer_snapshot_of_the_same_revision_updates_the_mounted_tree() {
+    let harness = reactive_style_harness();
+    let mut app = start_with_context::<GrowingSurfaceApp, _>(harness.clone());
+    app.wait_for("text:Revenue").unwrap();
+    // The view that draws `text`, or the one with this test id.
+    let node = |app: &Headless, name: &str| {
+        app.screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| {
+                n.test_id.as_deref() == Some(name)
+                    || n.text.as_ref().is_some_and(|t| t.text.text == name)
+            })
+            .unwrap_or_else(|| panic!("{name} is on screen"))
+            .id
+    };
+    // The indicator is the innermost view of the bar.
+    let percent = |app: &Headless| {
+        let nodes = app.screen().layout_nodes();
+        let mut id = node(app, "a2ui-grow-bar");
+        let track = nodes.iter().find(|n| n.id == id).unwrap().bounds;
+        let mut width = track.size.width;
+        while let Some(inner) = nodes.iter().find(|n| n.parent == id) {
+            (id, width) = (inner.id, inner.bounds.size.width);
+        }
+        (width.0 / track.size.width.0 * 100.0).round()
+    };
+    app.type_text("id:a2ui-grow-note-input", "abc").unwrap();
+    let mounted = [
+        "a2ui-grow-note-input",
+        "a2ui-grow-summary",
+        "a2ui-grow-bar",
+        "a2ui-grow-tile",
+        "a2ui-grow-tile-value",
+    ];
+    let before = mounted.map(|name| node(&app, name));
+    let paragraph = node(&app, "Revenue");
+    assert_eq!(percent(&app), 25.0);
+
+    app.press("id:next-snapshot").unwrap();
+    assert!(app.shows("Late title") && app.shows("42.5%"));
+    assert_eq!(percent(&app), 75.0);
+    assert_eq!(mounted.map(|name| node(&app, name)), before);
+    assert_eq!(node(&app, "Revenue grew"), paragraph);
+    assert_eq!(*harness.native_mounts.lock().unwrap(), 1);
+
+    // An input that changed is built again and takes over the focus and the draft.
+    app.press("id:next-snapshot").unwrap();
+    assert!(app.shows("Renamed"));
+    app.press_key("d").unwrap();
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:a2ui-grow-note-input")
+            .unwrap(),
+        Some("abcd")
+    );
+
+    // So is one whose label comes from data that changed. A component that failed on the old data
+    // is tried again.
+    app.wait_for("id:fallback-headline").unwrap();
+    app.press("id:next-snapshot").unwrap();
+    assert!(app.shows("Renamed by data"));
+    assert!(app.shows("Q3 is in"));
+    app.press_key("e").unwrap();
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:a2ui-grow-note-input")
+            .unwrap(),
+        Some("abcde")
+    );
+    assert_eq!(*harness.native_mounts.lock().unwrap(), 1);
 }
