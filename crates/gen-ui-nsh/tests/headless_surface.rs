@@ -1436,7 +1436,7 @@ impl Component for GrowingSurfaceApp {
                     {
                         "id": "note",
                         "component": "TextField",
-                        "label": if step >= 2 { "Renamed" } else { "Draft" },
+                        "label": if step >= 2 { json!({ "@path": "/noteLabel" }) } else { json!("Draft") },
                         "value": { "@path": "/ui/note" }
                     },
                     {
@@ -1451,7 +1451,10 @@ impl Component for GrowingSurfaceApp {
                         json!({ "id": "tile", "component": "MetricTile", "label": "Margin", "valueText": "42.5%" })
                     }
                 ]),
-                json!({ "ui": { "note": "" } }),
+                json!({
+                    "ui": { "note": "" },
+                    "noteLabel": if step == 3 { "Renamed by data" } else { "Renamed" }
+                }),
             ))
         };
         view()
@@ -1529,6 +1532,17 @@ fn a_newer_snapshot_of_the_same_revision_updates_the_mounted_tree() {
             .input_field_text("id:a2ui-grow-note-input")
             .unwrap(),
         Some("abcd")
+    );
+
+    // So is one whose label comes from data that changed.
+    app.press("id:next-snapshot").unwrap();
+    assert!(app.shows("Renamed by data"));
+    app.press_key("e").unwrap();
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:a2ui-grow-note-input")
+            .unwrap(),
+        Some("abcde")
     );
     assert_eq!(*harness.native_mounts.lock().unwrap(), 1);
 }

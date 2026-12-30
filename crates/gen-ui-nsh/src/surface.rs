@@ -316,11 +316,19 @@ fn live_props(component_type: &str) -> &'static [&'static str] {
     }
 }
 
+/// Inputs bind their own `value`, so typing never remounts the element, and resolve every other
+/// prop once.
+fn is_input(component_type: &str) -> bool {
+    matches!(component_type, "TextField" | "ChoicePicker")
+}
+
 /// What a mounted component is built from. It is built again only when this changes.
 #[derive(Clone, PartialEq)]
 struct NodeShape {
     /// The component without its live props.
     raw: Value,
+    /// The snapshot's data, for an input that resolves a prop other than `value` from it.
+    input_data: Option<Map<String, Value>>,
     /// The Host's `/status/<componentId>`.
     block_status: Option<String>,
 }
@@ -444,6 +452,7 @@ impl SurfaceEnv {
     fn node_shape(&self, component_id: &str) -> Option<NodeShape> {
         self.surface.with(|s| {
             let mut raw = s.components_by_id.get(component_id)?.clone();
+            let mut input_data = None;
             let builtin = raw
                 .get("component")
                 .and_then(Value::as_str)
@@ -454,8 +463,15 @@ impl SurfaceEnv {
                         Some((ComponentImplKind::BuiltinStandard, _))
                     )
                 })
-                .map(live_props);
-            if let (Some(props), Some(obj)) = (builtin, raw.as_object_mut()) {
+                .map(|kind| (live_props(kind), is_input(kind)));
+            if let (Some((props, input)), Some(obj)) = (builtin, raw.as_object_mut()) {
+                if input
+                    && obj
+                        .iter()
+                        .any(|(k, v)| k != "value" && is_dynamic_render_prop(k, v))
+                {
+                    input_data = Some(s.initial_data_model.clone());
+                }
                 // A child template keeps its own keyed rows; only a list of ids is live.
                 obj.retain(|key, v| {
                     !props.contains(&key.as_str()) || (key == "children" && !v.is_array())
@@ -467,7 +483,11 @@ impl SurfaceEnv {
                 .and_then(|status| status.pointer(&format!("/{component_id}")))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            Some(NodeShape { raw, block_status })
+            Some(NodeShape {
+                raw,
+                input_data,
+                block_status,
+            })
         })
     }
 
@@ -1226,19 +1246,21 @@ pub fn contains_dynamic_render_props(raw: &Value) -> bool {
     let Some(obj) = raw.as_object() else {
         return false;
     };
-    obj.iter().any(|(k, v)| {
-        !matches!(
-            k.as_str(),
-            "id" | "component"
-                | "@catalogId"
-                | "@metadata"
-                | "@checks"
-                | "action"
-                | "children"
-                | "child"
-                | "visibleWhen"
-        ) && contains_dynamic_expr(v)
-    })
+    obj.iter().any(|(k, v)| is_dynamic_render_prop(k, v))
+}
+
+fn is_dynamic_render_prop(name: &str, value: &Value) -> bool {
+    !matches!(
+        name,
+        "id" | "component"
+            | "@catalogId"
+            | "@metadata"
+            | "@checks"
+            | "action"
+            | "children"
+            | "child"
+            | "visibleWhen"
+    ) && contains_dynamic_expr(value)
 }
 
 fn contains_dynamic_expr(val: &Value) -> bool {
@@ -1474,11 +1496,10 @@ fn render_visible_component(
             let guarded = catch_error(
                 move || match &kind_el {
                     ComponentImplKind::BuiltinStandard => {
-                        // Inputs (`TextField`, `ChoicePicker`) bind their own `value` reactively so typing
-                        // never remounts the element. Other standard components with dynamic `@path`/`@call`
-                        // re-evaluate inside a fine-grained `dynamic` wrapper.
-                        let is_input = matches!(ctype_el.as_str(), "TextField" | "ChoicePicker");
-                        let has_dynamic = !is_input && contains_dynamic_render_props(&raw_el);
+                        // Standard components with dynamic `@path`/`@call` re-evaluate inside a
+                        // fine-grained `dynamic` wrapper, except inputs.
+                        let has_dynamic =
+                            !is_input(&ctype_el) && contains_dynamic_render_props(&raw_el);
                         if has_dynamic {
                             let env_d = Rc::clone(&env_el);
                             let cid_d = cid_el.clone();
