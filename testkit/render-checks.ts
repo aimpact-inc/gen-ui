@@ -7,7 +7,7 @@ import type { Finding } from "./catalog-checks.ts";
 
 /** Whether any text on screen lies inside what `selector` names. */
 function showsText(app: App, selector: string): boolean {
-  return app.texts().some((text) => app.shows(`${selector} >> text:${text}`));
+  return app.texts(selector).some((text) => text !== "");
 }
 
 /**

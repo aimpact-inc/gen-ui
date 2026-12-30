@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
+All publishable workspace crates, `nsh.json` and `packages/nsh/package.json` move to `0.10.0`
+together. The API of `@aimpact-inc/gen-ui-host` does not change.
+
+### Changed
+
+- **Breaking:** `gen-ui-nsh` and `nsh-gen-ui` need NSH 0.12.
+- `checkMissingValue` in the test kit asks for the texts of the value's view once, in place of one query per text on
+  screen. A query takes longer in the NSH 0.12 test runner, and a large page could pass the 2 s limit of one call.
+
 ## [0.9.0] - 2026-12-28
 
 This is a minor release because `GenUiSurfaceProps` has a new public field. All publishable
