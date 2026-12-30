@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `gen-ui-nsh` and `nsh-gen-ui` need NSH 0.12.
+- `gen-ui-nsh`: a newer snapshot of the same surface and revision updates the mounted components
+  in place. Before, each snapshot mounted the whole surface again. Growing text, a progress
+  value, a tile value and a list of children change without a new mount, and components that did
+  not change keep their focus, input and native state. A component whose other properties change
+  is made again on its own. The model-text diagnostics of a component that did not change are not
+  repeated for each snapshot.
+- The streaming demo writes its interpretation word by word and eases new blocks in.
+
 ## [0.9.0] - 2026-12-28
 
 This is a minor release because `GenUiSurfaceProps` has a new public field. All publishable
