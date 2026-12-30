@@ -253,7 +253,7 @@ pub enum GenUiSurfaceEvent {
 
 // --- Parsed Surface Snapshot ------------------------------------------------
 
-#[derive(Clone)]
+#[derive(PartialEq)]
 struct ParsedSurface {
     surface_id: String,
     default_catalog_id: String,
@@ -304,6 +304,47 @@ fn parse_surface_input(raw: &Value) -> Result<ParsedSurface, String> {
     })
 }
 
+/// Props that a standard component follows in place. A new value of one of them keeps the element,
+/// so text that streams in and a list that grows never remount what the reader already sees.
+fn live_props(component_type: &str) -> &'static [&'static str] {
+    match component_type {
+        "Text" | "Narrative" | "Callout" => &["text"],
+        "Progress" => &["fraction"],
+        "Column" | "Row" | "List" => &["children"],
+        _ => &[],
+    }
+}
+
+/// What a mounted component is built from. It is built again only when this changes.
+#[derive(Clone, PartialEq)]
+struct NodeShape {
+    /// The component without its live props.
+    raw: Value,
+    /// The Host's `/status/<componentId>`.
+    block_status: Option<String>,
+}
+
+/// The Data Model of `surface` with the reader's `/ui` draft of the same revision over it.
+/// Drops stored tab indices and filter options that `surface` no longer has.
+fn open_data_model(
+    store_id: &str,
+    bot_id: &str,
+    item_key: &str,
+    rev: u64,
+    surface: &ParsedSurface,
+) -> DataModel {
+    let mut model = DataModel::from_object(surface.initial_data_model.clone());
+    if let Some(store) = lookup_store(store_id)
+        && let Ok(mut guard) = store.lock()
+    {
+        guard.revalidate_components(bot_id, item_key, &surface.components_vec);
+        if let Some(draft_ui) = guard.ui_draft(bot_id, item_key, rev).cloned() {
+            let _ = model.set("/ui", draft_ui, false);
+        }
+    }
+    model
+}
+
 // --- Shared Surface Runtime Context -----------------------------------------
 
 #[derive(Clone)]
@@ -316,7 +357,9 @@ struct SurfaceEnv {
     profile: bool,
     store_id: SharedString,
     registry: Rc<RustCatalogRegistry>,
-    surface: Rc<ParsedSurface>,
+    default_catalog_id: String,
+    /// The snapshot that shows. Each mounted component follows its own part of it.
+    surface: Signal<Rc<ParsedSurface>>,
     data_model: Signal<DataModel>,
     submit_locks: Signal<SubmitLockTable>,
     reader_tick: Signal<u64>,
@@ -343,12 +386,10 @@ struct SurfaceEnv {
     /// its reactive scope.
     reported_component_errors: Rc<RefCell<BTreeSet<String>>>,
     input_focus: Rc<RefCell<InputFocus>>,
-    /// Identifies this build of the component tree in `InputFocus::focused`.
-    build_id: u64,
 }
 
 /// Which text input holds the keyboard focus, kept outside the component tree because a new
-/// `surface` or `rev` rebuilds every element.
+/// `rev` rebuilds every element, and a changed component its own.
 #[derive(Default)]
 struct InputFocus {
     builds: u64,
@@ -360,18 +401,101 @@ struct InputFocus {
 }
 
 impl InputFocus {
-    fn begin_build(&mut self) -> u64 {
-        self.builds += 1;
+    fn begin_tree(&mut self) {
         // An unclaimed restore stays: `Tabs` builds its panel late, so a rebuild for `projection`
         // can be replaced by the one for `surface` before the input exists.
         if let Some((_, id)) = self.focused.take() {
             self.restore = Some(id);
         }
+    }
+
+    fn next_build(&mut self) -> u64 {
+        self.builds += 1;
         self.builds
     }
 }
 
 impl SurfaceEnv {
+    /// Shows a newer snapshot of the same surface and revision in place. The Host's state starts
+    /// over as on a new tree; the components follow by what changed in each.
+    fn show(&self, surface: Rc<ParsedSurface>) {
+        let model = open_data_model(
+            &self.store_id,
+            &self.bot_id,
+            &self.item_key,
+            self.rev,
+            &surface,
+        );
+        self.reported_unknowns.borrow_mut().clear();
+        self.reported_cycles.borrow_mut().clear();
+        self.reported_component_errors.borrow_mut().clear();
+        batch(|| {
+            if self.data_model.with_untracked(|m| *m != model) {
+                self.data_model.set(model);
+            }
+            self.submit_locks.set(SubmitLockTable::new());
+            self.component_errors.set(BTreeMap::new());
+            self.surface.set(surface);
+        });
+    }
+
+    /// What `component_id` is built from, or `None` while the snapshot does not have it.
+    fn node_shape(&self, component_id: &str) -> Option<NodeShape> {
+        self.surface.with(|s| {
+            let mut raw = s.components_by_id.get(component_id)?.clone();
+            let builtin = raw
+                .get("component")
+                .and_then(Value::as_str)
+                .filter(|kind| {
+                    let implementation = self.registry.lookup(self.catalog_id_of(&raw), kind);
+                    matches!(
+                        implementation,
+                        Some((ComponentImplKind::BuiltinStandard, _))
+                    )
+                })
+                .map(live_props);
+            if let (Some(props), Some(obj)) = (builtin, raw.as_object_mut()) {
+                // A child template keeps its own keyed rows; only a list of ids is live.
+                obj.retain(|key, v| {
+                    !props.contains(&key.as_str()) || (key == "children" && !v.is_array())
+                });
+            }
+            let block_status = s
+                .initial_data_model
+                .get("status")
+                .and_then(|status| status.pointer(&format!("/{component_id}")))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Some(NodeShape { raw, block_status })
+        })
+    }
+
+    fn catalog_id_of<'a>(&'a self, raw: &'a Value) -> &'a str {
+        raw.get("@catalogId")
+            .and_then(Value::as_str)
+            .unwrap_or(&self.default_catalog_id)
+    }
+
+    /// Every resolved prop of `component_id` now, for a fallback that shows the component's data.
+    fn resolved_props_untracked(
+        &self,
+        component_id: &str,
+        data_path: &str,
+        index: Option<TemplateIndex>,
+    ) -> Value {
+        self.surface.with_untracked(|s| {
+            let raw = s.components_by_id.get(component_id).unwrap_or(&Value::Null);
+            self.data_model.with_untracked(|model| {
+                resolve_component_props(
+                    raw,
+                    model,
+                    data_path,
+                    index.map(TemplateIndex::get_untracked),
+                )
+            })
+        })
+    }
+
     fn write_data_path(&self, resolved_path: &str, value: Value) -> Result<bool, String> {
         if self.profile
             && (path_matches_prefix(resolved_path, "/bindings")
@@ -511,14 +635,16 @@ impl SurfaceEnv {
     fn current_filter_selection(&self) -> BTreeMap<String, String> {
         let _ = self.reader_tick.get();
         let store = lookup_store(&self.store_id);
-        if let Some(store) = store
-            && let Ok(guard) = store.lock()
-        {
-            return selection_of(&self.surface.components_vec, |comp_id| {
-                guard.get(&self.bot_id, &self.item_key, comp_id)
-            });
-        }
-        selection_of(&self.surface.components_vec, |_| None)
+        self.surface.with(|surface| {
+            if let Some(store) = store
+                && let Ok(guard) = store.lock()
+            {
+                return selection_of(&surface.components_vec, |comp_id| {
+                    guard.get(&self.bot_id, &self.item_key, comp_id)
+                });
+            }
+            selection_of(&surface.components_vec, |_| None)
+        })
     }
 
     fn emit_unknown_once(&self, component_id: &str, component_type: &str) {
@@ -623,17 +749,24 @@ pub(crate) struct NodeRenderCtx {
     pub(crate) strings: StandardStrings,
     pub(crate) form_locked: Rc<dyn Fn() -> bool>,
     ancestors: Rc<BTreeSet<String>>,
+    /// Identifies this build of the component in `InputFocus::focused`.
+    build_id: u64,
 }
 
 impl NodeRenderCtx {
-    /// Whether this input replaces the one that held the focus before the tree was rebuilt.
+    /// Whether this input replaces the one that held the focus before it was rebuilt, on its own
+    /// or with the tree.
     pub(crate) fn take_restored_focus(&self) -> bool {
         let mut focus = self.env.input_focus.borrow_mut();
-        let restored = focus.restore.as_deref() == Some(self.test_id.as_str());
+        let restored = focus.restore.as_deref() == Some(self.test_id.as_str())
+            || focus
+                .focused
+                .as_ref()
+                .is_some_and(|(_, id)| *id == self.test_id);
         if restored {
             // Recorded now, not on the focus event: `surface` and `projection` often change one
             // after the other, and the second rebuild runs before that event arrives.
-            focus.focused = Some((self.env.build_id, self.test_id.clone()));
+            focus.focused = Some((self.build_id, self.test_id.clone()));
             focus.restore = None;
         }
         restored
@@ -641,7 +774,7 @@ impl NodeRenderCtx {
 
     pub(crate) fn input_focused(&self) {
         let mut focus = self.env.input_focus.borrow_mut();
-        focus.focused = Some((self.env.build_id, self.test_id.clone()));
+        focus.focused = Some((self.build_id, self.test_id.clone()));
         focus.restore = None;
     }
 
@@ -650,10 +783,38 @@ impl NodeRenderCtx {
         if focus
             .focused
             .as_ref()
-            .is_some_and(|(build, id)| *build == self.env.build_id && *id == self.test_id)
+            .is_some_and(|(build, id)| *build == self.build_id && *id == self.test_id)
         {
             focus.focused = None;
         }
+    }
+
+    /// The resolved value of one of the component's [`live_props`], which follows the snapshot and
+    /// the Data Model while the element stays mounted.
+    pub(crate) fn live_prop(&self, name: &'static str) -> Memo<Option<Value>> {
+        let env = Rc::clone(&self.env);
+        let component_id = self.component_id.clone();
+        let data_path = self.data_path.clone();
+        let index = self.template_index;
+        computed(move || {
+            let value = env.surface.with(|s| {
+                let raw = s.components_by_id.get(&component_id)?;
+                raw.get(name).cloned()
+            })?;
+            if !contains_dynamic_expr(&value) {
+                return Some(value);
+            }
+            env.data_model.with(|data_model| {
+                Some(resolve_recursive(
+                    &value,
+                    &EvalContext {
+                        data_model,
+                        context_path: &data_path,
+                        index: index.map(TemplateIndex::get),
+                    },
+                ))
+            })
+        })
     }
 
     pub(crate) fn narrative_prefix(&self) -> Memo<Option<SharedString>> {
@@ -841,6 +1002,40 @@ impl NodeRenderCtx {
             Rc::clone(&self.form_locked),
             Rc::clone(&self.ancestors),
         )
+    }
+
+    /// The children of a container whose `children` is a live prop. A child stays mounted while
+    /// the list around it changes.
+    pub(crate) fn render_live_children(&self) -> Vec<AnyElement> {
+        // Only a template is left in the shape; a list of ids is live.
+        if let Some(template) = self.raw.get("children") {
+            return self.render_child_list(template);
+        }
+        let children = self.live_prop("children");
+        let node = self.clone();
+        vec![each(
+            move || -> Vec<(String, usize)> {
+                let mut seen = BTreeMap::new();
+                children.with(|c| {
+                    c.as_ref()
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|id| {
+                            let nth = seen.entry(id.to_owned()).or_insert(0);
+                            *nth += 1;
+                            (id.to_owned(), *nth)
+                        })
+                        .collect()
+                })
+            },
+            Clone::clone,
+            move |child: ReadSignal<(String, usize)>, _: ReadSignal<usize>| {
+                let (id, _) = child.get_untracked();
+                node.render_child(&id, &node.data_path, node.template_index)
+            },
+        )]
     }
 
     pub(crate) fn render_child_list(&self, children_val: &Value) -> Vec<AnyElement> {
@@ -1070,9 +1265,41 @@ fn render_node(
         env.emit_cycle_once(component_id);
         return view().into_element();
     }
-    let Some(raw) = env.surface.components_by_id.get(component_id).cloned() else {
-        return view().into_element();
+    let shape = {
+        let env = Rc::clone(&env);
+        let component_id = component_id.to_owned();
+        computed(move || env.node_shape(&component_id))
     };
+    let component_id = component_id.to_owned();
+    let data_path = data_path.to_owned();
+    dynamic(move || {
+        let Some(shape) = shape.get() else {
+            return view().into_element();
+        };
+        untracked(|| {
+            render_shaped_node(
+                Rc::clone(&env),
+                &component_id,
+                &data_path,
+                template_index,
+                &shape,
+                Rc::clone(&form_locked),
+                Rc::clone(&ancestors),
+            )
+        })
+    })
+}
+
+fn render_shaped_node(
+    env: Rc<SurfaceEnv>,
+    component_id: &str,
+    data_path: &str,
+    template_index: Option<TemplateIndex>,
+    shape: &NodeShape,
+    form_locked: Rc<dyn Fn() -> bool>,
+    ancestors: Rc<BTreeSet<String>>,
+) -> AnyElement {
+    let raw = &shape.raw;
     let Some(component_type) = raw
         .get("component")
         .and_then(Value::as_str)
@@ -1080,11 +1307,7 @@ fn render_node(
     else {
         return view().into_element();
     };
-    let catalog_id = raw
-        .get("@catalogId")
-        .and_then(Value::as_str)
-        .unwrap_or(&env.surface.default_catalog_id)
-        .to_owned();
+    let catalog_id = env.catalog_id_of(raw).to_owned();
 
     let Some((impl_kind, schema_meta)) = env.registry.lookup(&catalog_id, &component_type) else {
         env.emit_unknown_once(component_id, &component_type);
@@ -1104,7 +1327,7 @@ fn render_node(
         &catalog_id,
         data_path,
         template_index,
-        &raw,
+        shape,
         &impl_kind,
         &schema,
         form_locked,
@@ -1120,7 +1343,7 @@ fn render_resolved_component(
     catalog_id: &str,
     data_path: &str,
     template_index: Option<TemplateIndex>,
-    raw: &Value,
+    shape: &NodeShape,
     impl_kind: &ComponentImplKind,
     schema: &Option<Value>,
     form_locked: Rc<dyn Fn() -> bool>,
@@ -1129,7 +1352,7 @@ fn render_resolved_component(
     let test_id = make_test_id(&env.item_key, component_id, data_path);
 
     // Reactive visibility check for components carrying `visibleWhen`.
-    if let Some(vw_val) = raw.get("visibleWhen").filter(|v| !v.is_null()) {
+    if let Some(vw_val) = shape.raw.get("visibleWhen").filter(|v| !v.is_null()) {
         let Ok(rule) = validate_visible_when(vw_val, "/visibleWhen") else {
             return view().into_element();
         };
@@ -1139,7 +1362,7 @@ fn render_resolved_component(
         let ctype = component_type.to_owned();
         let cat_id = catalog_id.to_owned();
         let dp = data_path.to_owned();
-        let raw_clone = raw.clone();
+        let shape_clone = shape.clone();
         let kind_clone = impl_kind.clone();
         let schema_clone = schema.clone();
         return when(
@@ -1156,7 +1379,7 @@ fn render_resolved_component(
                     &test_id,
                     &dp,
                     template_index,
-                    &raw_clone,
+                    &shape_clone,
                     &kind_clone,
                     &schema_clone,
                     Rc::clone(&form_locked),
@@ -1175,7 +1398,7 @@ fn render_resolved_component(
         &test_id,
         data_path,
         template_index,
-        raw,
+        shape,
         impl_kind,
         schema,
         form_locked,
@@ -1192,7 +1415,7 @@ fn render_visible_component(
     test_id: &str,
     data_path: &str,
     template_index: Option<TemplateIndex>,
-    raw: &Value,
+    shape: &NodeShape,
     impl_kind: &ComponentImplKind,
     schema: &Option<Value>,
     form_locked: Rc<dyn Fn() -> bool>,
@@ -1205,7 +1428,8 @@ fn render_visible_component(
         let cat_id = catalog_id.to_owned();
         let tid = test_id.to_owned();
         let dp = data_path.to_owned();
-        let raw_c = raw.clone();
+        let raw_c = shape.raw.clone();
+        let block_status = shape.block_status.clone();
         let kind_c = impl_kind.clone();
         let schema_c = schema.clone();
         let fl = Rc::clone(&form_locked);
@@ -1215,13 +1439,7 @@ fn render_visible_component(
             // Check if a component-level fallback error was explicitly reported for this component.
             let explicit_error = env.component_errors.with(|m| m.get(&cid).cloned());
             if let Some(err_msg) = explicit_error {
-                let model = env.data_model.get_untracked();
-                let resolved_props = resolve_component_props(
-                    &raw_c,
-                    &model,
-                    &dp,
-                    template_index.map(TemplateIndex::get_untracked),
-                );
+                let resolved_props = env.resolved_props_untracked(&cid, &dp, template_index);
                 return render_component_fallback(
                     &env,
                     &cat_id,
@@ -1252,7 +1470,6 @@ fn render_visible_component(
             let cid_fb = cid.clone();
             let tid_fb = tid.clone();
             let dp_fb = dp.clone();
-            let raw_fb = raw_c.clone();
             let guarded = catch_error(
                 move || match &kind_el {
                     ComponentImplKind::BuiltinStandard => {
@@ -1480,13 +1697,8 @@ fn render_visible_component(
                     }
                 },
                 move |err, _reset| {
-                    let model = env_fb.data_model.get_untracked();
-                    let resolved_props = resolve_component_props(
-                        &raw_fb,
-                        &model,
-                        &dp_fb,
-                        template_index.map(TemplateIndex::get_untracked),
-                    );
+                    let resolved_props =
+                        env_fb.resolved_props_untracked(&cid_fb, &dp_fb, template_index);
                     render_component_fallback(
                         &env_fb,
                         &cat_fb,
@@ -1501,15 +1713,7 @@ fn render_visible_component(
 
             // Wrap Host-bound blocks carrying `/status/<componentId>` with standard block chrome
             // (or optional `render_block_status` override).
-            let status_ptr = format!("/status/{cid}");
-            let block_status = env.data_model.with_untracked(|m| {
-                m.get(&status_ptr)
-                    .ok()
-                    .flatten()
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
-            if let Some(status) = block_status {
+            if let Some(status) = block_status.clone() {
                 if let Some(ref custom_status) = env.render_block_status {
                     let info = BlockStatusInfo {
                         surface_handle_id: env.handle_id.clone(),
@@ -1560,7 +1764,7 @@ fn render_visible_component(
         });
         return dynamic(move || {
             let _ = err_memo.get();
-            make_inner()
+            untracked(&make_inner)
         });
     }
 
@@ -1622,7 +1826,9 @@ fn build_node_ctx(
     form_locked: Rc<dyn Fn() -> bool>,
     ancestors: Rc<BTreeSet<String>>,
 ) -> NodeRenderCtx {
+    let build_id = env.input_focus.borrow_mut().next_build();
     NodeRenderCtx {
+        build_id,
         surface_id: env.surface_id.clone(),
         component_id: component_id.to_owned(),
         component_type: component_type.to_owned(),
@@ -1695,6 +1901,22 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
     // the surface, while advancing `rev` triggers revalidation and drops stale `/ui` drafts.
     let active_rev = computed(move || props.projection.get().map_or(1, |proj| proj.rev.max(1)));
 
+    // A snapshot of the same surface updates the mounted tree. Only another surface, item,
+    // revision or registry builds a new one.
+    let parsed = computed(move || {
+        props
+            .surface
+            .with(|s| s.as_ref().map(|raw| parse_surface_input(raw).map(Rc::new)))
+    });
+    let identity = computed(move || {
+        parsed.with(|p| {
+            p.as_ref().map(|parsed| match parsed {
+                Ok(s) => Ok((s.surface_id.clone(), s.default_catalog_id.clone())),
+                Err(message) => Err(message.clone()),
+            })
+        })
+    });
+
     let input_focus = Rc::new(RefCell::new(InputFocus::default()));
     let body = dynamic(move || {
         let bot_id = props.bot_id.get().to_string();
@@ -1716,13 +1938,12 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
                 .into_element();
         }
 
-        let Some(raw_surface) = props.surface.get() else {
-            return view().into_element();
-        };
-
-        let parsed = match parse_surface_input(&raw_surface) {
-            Ok(p) => Rc::new(p),
-            Err(msg) => {
+        let (surface_id, default_catalog_id) = match identity.get() {
+            None => return view().into_element(),
+            Some(Ok(identity)) => identity,
+            Some(Err(msg)) => {
+                // Two invalid snapshots can fail with one message; each is reported.
+                props.surface.with(|_| ());
                 (emit_diagnostic)(SurfaceDiagnosticEvent {
                     kind: DiagnosticKind::A2uiError,
                     surface_id: None,
@@ -1737,26 +1958,13 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
                 return view().into_element();
             }
         };
+        let Some(Ok(surface)) = parsed.get_untracked() else {
+            return view().into_element();
+        };
 
         let store_id = active_store_id.get();
         let rev = active_rev.get();
-
-        // Revalidate ReaderStateStore against the committed component list (idempotent for
-        // same-revision remounts; drops removed tab indices or filter options on new revisions).
-        if let Some(store) = lookup_store(&store_id)
-            && let Ok(mut guard) = store.lock()
-        {
-            guard.revalidate_components(&bot_id, &item_key, &parsed.components_vec);
-        }
-
-        // Initialize DataModel from committed snapshot, overlaying same-rev `/ui` draft if present.
-        let mut initial_dm = DataModel::from_object(parsed.initial_data_model.clone());
-        if let Some(store) = lookup_store(&store_id)
-            && let Ok(mut guard) = store.lock()
-            && let Some(draft_ui) = guard.ui_draft(&bot_id, &item_key, rev).cloned()
-        {
-            let _ = initial_dm.set("/ui", draft_ui, false);
-        }
+        let initial_dm = open_data_model(&store_id, &bot_id, &item_key, rev, &surface);
 
         let registry = props
             .catalog_registry_id
@@ -1771,12 +1979,13 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             handle_id: handle_id.clone(),
             bot_id,
             item_key: item_key.clone(),
-            surface_id: parsed.surface_id.clone(),
+            surface_id,
             rev,
             profile: props.profile.get(),
             store_id,
             registry: Rc::new(registry),
-            surface: Rc::clone(&parsed),
+            default_catalog_id,
+            surface: signal(surface),
             data_model: signal_with(initial_dm, SignalEquals::Never),
             submit_locks: signal_with(SubmitLockTable::new(), SignalEquals::Never),
             reader_tick,
@@ -1801,7 +2010,18 @@ pub fn GenUiSurface(props: GenUiSurfaceProps, cx: Scope<GenUiSurfaceEvent>) -> i
             reported_cycles: Rc::new(RefCell::new(BTreeSet::new())),
             reported_component_errors: Rc::new(RefCell::new(BTreeSet::new())),
             input_focus: Rc::clone(&input_focus),
-            build_id: input_focus.borrow_mut().begin_build(),
+        });
+        input_focus.borrow_mut().begin_tree();
+
+        // An effect runs after this scope does, so a snapshot that comes with another item or
+        // revision builds the new tree and never reaches this one.
+        let shown = Rc::clone(&env);
+        effect(move || {
+            if let Some(Ok(next)) = parsed.get()
+                && !shown.surface.with_untracked(|s| Rc::ptr_eq(s, &next))
+            {
+                untracked(|| shown.show(next));
+            }
         });
 
         // Register active bridge callbacks for TSX leaf components.
