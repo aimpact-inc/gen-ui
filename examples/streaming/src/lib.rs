@@ -214,8 +214,14 @@ fn report_player(lang: Language) -> impl IntoElement {
                 .flex_row()
                 .justify_between()
                 .items_center()
-                .child(text(status).text_sm())
-                .child(text(move || format!("{:.0}%", fraction())).text_sm()),
+                // Neither label's frame depends on its text, which a reveal would resize and clip.
+                .child(text(status).flex_1().text_sm())
+                .child(
+                    text(move || format!("{:.0}%", fraction()))
+                        .w_12()
+                        .text_right()
+                        .text_sm(),
+                ),
         )
         .child(
             progress()
