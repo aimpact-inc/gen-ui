@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
 test("a paused preview stays put and cancellation restores the committed report", async () => {
-  const app = await open(".", { platform: "macos", width: 780, height: 760, clock: {} });
+  const app = await open(".", { locale: "zh-Hans", platform: "macos", width: 780, height: 760, clock: {} });
   const clock = app.clock!;
   expect(app.texts()).toContain("尚未提交");
   expect(app.texts()).not.toContain("12.8 亿元");
@@ -31,4 +31,21 @@ test("a paused preview stays put and cancellation restores the committed report"
   await clock.runFor(12000);
   expect(app.texts()).toContain("已提交 v1");
   expect(app.texts()).toContain("42.5%");
+});
+
+test("a reader of another language gets the report in English", async () => {
+  const app = await open(".", { locale: "en-US", platform: "macos", width: 780, height: 760, clock: {} });
+  const clock = app.clock!;
+  const chinese = () => app.texts().filter((text) => /\p{Script=Han}/u.test(text));
+  expect(app.texts()).toContain("Not committed yet");
+  expect(chinese()).toEqual([]);
+  await clock.runFor(14000);
+  expect(app.texts()).toContain("Committed v1");
+  expect(app.texts()).toContain("CNY 1.28B");
+  expect(app.texts().join("")).toContain("revenue growth can last.");
+  expect(chinese()).toEqual([]);
+  await app.press("Simulate a failed check");
+  await clock.runFor(12000);
+  expect(app.texts()).toContain("The report failed its check · last report restored");
+  expect(chinese()).toEqual([]);
 });

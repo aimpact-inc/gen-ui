@@ -1,5 +1,6 @@
 //! Desktop A2UI report, with offline playback or an opt-in Pi model.
 mod arguments;
+mod language;
 mod live;
 mod pi;
 mod playback;
@@ -9,6 +10,7 @@ use std::time::Duration;
 use gen_ui_nsh::{
     DesignRecipe, NarrativePreview, StandardStrings, SurfaceProjection, gen_ui_surface,
 };
+use language::Language;
 use nsh_base::{button, progress, theme};
 use nsh_core::element::desktop::window;
 use nsh_core::prelude::*;
@@ -62,14 +64,24 @@ pub fn App() -> impl IntoElement {
         .id("main")
         .content(|| match std::env::var_os("GEN_UI_MODEL") {
             Some(model) => live::panel(model.to_string_lossy().into_owned()).into_element(),
-            None => report_player().into_element(),
+            None => localized_player().into_element(),
         })
 }
 
-fn report_player() -> impl IntoElement {
+/// The player, once the app's address told its language.
+fn localized_player() -> impl IntoElement {
+    let language = signal(None::<Language>);
+    spawn(async move { language.set(Some(Language::preferred().await)) });
+    view().flex_1().child(dynamic(move || match language.get() {
+        Some(lang) => report_player(lang).into_element(),
+        None => view().into_element(),
+    }))
+}
+
+fn report_player(lang: Language) -> impl IntoElement {
     // Keep the validator out of the reactive snapshots. Each command invalidates
     // bindings once, including a restart at exactly the same stage.
-    let player = stored(Playback::new());
+    let player = stored(Playback::new(lang));
     let changed = signal(0_u64);
     let update = move |action: fn(&mut Playback)| {
         player.with(action);
@@ -100,11 +112,17 @@ fn report_player() -> impl IntoElement {
     let status = move || {
         changed.get();
         player.with(|p| match p.phase() {
-            Phase::Paused => format!("已暂停 · {}", p.stage()),
+            Phase::Paused => format!("{} · {}", lang.pick("Paused", "已暂停"), p.stage()),
             Phase::Cancelled | Phase::Failed if p.rev() > 0 => {
-                format!("{} · 已恢复上次报告", p.stage())
+                format!(
+                    "{} · {}",
+                    p.stage(),
+                    lang.pick("last report restored", "已恢复上次报告")
+                )
             }
-            _ if p.simulating_failure() => format!("失败演示 · {}", p.stage()),
+            _ if p.simulating_failure() => {
+                format!("{} · {}", lang.pick("Failure demo", "失败演示"), p.stage())
+            }
             _ => p.stage().to_owned(),
         })
     };
@@ -118,9 +136,9 @@ fn report_player() -> impl IntoElement {
         .gap_2()
         .child(control(
             move || match phase.get() {
-                Phase::Running => "暂停",
-                Phase::Paused => "继续",
-                _ => "重新播放",
+                Phase::Running => lang.pick("Pause", "暂停"),
+                Phase::Paused => lang.pick("Resume", "继续"),
+                _ => lang.pick("Replay", "重新播放"),
             },
             true,
             || false,
@@ -133,13 +151,13 @@ fn report_player() -> impl IntoElement {
             },
         ))
         .child(control(
-            "取消",
+            lang.pick("Cancel", "取消"),
             false,
             move || !preview(),
             move || update(Playback::cancel),
         ))
         .child(control(
-            "模拟校验失败",
+            lang.pick("Simulate a failed check", "模拟校验失败"),
             false,
             move || {
                 changed.get();
@@ -156,11 +174,15 @@ fn report_player() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(text("流式报告").text_xl().font_weight(FontWeight::BOLD))
+                .child(
+                    text(lang.pick("Streaming report", "流式报告"))
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD),
+                )
                 .child(
                     text(move || match rev.get() {
-                        0 => "尚未提交".to_owned(),
-                        n => format!("已提交 v{n}"),
+                        0 => lang.pick("Not committed yet", "尚未提交").to_owned(),
+                        n => format!("{} v{n}", lang.pick("Committed", "已提交")),
                     })
                     .text_sm()
                     .text_color(move || theme().muted_foreground),
@@ -178,22 +200,29 @@ fn report_player() -> impl IntoElement {
         .child(
             progress()
                 .value(fraction)
-                .accessibility_label(Some("生成进度".into()))
+                .accessibility_label(Some(lang.pick("Generation progress", "生成进度").into()))
                 .track_class(Some("h-1 rounded bg-muted".into()))
                 .indicator_class(Some("h-1 rounded bg-primary".into())),
         );
 
     report_window(
+        lang,
         header,
         surface,
         rev,
         preview,
         || None,
-        || "暂无已提交的报告，点击「重新播放」开始。",
+        move || {
+            lang.pick(
+                "No committed report yet. Press Replay to start.",
+                "暂无已提交的报告，点击「重新播放」开始。",
+            )
+        },
     )
 }
 
 fn report_window(
+    lang: Language,
     header: impl IntoElement,
     surface: Memo<Option<serde_json::Value>>,
     rev: Memo<u64>,
@@ -217,7 +246,7 @@ fn report_window(
         }))
         .strings(Some(StandardStrings {
             no_value: "—".into(),
-            ai_interpretation: "经营解读".into(),
+            ai_interpretation: lang.pick("AI interpretation", "经营解读").into(),
             ..Default::default()
         }))
         .actions_enabled(false);

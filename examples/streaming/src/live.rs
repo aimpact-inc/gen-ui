@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::{
     arguments::{NarrativeEvent, NarrativeTarget, ToolArguments},
     control,
+    language::Language,
     pi::{Event, PiStream},
     playback::snapshot,
     report_window,
@@ -431,6 +432,8 @@ pub fn panel(model: String) -> impl IntoElement {
                 ),
         );
     report_window(
+        // The live report asks its model for Chinese.
+        Language::Zh,
         header,
         computed(move || surface.get()),
         computed(move || rev.get()),
