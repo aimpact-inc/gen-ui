@@ -4,6 +4,10 @@ An open-source [A2UI v1.0](https://a2ui.org/) generative UI engine in Rust, UI-f
 
 ## Try the native streaming demo
 
+Open it [in the browser](https://aimpact-inc.github.io/nsh-gallery/#gen), or run it natively.
+
+![The streaming demo: a fictional quarterly report fills in block by block, passes validation and commits as v1](docs/images/streaming.gif)
+
 Run `cargo run --manifest-path examples/streaming/Cargo.toml` from the repository root.
 The [desktop example](examples/streaming/README.md) plays a fictional quarterly report
 through the Rust validator and the NSH renderer. Pause a preview, cancel a replay or
