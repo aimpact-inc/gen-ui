@@ -14,12 +14,16 @@ compare quarterly revenue relative to the highest quarter, and the interpretatio
 appears phrase by phrase. All companies and figures are fictional. The report is
 read-only. No API key, network service or workbook is involved.
 
+The playback is in Chinese on a device set to Chinese and in English on any other.
+In the browser, `?lang=en` or `?lang=zh` in the address chooses. The live model below
+is in Chinese only.
+
 | Control | What to observe |
 | --- | --- |
-| 暂停 / 继续 | Hold the current preview, then resume from the same step. |
-| 重新播放 | Start another run after a completed, failed or cancelled attempt. The committed version stays unchanged until validation succeeds. |
-| 取消 | Discard the draft and show the last successful report, or the empty state on the first run. |
-| 模拟校验失败 | Start a run whose final layout references a missing component. The core rejects it and the previous version survives. |
+| Pause / Resume (暂停 / 继续) | Hold the current preview, then resume from the same step. |
+| Replay (重新播放) | Start another run after a completed, failed or cancelled attempt. The committed version stays unchanged until validation succeeds. |
+| Cancel (取消) | Discard the draft and show the last successful report, or the empty state on the first run. |
+| Simulate a failed check (模拟校验失败) | Start a run whose final layout references a missing component. The core rejects it and the previous version survives. |
 
 ## Live model
 
