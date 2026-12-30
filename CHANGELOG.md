@@ -14,8 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in place. Before, each snapshot mounted the whole surface again. Growing text, a progress
   value, a tile value and a list of children change without a new mount, and components that did
   not change keep their focus, input and native state. A component whose other properties change
-  is made again on its own. The model-text diagnostics of a component that did not change are not
-  repeated for each snapshot.
+  is made again on its own, and one that panicked is tried again. The diagnostics of a component
+  that did not change are not repeated for each snapshot.
 - The streaming demo writes its interpretation word by word and eases new blocks in.
 
 ## [0.9.0] - 2026-12-28

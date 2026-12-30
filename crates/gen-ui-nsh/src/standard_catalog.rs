@@ -242,7 +242,8 @@ fn render_model_text(
         if prefix().is_none()
             && let Err(err) = admitted.get()
         {
-            emit_text_markup(&cx, err.message, Some(err.offset));
+            // The Host's handler can read and write signals of its own.
+            untracked(|| emit_text_markup(&cx, err.message, Some(err.offset)));
         }
     });
     when(

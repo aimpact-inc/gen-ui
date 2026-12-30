@@ -1718,7 +1718,15 @@ fn render_visible_component(
                         })
                     }
                 },
-                move |err, _reset| {
+                move |err, reset| {
+                    // The next snapshot can bring the data that the component failed on.
+                    let failed_on = env_fb.surface.get_untracked();
+                    let env_retry = Rc::clone(&env_fb);
+                    effect(move || {
+                        if !Rc::ptr_eq(&env_retry.surface.get(), &failed_on) {
+                            untracked(|| reset.reset());
+                        }
+                    });
                     let resolved_props =
                         env_fb.resolved_props_untracked(&cid_fb, &dp_fb, template_index);
                     render_component_fallback(

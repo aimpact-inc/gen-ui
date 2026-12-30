@@ -1032,6 +1032,14 @@ fn reactive_style_harness() -> ReactiveStyleHarness {
                 "type": "object",
                 "properties": { "component": { "const": "RecipeProbe" } },
                 "required": ["component"]
+            },
+            "NeedsHeadline": {
+                "type": "object",
+                "properties": {
+                    "component": { "const": "NeedsHeadline" },
+                    "headline": { "type": "string" }
+                },
+                "required": ["component", "headline"]
             }
         }
     });
@@ -1051,6 +1059,13 @@ fn reactive_style_harness() -> ReactiveStyleHarness {
         Arc::new(|ctx| {
             let radius = ctx.design_recipe.get().and_then(|r| r.radius);
             Ok(text(SharedString::from(format!("recipe radius {radius:?}"))).into_element())
+        }),
+    );
+    renderers.insert(
+        "NeedsHeadline".to_owned(),
+        Arc::new(|ctx| {
+            let headline = ctx.props["headline"].as_str().expect("no headline");
+            Ok(text(SharedString::from(headline.to_owned())).into_element())
         }),
     );
     registry
@@ -1423,7 +1438,7 @@ impl Component for GrowingSurfaceApp {
         let step = signal(0_u8);
         let surface = move || {
             let step = step.get();
-            let mut children = vec!["probe", "note", "summary", "bar", "tile"];
+            let mut children = vec!["probe", "note", "summary", "bar", "tile", "headline"];
             if step >= 1 {
                 children.insert(0, "title");
             }
@@ -1433,6 +1448,12 @@ impl Component for GrowingSurfaceApp {
                     { "id": "root", "component": "Column", "children": children },
                     { "id": "title", "component": "Text", "text": "Late title" },
                     { "id": "probe", "component": "MountProbe", "@catalogId": "example.org/probe/v1" },
+                    {
+                        "id": "headline",
+                        "component": "NeedsHeadline",
+                        "@catalogId": "example.org/probe/v1",
+                        "headline": { "@path": "/headline" }
+                    },
                     {
                         "id": "note",
                         "component": "TextField",
@@ -1453,7 +1474,8 @@ impl Component for GrowingSurfaceApp {
                 ]),
                 json!({
                     "ui": { "note": "" },
-                    "noteLabel": if step == 3 { "Renamed by data" } else { "Renamed" }
+                    "noteLabel": if step == 3 { "Renamed by data" } else { "Renamed" },
+                    "headline": if step == 3 { json!("Q3 is in") } else { json!(null) }
                 }),
             ))
         };
@@ -1534,9 +1556,12 @@ fn a_newer_snapshot_of_the_same_revision_updates_the_mounted_tree() {
         Some("abcd")
     );
 
-    // So is one whose label comes from data that changed.
+    // So is one whose label comes from data that changed. A component that failed on the old data
+    // is tried again.
+    app.wait_for("id:fallback-headline").unwrap();
     app.press("id:next-snapshot").unwrap();
     assert!(app.shows("Renamed by data"));
+    assert!(app.shows("Q3 is in"));
     app.press_key("e").unwrap();
     assert_eq!(
         app.screen()
