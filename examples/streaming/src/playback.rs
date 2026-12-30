@@ -10,6 +10,10 @@ use serde_json::{Value, json};
 use crate::language::Language;
 
 const REPORT: &str = "report";
+/// How long the interpretation takes to write, in either language.
+const WRITING_MS: u64 = 3000;
+/// Between a bar that appears empty and the update that fills it.
+const BAR_FILL_MS: u64 = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -23,6 +27,8 @@ pub enum Phase {
 struct Frame {
     stage: &'static str,
     delay_ms: u64,
+    /// The message brings a value or a section the reader has not seen, rather than more text.
+    new_block: bool,
     components: Vec<Value>,
 }
 
@@ -67,6 +73,7 @@ fn report_frames(lang: Language, fail: bool) -> VecDeque<Frame> {
         frames.push_back(Frame {
             stage: lang.pick("Filling in key figures", "填入关键指标"),
             delay_ms: 750,
+            new_block: true,
             components: vec![tile],
         });
     }
@@ -78,64 +85,54 @@ fn report_frames(lang: Language, fail: bool) -> VecDeque<Frame> {
     frames.push_front(Frame {
         stage: lang.pick("Laying out the report", "搭建报告框架"),
         delay_ms: 850,
+        new_block: false,
         components: initial,
     });
     for (i, value) in quarters.into_iter().enumerate() {
         let quarter = i + 1;
-        frames.push_back(Frame {
-            stage: lang.pick("Drawing quarterly revenue", "绘制季度营收趋势"),
-            delay_ms: 650,
-            components: vec![json!({
-                "id":format!("q{quarter}"),"component":"Progress",
-                "label":format!("Q{quarter} {}{}", lang.pick("revenue ", "营收　"), money(value)),
-                "fraction":value / quarters[2],
-            })],
-        });
+        for (fraction, delay_ms) in [(0.0, BAR_FILL_MS), (value / quarters[2], 600)] {
+            frames.push_back(Frame {
+                stage: lang.pick("Drawing quarterly revenue", "绘制季度营收趋势"),
+                delay_ms,
+                new_block: true,
+                components: vec![json!({
+                    "id":format!("q{quarter}"),"component":"Progress",
+                    "label":format!("Q{quarter} {}{}", lang.pick("revenue ", "营收　"), money(value)),
+                    "fraction":fraction,
+                })],
+            });
+        }
     }
-    let mut text = String::new();
-    let phrases: &[&str] = lang.pick(
-        &[
-            "Q3 revenue ",
-            "grew 28% ",
-            "quarter on quarter, ",
-            "3 points faster ",
-            "than the quarter before. ",
-            "Every CNY 100 ",
-            "of revenue ",
-            "brought in about ",
-            "CNY 15 ",
-            "of net profit. ",
-            "Next quarter, ",
-            "watch whether ",
-            "revenue growth ",
-            "can last.",
-        ],
-        &[
-            "第三季度",
-            "营收",
-            "环比",
-            "增长 28%，",
-            "增速",
-            "较上季度",
-            "提高了",
-            " 3 个百分点。",
-            "每 100 元",
-            "收入",
-            "带来约",
-            " 15 元",
-            "净利润。",
-            "下一季度",
-            "可关注",
-            "收入增长",
-            "能否持续。",
-        ],
+    let interpretation = lang.pick(
+        "Q3 revenue grew 28% quarter on quarter, 3 points faster than the quarter before. \
+         Every CNY 100 of revenue brought in about CNY 15 of net profit. \
+         Next quarter, watch whether revenue growth can last.",
+        "第三季度营收环比增长 28%，增速较上季度提高了 3 个百分点。\
+         每 100 元收入带来约 15 元净利润。下一季度可关注收入增长能否持续。",
     );
-    for phrase in phrases {
-        text.push_str(phrase);
+    // A word at a time never moves a half-written word to the next line; Chinese breaks anywhere.
+    let ends: Vec<usize> = match lang {
+        Language::En => interpretation
+            .split_inclusive(' ')
+            .scan(0, |end, word| {
+                *end += word.len();
+                Some(*end)
+            })
+            .collect(),
+        Language::Zh => interpretation
+            .char_indices()
+            .map(|(start, c)| start + c.len_utf8())
+            .collect(),
+    };
+    let delay_ms = WRITING_MS / ends.len() as u64;
+    for (i, end) in ends.into_iter().enumerate() {
         frames.push_back(Frame {
             stage: lang.pick("Writing the interpretation", "生成经营解读"),
-            delay_ms: 200,
-            components: vec![json!({"id":"analysis","component":"Narrative","text":text})],
+            delay_ms,
+            new_block: i == 0,
+            components: vec![
+                json!({"id":"analysis","component":"Narrative","text":interpretation[..end]}),
+            ],
         });
     }
     let mut final_components = vec![json!({
@@ -154,6 +151,7 @@ fn report_frames(lang: Language, fail: bool) -> VecDeque<Frame> {
     frames.push_back(Frame {
         stage: lang.pick("Checking the whole report", "校验完整报告"),
         delay_ms: 800,
+        new_block: true,
         components: final_components,
     });
     frames
@@ -165,6 +163,7 @@ pub struct Playback {
     stream: Option<StreamingSurfaceSession>,
     frames: VecDeque<Frame>,
     frame_count: usize,
+    total_ms: u64,
     phase: Phase,
     simulate_failure: bool,
     stage: &'static str,
@@ -185,6 +184,7 @@ impl Playback {
             stream: None,
             frames: VecDeque::new(),
             frame_count: 0,
+            total_ms: 0,
             phase: Phase::Running,
             simulate_failure: false,
             stage: "",
@@ -199,6 +199,7 @@ impl Playback {
         self.stream = Some(StreamingSurfaceSession::new(&self.validator, REPORT));
         self.frames = report_frames(self.lang, fail);
         self.frame_count = self.frames.len();
+        self.total_ms = self.remaining_ms();
         self.phase = Phase::Running;
         self.tick();
     }
@@ -276,10 +277,23 @@ impl Playback {
         self.validator.last_rev()
     }
 
+    /// The share of the scheduled time that the delivered messages take. It reaches the end with
+    /// the commit.
     pub fn progress(&self) -> f32 {
-        let sent = self.frame_count - self.frames.len();
-        let committed = usize::from(self.phase == Phase::Completed);
-        (sent + committed) as f32 / (self.frame_count + 1) as f32
+        let pending = match self.phase {
+            Phase::Completed => 0,
+            _ => self.remaining_ms() + self.delay_ms,
+        };
+        1.0 - pending as f32 / self.total_ms as f32
+    }
+
+    fn remaining_ms(&self) -> u64 {
+        self.frames.iter().map(|frame| frame.delay_ms).sum()
+    }
+
+    /// Whether the next message brings a new block, which the window eases in.
+    pub fn brings_new_block(&self) -> bool {
+        self.phase == Phase::Running && self.frames.front().is_some_and(|f| f.new_block)
     }
 
     pub fn stage(&self) -> &str {
